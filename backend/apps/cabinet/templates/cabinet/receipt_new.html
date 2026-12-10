@@ -1,0 +1,14 @@
+{% extends "cabinet/base.html" %}{% block title %}Новый приход{% endblock %}
+{% block content %}
+<div class="head"><h1>Новый приход</h1></div>
+{% if not warehouses %}<div class="empty"><p>Сначала нужен склад.</p>{% if user.is_company %}<a class="btn" href="{% url 'places_new' 'warehouse' %}">Создать склад</a>{% endif %}</div>{% else %}
+<form method="post">{% csrf_token %}
+  <div class="form" style="margin-bottom:var(--space-lg)"><div class="pair">
+    <div class="field"><label for="warehouse">Склад</label><select id="warehouse" name="warehouse" data-place>{% for w in warehouses %}<option value="{{ w.pk }}"{% if w == chosen %} selected{% endif %}>{{ w }}</option>{% endfor %}</select></div>
+    <div class="field"><label for="supplier">Поставщик</label><input id="supplier" name="supplier" list="suppliers" maxlength="200" autocomplete="off" value="{{ request.POST.supplier }}"><datalist id="suppliers">{% for s in suppliers %}<option value="{{ s }}">{% endfor %}</datalist></div>
+  </div></div>
+  {% include "cabinet/_lines.html" with cost=1 %}
+  <div class="form" style="margin-top:var(--space-lg)"><div class="field"><label for="comment">Комментарий</label><input id="comment" name="comment" maxlength="300" value="{{ request.POST.comment }}"></div>
+  <div class="actions"><button class="btn primary" type="submit">Провести приход</button><a class="btn" href="{% url 'receipts' %}">Отмена</a></div></div>
+</form>{% endif %}
+{% endblock %}

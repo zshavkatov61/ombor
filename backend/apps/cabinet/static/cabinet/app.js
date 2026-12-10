@@ -1,0 +1,198 @@
+// Меню на узких экранах
+const side = document.querySelector(".side");
+document.querySelector(".menu-toggle")?.addEventListener("click", (e) => {
+  const open = side.classList.toggle("open");
+  e.currentTarget.setAttribute("aria-expanded", open);
+});
+
+// Фильтры применяются сразу, без кнопки
+document.querySelectorAll("form[data-auto] select, form[data-auto] input[type=date]").forEach((el) =>
+  el.addEventListener("change", () => el.form.requestSubmit())
+);
+
+// Двойной щелчок не должен провести документ дважды
+document.querySelectorAll("form[method=post]").forEach((form) =>
+  form.addEventListener("submit", (e) => {
+    if (form.dataset.sent) return e.preventDefault();
+    form.dataset.sent = "1";
+  })
+);
+window.addEventListener("pageshow", () =>
+  document.querySelectorAll("form[data-sent]").forEach((form) => delete form.dataset.sent)
+);
+
+// Редактор строк: поиск товара по названию, артикулу или штрихкоду
+const editor = document.querySelector("[data-lines]");
+if (editor) {
+  const { lookup, cost, zero } = editor.dataset;
+  const search = editor.querySelector("[data-search]");
+  const list = editor.querySelector("[data-hits]");
+  const tbody = editor.querySelector("tbody");
+  const table = editor.querySelector("table");
+  const blank = editor.querySelector("[data-blank]");
+  const place = document.querySelector("[data-place]");
+  const number = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 3 });
+  let hits = [];
+  let active = 0;
+  let request = 0;
+
+  const find = async (params) => {
+    const query = new URLSearchParams({ ...params, place: place?.value || "" });
+    const response = await fetch(`${lookup}?${query}`);
+    if (!response.ok) throw new Error(response.status);
+    return (await response.json()).products;
+  };
+  const cell = (row, className) => {
+    const td = row.insertCell();
+    if (className) td.className = className;
+    return td;
+  };
+  const input = (name, value, label, step) => {
+    const el = document.createElement("input");
+    Object.assign(el, { name, value, type: "number", min: "0", step, required: true, className: "cell" });
+    el.inputMode = "decimal";
+    el.setAttribute("aria-label", label);
+    return el;
+  };
+  const refresh = () => {
+    table.hidden = !tbody.rows.length;
+    blank.hidden = !!tbody.rows.length;
+    const total = editor.querySelector("[data-total]");
+    if (total) {
+      let sum = 0;
+      for (const row of tbody.rows) {
+        const line = row.querySelector("[name=qty]").value * row.querySelector("[name=cost]").value;
+        row.querySelector("[data-sum]").textContent = number.format(line);
+        sum += line;
+      }
+      total.textContent = number.format(sum);
+    }
+  };
+  const showStock = (row, product) => {
+    const td = row.querySelector("[data-stock]");
+    if (td) td.textContent = product.stock === null ? "" : `${number.format(product.stock)} ${product.unit}`;
+  };
+  const add = (product, values = {}) => {
+    let row = tbody.querySelector(`tr[data-id="${product.id}"]`);
+    if (row) {
+      // Повторное сканирование того же товара увеличивает количество
+      const field = row.querySelector("[name=qty]");
+      field.value = Number(field.value || 0) + 1;
+    } else {
+      row = tbody.insertRow();
+      row.dataset.id = product.id;
+      const name = cell(row);
+      name.textContent = product.name;
+      const id = document.createElement("input");
+      Object.assign(id, { type: "hidden", name: "product", value: product.id });
+      name.append(id);
+      if (table.querySelector("[data-stock-head]")) cell(row, "num muted").dataset.stock = "";
+      showStock(row, product);
+      const initial = values.qty ?? (zero ? "" : "1");
+      const qty = cell(row, "num");
+      qty.append(input("qty", initial, `Количество: ${product.name}`, product.whole ? "1" : "0.001"), ` ${product.unit}`);
+      if (cost) {
+        cell(row, "num").append(input("cost", values.cost ?? product.cost, `Цена: ${product.name}`, "0.01"));
+        cell(row, "num").dataset.sum = "";
+      }
+      const remove = document.createElement("button");
+      Object.assign(remove, { type: "button", className: "link", textContent: "Убрать" });
+      remove.addEventListener("click", () => { row.remove(); refresh(); search.focus(); });
+      cell(row, "num").append(remove);
+    }
+    refresh();
+    return row;
+  };
+  const close = () => { list.hidden = true; search.setAttribute("aria-expanded", "false"); };
+  const draw = () => {
+    list.replaceChildren(
+      ...hits.map((product, i) => {
+        const li = document.createElement("li");
+        li.setAttribute("role", "option");
+        li.setAttribute("aria-selected", i === active);
+        const name = document.createElement("span");
+        name.textContent = product.name;
+        const info = document.createElement("span");
+        info.className = "muted nowrap";
+        info.textContent = product.stock === null ? product.sku : `${number.format(product.stock)} ${product.unit}`;
+        li.append(name, info);
+        li.addEventListener("mousedown", (e) => { e.preventDefault(); choose(product); });
+        return li;
+      })
+    );
+    if (!hits.length) {
+      const li = document.createElement("li");
+      li.className = "empty-hit";
+      li.textContent = "Ничего не нашлось";
+      list.append(li);
+    }
+    list.hidden = false;
+    search.setAttribute("aria-expanded", "true");
+  };
+  const choose = (product) => {
+    const row = add(product);
+    search.value = "";
+    hits = [];
+    close();
+    const field = row.querySelector("[name=qty]");
+    field.focus();
+    field.select();
+  };
+  const load = async () => {
+    const mine = ++request;
+    const q = search.value.trim();
+    try {
+      const found = await find({ q });
+      if (mine !== request) return false;
+      hits = found;
+      active = 0;
+      draw();
+      return true;
+    } catch {
+      hits = [];
+      list.replaceChildren(Object.assign(document.createElement("li"), { className: "empty-hit", textContent: "Нет связи с сервером, попробуйте ещё раз" }));
+      list.hidden = false;
+      return false;
+    }
+  };
+  let timer;
+  search.addEventListener("input", () => { clearTimeout(timer); request++; hits = []; timer = setTimeout(load, 180); });
+  search.addEventListener("focus", load);
+  search.addEventListener("blur", close);
+  search.addEventListener("keydown", async (e) => {
+    if (e.key === "Escape") return close();
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!hits.length) return;
+      active = (active + (e.key === "ArrowDown" ? 1 : hits.length - 1)) % hits.length;
+      return draw();
+    }
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    if (!search.value.trim() && list.hidden) return;
+    clearTimeout(timer);
+    // Сканер вводит код и сразу жмёт Enter: дожидаемся ответа именно на этот код
+    if (hits.length || (await load())) hits[active] && choose(hits[active]);
+  });
+  tbody.addEventListener("input", refresh);
+  tbody.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); search.focus(); }
+  });
+  place?.addEventListener("change", async () => {
+    const ids = [...tbody.rows].map((row) => row.dataset.id);
+    if (!ids.length) return;
+    for (const product of await find({ ids })) showStock(tbody.querySelector(`tr[data-id="${product.id}"]`), product);
+  });
+
+  const initial = JSON.parse(document.getElementById("initial-lines").textContent);
+  if (initial.length) {
+    find({ ids: initial.map((line) => line.product) }).then((products) => {
+      const byId = new Map(products.map((p) => [String(p.id), p]));
+      for (const line of initial) {
+        const product = byId.get(String(line.product));
+        if (product) add(product, line);
+      }
+    });
+  }
+  refresh();
+}

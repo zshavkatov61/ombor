@@ -1,0 +1,1 @@
+{% if categories %}<select name="category" aria-label="Категория"><option value="">Все категории</option>{% for c in categories %}<option value="{{ c.pk }}"{% if request.GET.category == c.pk|stringformat:"d" %} selected{% endif %}>{{ c }}</option>{% endfor %}</select>{% endif %}

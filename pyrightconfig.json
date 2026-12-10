@@ -1,0 +1,24 @@
+{
+  "pythonVersion": "3.13",
+  "pythonPlatform": "Linux",
+  "venvPath": "backend",
+  "venv": ".venv",
+  "include": [
+    "backend"
+  ],
+  "exclude": [
+    "backend/.venv",
+    "**/migrations",
+    "kassa"
+  ],
+  "executionEnvironments": [
+    {
+      "root": "backend",
+      "pythonVersion": "3.13",
+      "extraPaths": [
+        "backend/apps"
+      ]
+    }
+  ],
+  "reportAttributeAccessIssue": false
+}

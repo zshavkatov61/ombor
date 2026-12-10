@@ -1,0 +1,17 @@
+{% extends "cabinet/base.html" %}{% load ombor %}{% block title %}Перемещения{% endblock %}
+{% block content %}
+<div class="head"><h1>Перемещения</h1><div class="actions">
+  {% if user.is_store %}<a class="btn" href="{% url 'transfers_new' %}?mode=ship">Вернуть на склад</a><a class="btn primary" href="{% url 'transfers_new' %}?mode=request">Заказать со склада</a>
+  {% else %}{% if user.is_company %}<a class="btn" href="{% url 'transfers_new' %}?mode=request">Заявка от магазина</a>{% endif %}<a class="btn primary" href="{% url 'transfers_new' %}?mode=ship">Отгрузить</a>{% endif %}
+</div></div>
+<form class="bar" data-auto>
+  <div class="tabs"><a href="{% query status='' page='' %}"{% if not request.GET.status %} aria-current="true"{% endif %}>Все</a>{% for value, label, n in statuses %}<a href="{% query status=value page='' %}"{% if request.GET.status == value %} aria-current="true"{% endif %}>{{ label }}{% if n %} <span class="muted">{{ n }}</span>{% endif %}</a>{% endfor %}</div>
+  {% if request.GET.status %}<input type="hidden" name="status" value="{{ request.GET.status }}">{% endif %}
+  {% if places|length > 2 %}<select name="place" aria-label="Место"><option value="">Все места</option>{% for p in places %}<option value="{{ p.pk }}"{% if request.GET.place == p.pk|stringformat:"d" %} selected{% endif %}>{{ p }}</option>{% endfor %}</select>{% endif %}
+</form>
+{% if page.object_list %}<div class="scroll"><table>
+  <thead><tr><th>Номер</th><th>Состояние</th><th>Откуда</th><th>Куда</th><th class="num">Товаров</th><th>Создано</th><th>Кем</th></tr></thead>
+  <tbody>{% for t in page %}<tr><td><a href="{% url 'transfers_detail' t.pk %}">№{{ t.number }}</a></td><td><span class="tag {{ t.status }}">{{ t.get_status_display }}</span></td><td>{{ t.source }}</td><td>{{ t.target }}</td><td class="num">{{ t.lines }}</td><td class="nowrap">{{ t.created_at|date:"j E, H:i" }}</td><td>{{ t.created_by.display_name }}</td></tr>{% endfor %}</tbody>
+</table></div>{% include "cabinet/_pager.html" %}
+{% else %}<div class="empty"><p>{% if request.GET.status or request.GET.place %}С такими условиями документов нет.{% else %}Здесь будут заявки магазинов и отгрузки со складов.{% endif %}</p></div>{% endif %}
+{% endblock %}

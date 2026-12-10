@@ -1,0 +1,9 @@
+{% extends "cabinet/base.html" %}{% block title %}Регистрация{% endblock %}
+{% block page %}<main class="entry">
+  <div><h1>Новая компания</h1><p class="muted">Склады, магазины и их входы вы создадите сами после регистрации.</p></div>
+  <form class="form" method="post">{% csrf_token %}
+    {% for field in form %}{% include "cabinet/_field.html" %}{% endfor %}
+    <button class="btn primary" type="submit">Зарегистрировать</button>
+  </form>
+  <p class="muted">Уже есть аккаунт? <a href="{% url 'login' %}">Войти</a></p>
+</main>{% endblock %}

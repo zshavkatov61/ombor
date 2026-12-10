@@ -1,0 +1,1 @@
+{% extends "cabinet/base.html" %}{% block title %}Нет доступа{% endblock %}{% block page %}<main class="entry"><h1>Сюда вам нельзя</h1><p>{{ exception|default:"У вашего аккаунта нет прав на этот раздел." }}</p><p><a href="/">На главную</a></p></main>{% endblock %}

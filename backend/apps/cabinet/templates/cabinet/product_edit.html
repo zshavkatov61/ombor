@@ -1,0 +1,27 @@
+{% extends "cabinet/base.html" %}{% load ombor %}{% block title %}{% if product.pk %}{{ product }}{% else %}Новый товар{% endif %}{% endblock %}
+{% block content %}
+<div class="head"><h1>{% if product.pk %}{{ product }}{% else %}Новый товар{% endif %}</h1></div>
+<div class="cols">
+<form class="form" method="post">{% csrf_token %}
+  {% for e in form.non_field_errors %}<p class="note error" role="alert" style="margin:0">{{ e }}</p>{% endfor %}
+  {% include "cabinet/_field.html" with field=form.name %}
+  {% include "cabinet/_field.html" with field=form.barcode_list %}
+  <div class="pair">{% include "cabinet/_field.html" with field=form.unit %}{% include "cabinet/_field.html" with field=form.sku %}</div>
+  <div class="pair">{% include "cabinet/_field.html" with field=form.sale_price %}{% include "cabinet/_field.html" with field=form.cost_price %}</div>
+  <div class="pair">{% include "cabinet/_field.html" with field=form.category_name %}{% include "cabinet/_field.html" with field=form.min_stock %}</div>
+  <datalist id="categories">{% for c in categories %}<option value="{{ c }}">{% endfor %}</datalist>
+  <details{% if product.mxik or form.mxik.errors %} open{% endif %}><summary>Для фискального чека</summary>
+    <div class="form"><div class="pair">{% include "cabinet/_field.html" with field=form.mxik %}{% include "cabinet/_field.html" with field=form.package_code %}</div>
+    {% include "cabinet/_field.html" with field=form.vat_percent %}{% include "cabinet/_field.html" with field=form.is_marked %}</div></details>
+  {% if form.is_active %}{% include "cabinet/_field.html" with field=form.is_active %}{% endif %}
+  <div class="actions"><button class="btn primary" type="submit">Сохранить</button>{% if not product.pk %}<button class="btn" type="submit" name="more" value="1">Сохранить и добавить ещё</button>{% endif %}</div>
+</form>
+{% if product.pk %}<div>
+  <h2 style="margin-bottom:var(--space-sm)">Где лежит</h2>
+  {% if stock %}<table><tbody>{% for s in stock %}<tr><td>{{ s.location }}</td><td class="num">{{ s.qty|qty }} {{ product.get_unit_display }}</td></tr>{% endfor %}</tbody></table>{% else %}<p class="muted">Этого товара ещё нигде не было.</p>{% endif %}
+  {% if journal %}<h2 style="margin:var(--space-xl) 0 var(--space-sm)">Последние движения</h2>
+  <div class="scroll"><table><thead><tr><th>Когда</th><th>Что</th><th>Где</th><th class="num">Изменение</th><th class="num">Стало</th></tr></thead>
+  <tbody>{% for m in journal %}<tr><td class="nowrap">{{ m.happened_at|date:"d.m.y H:i" }}</td><td>{{ m.get_kind_display }}</td><td>{{ m.location }}</td><td class="num">{% if m.delta > 0 %}+{% endif %}{{ m.delta|qty }}</td><td class="num">{{ m.balance|qty }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+</div>{% endif %}
+</div>
+{% endblock %}

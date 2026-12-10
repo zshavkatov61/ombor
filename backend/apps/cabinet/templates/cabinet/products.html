@@ -1,0 +1,15 @@
+{% extends "cabinet/base.html" %}{% load ombor %}{% block title %}Товары{% endblock %}
+{% block content %}
+<div class="head"><h1>Товары</h1><div class="actions"><a class="btn primary" href="{% url 'products_new' %}">Добавить товар</a></div></div>
+<form class="bar" data-auto>
+  <div class="grow"><input type="search" name="q" value="{{ request.GET.q }}" placeholder="Название, артикул или штрихкод" aria-label="Поиск"></div>
+  {% include "cabinet/_category.html" %}
+  <select name="state" aria-label="Состояние"><option value="">Продаются</option><option value="off"{% if request.GET.state == 'off' %} selected{% endif %}>Сняты с продажи</option></select>
+  <button class="btn" type="submit">Найти</button>
+</form>
+{% if page.object_list %}<div class="scroll"><table>
+  <thead><tr><th>Товар</th><th>Категория</th><th>Штрихкод</th><th class="num">Закупка</th><th class="num">Продажа</th></tr></thead>
+  <tbody>{% for p in page %}<tr><td><a href="{% url 'products_edit' p.pk %}">{{ p }}</a><span class="sub">{{ p.get_unit_display }}{% if p.sku %}, {{ p.sku }}{% endif %}</span></td><td>{{ p.category|default:"" }}</td><td>{% for b in p.barcodes.all %}{{ b }}{% if not forloop.last %}<br>{% endif %}{% endfor %}</td><td class="num">{{ p.cost_price|money }}</td><td class="num">{{ p.sale_price|money }}</td></tr>{% endfor %}</tbody>
+</table></div>{% include "cabinet/_pager.html" %}
+{% else %}<div class="empty"><p>{% if request.GET %}Ничего не нашлось.{% else %}Здесь будут все товары компании. Каталог общий для складов и магазинов.{% endif %}</p><a class="btn" href="{% if request.GET %}{% url 'products' %}{% else %}{% url 'products_new' %}{% endif %}">{% if request.GET %}Сбросить фильтры{% else %}Добавить первый товар{% endif %}</a></div>{% endif %}
+{% endblock %}

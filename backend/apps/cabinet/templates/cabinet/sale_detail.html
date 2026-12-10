@@ -1,0 +1,12 @@
+{% extends "cabinet/base.html" %}{% load ombor %}{% block title %}Чек №{{ sale.number }}{% endblock %}
+{% block content %}
+<div class="head"><h1>{{ sale.get_kind_display }}, чек №{{ sale.number }}</h1></div>
+<dl class="facts"><dt>Магазин</dt><dd>{{ sale.store }}, {{ sale.shift.device }}</dd><dt>Время</dt><dd>{{ sale.sold_at|date:"j E Y, H:i" }}</dd><dt>Кассир</dt><dd>{{ sale.cashier.display_name }}</dd><dt>Смена</dt><dd>№{{ sale.shift.number }}</dd>
+{% if sale.origin %}<dt>По чеку</dt><dd><a href="{% url 'sales_detail' sale.origin_id %}">№{{ sale.origin.number }}</a></dd>{% endif %}
+<dt>Фискальный чек</dt><dd>{% if sale.fiscal_sign %}{{ sale.fiscal_terminal }}, №{{ sale.fiscal_number }}, признак {{ sale.fiscal_sign }}{% else %}не выдавался{% endif %}</dd></dl>
+<div class="scroll"><table><thead><tr><th>Товар</th><th class="num">Количество</th><th class="num">Цена</th><th class="num">Сумма</th></tr></thead>
+<tbody>{% for i in sale.items.all %}<tr><td>{{ i.name }}</td><td class="num">{{ i.qty|qty }}</td><td class="num">{{ i.price|money }}</td><td class="num">{{ i.total|money }}</td></tr>{% endfor %}</tbody>
+<tfoot>{% if sale.discount %}<tr><td colspan="3">Скидка</td><td class="num">{{ sale.discount|money }}</td></tr>{% endif %}<tr><td colspan="3">Итого</td><td class="num">{{ sale.total|money }}</td></tr></tfoot></table></div>
+<p class="muted" style="margin-top:var(--space-sm)">Наличные {{ sale.paid_cash|money }}, карта {{ sale.paid_card|money }}</p>
+{% with returns=sale.returns.all %}{% if returns %}<section class="section"><h2>Возвраты по этому чеку</h2><table><tbody>{% for r in returns %}<tr><td><a href="{% url 'sales_detail' r.pk %}">№{{ r.number }}</a></td><td>{{ r.sold_at|date:"j E, H:i" }}</td><td class="num">{{ r.total|money }}</td></tr>{% endfor %}</tbody></table></section>{% endif %}{% endwith %}
+{% endblock %}

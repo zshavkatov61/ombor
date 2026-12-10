@@ -1,0 +1,9 @@
+{% extends "cabinet/base.html" %}{% load ombor %}{% block title %}Приход №{{ receipt.number }}{% endblock %}
+{% block content %}
+<div class="head"><h1>Приход №{{ receipt.number }}{% if receipt.canceled_at %} <span class="tag off">Отменён</span>{% endif %}</h1></div>
+<dl class="facts"><dt>Склад</dt><dd>{{ receipt.warehouse }}</dd>{% if receipt.supplier %}<dt>Поставщик</dt><dd>{{ receipt.supplier }}</dd>{% endif %}<dt>Оформлен</dt><dd>{{ receipt.created_at|date:"j E Y, H:i" }}, {{ receipt.created_by.display_name }}</dd>{% if receipt.comment %}<dt>Комментарий</dt><dd>{{ receipt.comment }}</dd>{% endif %}</dl>
+<div class="scroll"><table><thead><tr><th>Товар</th><th class="num">Количество</th><th class="num">Цена</th><th class="num">Сумма</th></tr></thead>
+<tbody>{% for i in items %}<tr><td>{{ i.product }}</td><td class="num">{{ i.qty|qty }} {{ i.product.get_unit_display }}</td><td class="num">{{ i.cost|money }}</td><td class="num">{{ i.total|money }}</td></tr>{% endfor %}</tbody>
+<tfoot><tr><td colspan="3">Итого</td><td class="num">{{ total|money }}</td></tr></tfoot></table></div>
+{% if not receipt.canceled_at %}<details class="section danger"><summary>Отменить приход</summary><form method="post" action="{% url 'receipts_cancel' receipt.pk %}">{% csrf_token %}<p style="margin-bottom:var(--space-sm)">Весь товар из этого прихода спишется со склада. Если часть уже отгрузили, отменить не получится.</p><button class="btn" type="submit">Да, отменить приход</button></form></details>{% endif %}
+{% endblock %}
