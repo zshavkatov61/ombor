@@ -233,6 +233,33 @@ impl Db {
         Ok(())
     }
 
+    /// Смена сервера: забыть вход, место, каталог, остатки, смены, чеки и приходы прежнего
+    /// сервера. Остаются номер компьютера и настройки принтера. Что ещё не отправлено, проверяет
+    /// вызывающий (sync::change_server).
+    pub fn forget_server(&mut self, server: &str) -> Res<()> {
+        let tx = self.conn.transaction().map_err(sql)?;
+        tx.execute_batch(
+            "DELETE FROM sale_items; DELETE FROM sales; DELETE FROM shifts;
+             DELETE FROM doc_lines; DELETE FROM docs;
+             DELETE FROM stock; DELETE FROM warehouses; DELETE FROM barcodes; DELETE FROM products;
+             DELETE FROM settings WHERE key NOT IN ('device_uuid', 'printer');",
+        )
+        .map_err(sql)?;
+        tx.execute("INSERT INTO settings VALUES ('server', ?1)", [server]).map_err(sql)?;
+        tx.commit().map_err(sql)
+    }
+
+    /// Копия всей базы рядом с ней (kassa-<что>-<время>.db). Делается перед сменой сервера:
+    /// удалённые по согласию чеки можно достать из копии. Возвращает путь; база в памяти
+    /// (тесты) не копируется.
+    pub fn backup(&self, what: &str) -> Res<Option<std::path::PathBuf>> {
+        let Some(file) = self.conn.path().filter(|p| !p.is_empty()) else { return Ok(None) };
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let copy = std::path::Path::new(file).with_file_name(format!("kassa-{what}-{stamp}.db"));
+        self.conn.execute("VACUUM INTO ?1", [copy.to_string_lossy()]).map_err(sql)?;
+        Ok(Some(copy))
+    }
+
     // --- Каталог и остатки ---
 
     pub fn save_catalog(&mut self, rows: &[Value], cursor: &str) -> Res<()> {
@@ -774,6 +801,13 @@ impl Db {
     pub fn unsent_shifts(&self) -> Res<i64> {
         self.conn.query_row("SELECT COUNT(*) FROM shifts WHERE synced = 0", [], |r| r.get(0)).map_err(sql)
     }
+
+    /// Закрытые смены, которые сервер ещё не получил (открытая считается отдельно).
+    pub fn unsent_closed_shifts(&self) -> Res<i64> {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM shifts WHERE synced = 0 AND closed_at IS NOT NULL", [], |r| r.get(0))
+            .map_err(sql)
+    }
 }
 
 pub fn receipt_json(r: &Receipt) -> Value {
@@ -907,6 +941,100 @@ mod tests {
         db.mark_sent(&[], &json!({"shifts": {}, "sales": {sale.uuid.clone(): null}})).unwrap();
         db.save_stock(&json!({"store": {"1": "8.000"}, "warehouses": []})).unwrap();
         assert_eq!(stock_of(&db, 1), 8_000);
+    }
+
+    /// Касса, которая работала на прежнем сервере: вход, место, принтер, курсор каталога.
+    fn bound(db: &Db) {
+        for (key, value) in [
+            ("server", "http://localhost:8010"),
+            ("store_id", "5"),
+            ("store", "Магазин Чиланзар"),
+            ("role", "store"),
+            ("cashier", "Кассир"),
+            ("device", "Касса 1"),
+            ("cursor", "c1"),
+            ("printer", r#"{"kind":"network","target":"192.168.1.50"}"#),
+        ] {
+            db.set(key, value).unwrap();
+        }
+    }
+
+    #[test]
+    fn changing_server_keeps_unsent_sales_unless_told_to_drop_them() {
+        let mut db = shop();
+        bound(&db);
+        let device = db.text("device_uuid").unwrap();
+        db.open_shift(0).unwrap();
+        db.sell(&cart(&[(1, 2000)], 3_000_000), &NoFiscal).unwrap();
+        let db = std::sync::Mutex::new(db);
+        let online = |_: &str| true;
+        let change = |server: &str, force: bool| crate::sync::change_server(&db, server, force, online);
+        // Без https интернет-адрес не принимается, тот же адрес тоже, и ничего не удаляется.
+        assert!(change("http://ombor.mintora.uz", true).is_err());
+        assert_eq!(change("localhost:8010", true), Err("Касса уже работает с этим сервером".to_string()));
+        // Сервер по адресу не отвечает: касса остаётся как была.
+        assert!(crate::sync::change_server(&db, "https://ombor.mintora.uz", true, |_| false).unwrap_err().contains("не отвечает"));
+        // Открытая смена и неотправленный чек: без согласия не удаляются.
+        assert!(change("https://ombor.mintora.uz", false).unwrap_err().contains("закройте смену"));
+        crate::sync::lock(&db).close_shift(3_000_000).unwrap();
+        assert!(change("https://ombor.mintora.uz", false).unwrap_err().contains("неотправленные"));
+        assert_eq!(crate::sync::lock(&db).unsent().unwrap().0, 1);
+        assert_eq!(change("ombor.mintora.uz", true), Ok("https://ombor.mintora.uz".to_string()));
+        let db = crate::sync::lock(&db);
+        assert_eq!(db.text("server").unwrap(), "https://ombor.mintora.uz");
+        // Номер компьютера и принтер остаются, всё от прежнего сервера уходит.
+        assert_eq!(db.text("device_uuid").unwrap(), device);
+        assert!(db.text("printer").unwrap().contains("192.168.1.50"));
+        for key in ["store_id", "store", "role", "cashier", "device", "cursor", "token"] {
+            assert_eq!(db.text(key).unwrap(), "", "{key}");
+        }
+        assert!(db.search("").unwrap().is_empty());
+        assert_eq!((db.unsent().unwrap().0, db.unsent_shifts().unwrap()), (0, 0));
+        assert!(db.current_shift().unwrap().is_none());
+    }
+
+    #[test]
+    fn open_shift_can_be_dropped_when_the_old_server_is_gone() {
+        let db = shop();
+        bound(&db);
+        db.open_shift(0).unwrap();
+        let db = std::sync::Mutex::new(db);
+        let pending = crate::sync::pending(&crate::sync::lock(&db)).unwrap();
+        assert_eq!((pending.shift, pending.lost()), (true, 1));
+        assert!(crate::sync::change_server(&db, "https://ombor.mintora.uz", true, |_| true).is_ok());
+        assert!(crate::sync::lock(&db).current_shift().unwrap().is_none());
+    }
+
+    #[test]
+    fn refused_warehouse_receipts_count_as_unsent() {
+        let mut db = shop();
+        bound(&db);
+        db.draft_add(1, 2000).unwrap();
+        let uuid = db.draft_post().unwrap();
+        db.doc_refused(&uuid, "Товар не найден.").unwrap();
+        let db = std::sync::Mutex::new(db);
+        assert_eq!(crate::sync::pending(&crate::sync::lock(&db)).unwrap().docs, 1);
+        assert!(crate::sync::change_server(&db, "https://ombor.mintora.uz", false, |_| true).is_err());
+    }
+
+    #[test]
+    fn changing_server_after_everything_is_sent_needs_no_confirmation() {
+        let mut db = shop();
+        bound(&db);
+        db.open_shift(0).unwrap();
+        let sale = db.sell(&cart(&[(1, 1000)], 1_500_000), &NoFiscal).unwrap();
+        db.close_shift(1_500_000).unwrap();
+        let (shifts, _) = db.outbox(false).unwrap();
+        let uuid = shifts[0]["uuid"].as_str().unwrap().to_string();
+        db.mark_sent(&shifts, &json!({"shifts": {uuid: null}, "sales": {sale.uuid.clone(): null}})).unwrap();
+        db.draft_add(1, 2000).unwrap();
+        let db = std::sync::Mutex::new(db);
+        let pending = crate::sync::pending(&crate::sync::lock(&db)).unwrap();
+        assert_eq!((pending.shift, pending.lost(), pending.draft), (false, 0, 1));
+        assert!(crate::sync::change_server(&db, "192.168.1.10:8010", false, |_| true).is_ok());
+        let db = crate::sync::lock(&db);
+        assert_eq!(db.text("server").unwrap(), "http://192.168.1.10:8010");
+        assert_eq!(db.draft_lines().unwrap(), 0);
     }
 
     #[test]

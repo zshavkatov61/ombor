@@ -70,17 +70,102 @@ pub fn logout(db: &Mutex<Db>) -> Res<()> {
     lock(db).set("token", "")
 }
 
+/// Что пропадёт при смене сервера: окно смены сервера показывает это до подтверждения.
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct Pending {
+    /// Открыта смена: на новый сервер она не переходит.
+    pub shift: bool,
+    pub sales: i64,
+    pub shifts: i64,
+    /// Приходы склада в очереди и те, что сервер не принял: товар пришёл, а на сервере его нет.
+    pub docs: i64,
+    pub draft: i64,
+}
+
+impl Pending {
+    /// Чего не будет ни на каком сервере, если сменить сервер с удалением.
+    pub fn lost(&self) -> i64 {
+        self.sales + self.shifts + self.docs + i64::from(self.shift)
+    }
+}
+
+pub fn pending(db: &Db) -> Res<Pending> {
+    let (queued, refused) = db.docs_waiting()?;
+    Ok(Pending {
+        shift: db.current_shift()?.is_some(),
+        sales: db.unsent()?.0,
+        shifts: db.unsent_closed_shifts()?,
+        docs: queued + refused,
+        draft: db.draft_lines()?,
+    })
+}
+
+/// Смена сервера из настроек или с экрана входа. Касса забывает всё, что относится к прежнему
+/// серверу, и просит войти заново. Открытая смена и неотправленное (чеки, смены, приходы)
+/// удаляются только с согласия (force): прежнего сервера может уже не быть. Перед удалением
+/// рядом с базой сохраняется её копия.
+/// reachable: отвечает ли по адресу сервер Ombor (api::probe; в тестах подставляется своя).
+pub fn change_server(db: &Mutex<Db>, server: &str, force: bool, reachable: impl Fn(&str) -> bool) -> Res<String> {
+    let server = crate::api::check_server(server)?;
+    if lock(db).text("server")? == server {
+        return Err("Касса уже работает с этим сервером".into());
+    }
+    if !reachable(&server) {
+        return Err(format!("По адресу {server} сервер Ombor не отвечает. Проверьте адрес и связь"));
+    }
+    // Проверка, копия и удаление под одной блокировкой: продажа или обмен между ними
+    // не попадут в удаление без согласия.
+    let previous = {
+        let mut db = lock(db);
+        let pending = pending(&db)?;
+        if pending.lost() > 0 && !force {
+            return Err(if pending.shift {
+                "Сначала закройте смену или отметьте, что её можно удалить".into()
+            } else {
+                "Есть неотправленные чеки или приходы. Дождитесь связи с сервером или отметьте их удаление".into()
+            });
+        }
+        let token = db.text("token")?;
+        let previous = if token.is_empty() { None } else { Some(Api::new(&db.text("server")?, &token)) };
+        db.backup("before-server-change")?;
+        db.forget_server(&server)?;
+        previous
+    };
+    // Прежний сервер забывает сессию кассы, если он ещё доступен. Ждать его ответа незачем:
+    // без связи сессию можно завершить в кабинете на странице «Сессии».
+    if let Some(api) = previous {
+        std::thread::spawn(move || {
+            let _ = api.post("logout", &json!({}));
+        });
+    }
+    Ok(server)
+}
+
+/// База для записи ответа сервера, если вход за время запроса не сменился: после смены
+/// сервера или выхода ответ прежней сессии не должен попасть в базу.
+fn current<'a>(db: &'a Mutex<Db>, api: &Api) -> Result<MutexGuard<'a, Db>, Fail> {
+    let db = lock(db);
+    let token = db.text("token").map_err(Fail::Refused)?;
+    if token != api.token() {
+        return Err(Fail::Offline("Вход сменился во время обмена".into()));
+    }
+    Ok(db)
+}
+
 /// Один проход обмена. retry: ещё раз отправить чеки, которые сервер не принял.
 pub fn run(db: &Mutex<Db>, retry: bool) -> Result<(), Fail> {
     let local = Fail::Refused;
     let Some(api) = api(db).map_err(local)? else { return Ok(()) };
     let result = exchange(db, &api, retry);
     if let Err(Fail::Denied(reason)) = &result {
-        // Данные остаются на кассе, после входа обмен продолжится.
+        // Данные остаются на кассе, после входа обмен продолжится. Отказ касается только той
+        // сессии, с которой шёл запрос: новый вход (в том числе на другом сервере) не трогаем.
         let db = lock(db);
-        db.set("token", "").map_err(local)?;
-        db.set("denied", reason).map_err(local)?;
-        crate::link::link().restart();
+        if db.text("token").map_err(local)? == api.token() {
+            db.set("token", "").map_err(local)?;
+            db.set("denied", reason).map_err(local)?;
+            crate::link::link().restart();
+        }
     }
     result
 }
@@ -95,7 +180,7 @@ fn exchange(db: &Mutex<Db>, api: &Api, retry: bool) -> Result<(), Fail> {
         }
         let body = json!({"shifts": shifts, "sales": sales.iter().map(receipt_json).collect::<Vec<_>>()});
         let answer = api.post("sync", &body)?;
-        lock(db).mark_sent(&shifts, &answer).map_err(local)?;
+        current(db, api)?.mark_sent(&shifts, &answer).map_err(local)?;
         // Отклонённая смена осталась бы в очереди навсегда, поэтому полный круг делаем один раз.
         if shifts.len() < 100 && sales.len() < 100 {
             break;
@@ -110,8 +195,8 @@ fn exchange(db: &Mutex<Db>, api: &Api, retry: bool) -> Result<(), Fail> {
         }
         for (uuid, body) in docs {
             match api.post("receipts", &body) {
-                Ok(answer) => lock(db).doc_sent(&uuid, &answer).map_err(local)?,
-                Err(Fail::Refused(reason)) => lock(db).doc_refused(&uuid, &reason).map_err(local)?,
+                Ok(answer) => current(db, api)?.doc_sent(&uuid, &answer).map_err(local)?,
+                Err(Fail::Refused(reason)) => current(db, api)?.doc_refused(&uuid, &reason).map_err(local)?,
                 Err(other) => return Err(other),
             }
         }
@@ -122,13 +207,13 @@ fn exchange(db: &Mutex<Db>, api: &Api, retry: bool) -> Result<(), Fail> {
         let page = api.get(&query)?;
         let rows = page["products"].as_array().cloned().unwrap_or_default();
         let next = page["cursor"].as_str().unwrap_or_default();
-        lock(db).save_catalog(&rows, next).map_err(local)?;
+        current(db, api)?.save_catalog(&rows, next).map_err(local)?;
         if page["more"] != true || next == cursor {
             break;
         }
     }
     let stock = api.get("stock")?;
-    let mut db = lock(db);
+    let mut db = current(db, api)?;
     db.save_stock(&stock).map_err(local)?;
     db.set("latest_version", stock["kassa_version"].as_str().unwrap_or_default()).map_err(local)?;
     db.set("last_sync", &now()).map_err(local)

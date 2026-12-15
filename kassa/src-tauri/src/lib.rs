@@ -120,6 +120,24 @@ fn login(app: App, server: String, username: String, password: String, device: S
     Ok(())
 }
 
+/// Что пропадёт, если сменить сервер (показывается до подтверждения).
+#[tauri::command(async)]
+fn server_pending(app: App) -> Res<sync::Pending> {
+    sync::pending(&lock(&app.db))
+}
+
+/// Смена сервера: касса выходит и забывает данные прежнего сервера, дальше вход на новом.
+#[tauri::command(async)]
+fn change_server(app: App, server: String, force: bool) -> Res<String> {
+    let server = sync::change_server(&app.db, &server, force, api::probe)?;
+    app.online.store(false, Ordering::Relaxed);
+    // Обновление, найденное на прежнем сервере, к новому отношения не имеет.
+    *held(&app.updates.found) = None;
+    let _ = held(&app.updates.wake).send(());
+    link::link().restart();
+    Ok(server)
+}
+
 // --- Склад: приход со сканера ---
 
 #[tauri::command(async)]
@@ -389,6 +407,10 @@ fn check_update<R: Runtime>(handle: &AppHandle<R>, db: &Mutex<Db>, updates: &Upd
         .and_then(|builder| builder.timeout(Duration::from_secs(30)).build())
         .and_then(|updater| tauri::async_runtime::block_on(updater.check()));
     if let Ok(found) = found {
+        // Пока шла проверка, сервер могли сменить: ответ прежнего сервера не нужен.
+        if lock(db).text("server").unwrap_or_default() != server {
+            return;
+        }
         let mut known = held(&updates.found);
         let changed = known.as_ref().map(|u| &u.version) != found.as_ref().map(|u| &u.version);
         *known = found;
@@ -481,7 +503,7 @@ pub fn commands<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         status, login, logout, sync_now, search, scan, open_shift, close_shift, sell, refund, history, reprint,
         warehouses, warehouse_goods, order, transfers, receive, cancel_transfer, printer_settings, save_printer,
         test_print, update_later, update_install, doc, doc_add, doc_set, doc_meta, doc_post, doc_clear, docs,
-        doc_reopen, suppliers, new_product
+        doc_reopen, suppliers, new_product, server_pending, change_server
     ])
 }
 

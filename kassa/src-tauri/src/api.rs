@@ -62,20 +62,40 @@ pub fn check_server(address: &str) -> Res<String> {
     }
 }
 
+fn agent(global: Duration) -> Agent {
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::NativeTls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
+    Agent::config_builder()
+        .tls_config(tls)
+        .timeout_connect(Some(Duration::from_secs(7)))
+        .timeout_global(Some(global))
+        .http_status_as_error(false)
+        .build()
+        .new_agent()
+}
+
+/// Отвечает ли по адресу сервер Ombor. Проверяется до смены сервера: опечатка в адресе
+/// не должна разлогинить кассу и стереть её данные.
+pub fn probe(base: &str) -> bool {
+    match agent(Duration::from_secs(10)).get(format!("{base}/healthcheck/")).call() {
+        Ok(mut response) => {
+            response.status().as_u16() == 200 && response.body_mut().read_to_string().is_ok_and(|text| text.contains("\"ok\""))
+        }
+        Err(_) => false,
+    }
+}
+
 impl Api {
     pub fn new(base: &str, token: &str) -> Api {
-        let tls = ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::NativeTls)
-            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-            .build();
-        let agent = Agent::config_builder()
-            .tls_config(tls)
-            .timeout_connect(Some(Duration::from_secs(7)))
-            .timeout_global(Some(Duration::from_secs(40)))
-            .http_status_as_error(false)
-            .build()
-            .new_agent();
-        Api { agent, base: base.into(), token: token.into() }
+        Api { agent: agent(Duration::from_secs(40)), base: base.into(), token: token.into() }
+    }
+
+    /// Сессия, от имени которой идут запросы. Обмен сверяет её с базой перед записью:
+    /// если за время запроса сменили сервер или вышли, ответ прежней сессии не записывается.
+    pub fn token(&self) -> &str {
+        &self.token
     }
 
     /// Сначала сокет (link.rs), без него HTTP. Чтение безопасно повторить, поэтому

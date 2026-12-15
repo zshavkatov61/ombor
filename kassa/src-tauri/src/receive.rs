@@ -184,6 +184,17 @@ impl Db {
         Ok(uuid)
     }
 
+    /// Строк в черновике прихода (для окна смены сервера: черновик пропадёт).
+    pub fn draft_lines(&self) -> Res<i64> {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM doc_lines l JOIN docs d ON d.uuid = l.doc WHERE d.state = 'draft'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(sql)
+    }
+
     pub fn draft_clear(&self) -> Res<()> {
         self.conn.execute("DELETE FROM docs WHERE state = 'draft'", []).map_err(sql)?;
         Ok(())

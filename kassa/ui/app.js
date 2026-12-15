@@ -200,6 +200,81 @@ $("net").addEventListener("click", (e) =>
   })
 );
 
+// --- Смена сервера ---
+
+/** Пока идёт смена сервера, окно не закрывается: результат должен быть виден. */
+let changingServer = false;
+dialog.addEventListener("cancel", (e) => {
+  if (changingServer) e.preventDefault();
+});
+
+/** Новый адрес сервера. Программа забывает всё, что относится к прежнему, и просит войти заново. */
+async function askServer(typed = "") {
+  const pending = await invoke("server_pending");
+  const lost = [
+    pending.shift ? "открытая смена" : "",
+    pending.sales ? `чеков: ${pending.sales}` : "",
+    pending.shifts ? `смен: ${pending.shifts}` : "",
+    pending.docs ? `приходов: ${pending.docs}` : "",
+  ].filter(Boolean);
+  const field = h("input", { name: "server", value: typed, required: true, autofocus: true, autocomplete: "off", autocapitalize: "off", spellcheck: "false", inputmode: "url", placeholder: "https://…" });
+  const force = h("input", { type: "checkbox", name: "force" });
+  const problem = h("p", { class: "problem", role: "alert" });
+  const button = h("button", { class: "btn primary", type: "submit" }, "Сменить и выйти");
+  const cancel = h("button", { class: "btn", type: "button", onclick: () => dialog.close() }, "Отмена");
+  openDialog(h("form", {
+    class: "form",
+    onsubmit: (e) => {
+      e.preventDefault();
+      problem.textContent = "";
+      busy(button, async () => {
+        // Пока окно было открыто, что-то могло уйти на сервер или появиться: проверяем заново.
+        const now = await invoke("server_pending");
+        const lostNow = now.sales + now.shifts + now.docs + (now.shift ? 1 : 0);
+        if (lostNow && !force.checked) {
+          if (!lost.length) return askServer(field.value);
+          problem.textContent = "Отметьте, что неотправленное можно удалить, или дождитесь связи с сервером";
+          return;
+        }
+        changingServer = true;
+        cancel.disabled = true;
+        try {
+          await invoke("change_server", { server: field.value, force: force.checked });
+          // Заявка на склад и чек собирались из каталога прежнего сервера.
+          cart = [];
+          discount = 0;
+          draft.warehouse = null;
+          draft.items.clear();
+          draft.uuid = crypto.randomUUID();
+          changingServer = false;
+          dialog.close();
+          toast("Сервер сменён. Войдите заново");
+          await refresh();
+          // refresh() не перерисовывает вход, если вход уже был открыт: перерисовываем сами,
+          // иначе форма отправит логин на прежний сервер.
+          if (!state.logged_in) drawLogin();
+        } catch (error) {
+          problem.textContent = error;
+        } finally {
+          changingServer = false;
+          cancel.disabled = false;
+        }
+      });
+    },
+  },
+    h("h2", {}, "Сменить сервер"),
+    h("p", { class: "muted" }, "Программа выйдет и удалит с компьютера каталог, остатки и историю этого сервера. На сервере останется только то, что уже отправлено. Копия данных сохранится в папке программы."),
+    h("p", {}, `Сейчас: ${state.server || "не задан"}`),
+    h("label", { class: "field" }, h("span", {}, "Новый адрес сервера"), field, h("small", {}, "Например, https://ombor.mintora.uz")),
+    lost.length
+      ? h("label", { class: "check" }, force, `Удалить и всё равно сменить сервер: ${lost.join(", ")}`)
+      : null,
+    pending.shift ? h("p", { class: "muted" }, "Лучше сначала закрыть смену: тогда она уйдёт на прежний сервер.") : null,
+    pending.draft ? h("p", { class: "muted" }, `Черновик прихода тоже удалится (строк: ${pending.draft}).`) : null,
+    problem,
+    h("div", { class: "row" }, button, cancel)));
+}
+
 // --- Вход ---
 
 function drawLogin() {
@@ -221,7 +296,7 @@ function drawLogin() {
       });
     },
   },
-    // Касса привязана к серверу первого входа, поэтому адрес вводится один раз.
+    // Адрес запоминается при первом входе; сменить его можно ссылкой «сменить» или в настройках.
     state.server
       ? h("input", { type: "hidden", name: "server", value: state.server })
       : h("label", { class: "field" },
@@ -233,7 +308,9 @@ function drawLogin() {
     state.device
       ? h("input", { type: "hidden", name: "device", value: state.device })
       : h("label", { class: "field" }, h("span", {}, "Название этого компьютера"), h("input", { name: "device", maxlength: 100, placeholder: "Например, Касса 1 или Склад 1" })),
-    state.server ? h("p", { class: "muted" }, `Сервер ${state.server}`) : null,
+    state.server
+      ? h("p", { class: "muted" }, `Сервер ${state.server} `, h("button", { class: "link", type: "button", onclick: () => askServer().catch(fail) }, "сменить"))
+      : null,
     problem,
     button
   );
@@ -389,7 +466,7 @@ function drawCart() {
       h("button", { class: "btn", type: "button", disabled: !cart.length, onclick: () => { cart = []; drawCart(); $("scan").focus(); } }, "Очистить чек")),
     h("div", { class: "due" }, h("span", { class: "muted" }, "К оплате, сум"), h("b", {}, money(total()))),
     h("button", { class: "btn primary huge", type: "button", id: "pay", disabled: !cart.length, onclick: askPayment }, "Оплата ", h("kbd", {}, "F9")),
-    h("button", { class: "link", type: "button", onclick: askShiftClose }, `Закрыть смену №${state.shift.number}`));
+    h("button", { class: "btn wide", type: "button", onclick: askShiftClose }, `Закрыть смену №${state.shift.number}`));
 }
 
 function askDiscount() {
@@ -714,12 +791,13 @@ async function drawSettings() {
     h("label", { class: "check" }, h("input", { type: "checkbox", name: "drawer", checked: settings.drawer }), "Открывать денежный ящик при оплате наличными"),
     h("div", { class: "row" }, save, test));
   const exit = h("button", { class: "btn", type: "button", onclick: () => busy(exit, async () => { await invoke("logout"); await refresh(); }) }, "Выйти");
+  const change = h("button", { class: "btn", type: "button", onclick: () => busy(change, askServer) }, "Сменить сервер");
   const shop = !isWarehouse();
   screen.replaceChildren(h("div", { class: "settings" }, shop ? form : null, h("div", { class: "form" },
     h("h2", {}, shop ? "Касса" : "Программа склада"),
     h("dl", { class: "facts" }, h("dt", {}, shop ? "Магазин" : "Склад"), h("dd", {}, state.store), h("dt", {}, shop ? "Касса" : "Компьютер"), h("dd", {}, state.device), h("dt", {}, shop ? "Кассир" : "Сотрудник"), h("dd", {}, state.cashier), h("dt", {}, "Сервер"), h("dd", {}, state.server), h("dt", {}, "Обмен"), h("dd", {}, state.last_sync ? time(state.last_sync) : "ещё не было"), h("dt", {}, "Канал"), h("dd", {}, state.channel === "ws" ? "WebSocket" : "HTTP, запасной"), h("dt", {}, "Версия"), h("dd", {}, state.version)),
     shop ? h("p", { class: "muted" }, "Фискальная касса не подключена, поэтому чеки печатаются с пометкой «нефискальный».") : null,
-    h("div", {}, exit))));
+    h("div", { class: "row" }, exit, change))));
   drawTarget(settings.kind);
 }
 

@@ -37,6 +37,7 @@ main { flex: 1; min-height: 0; overflow: auto; }
 .btn.primary { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-accent-ink); }
 .btn.primary:hover:not(:disabled) { background: color-mix(in oklab, var(--color-accent) 88%, var(--color-ink)); }
 .btn.huge { min-height: 64px; font-size: var(--text-lg); width: 100%; }
+.btn.wide { width: 100%; }
 .btn kbd { font: inherit; font-weight: 400; opacity: 0.7; }
 .link { border: 0; background: none; padding: var(--space-2xs); color: var(--color-ink-2); text-decoration: underline; text-underline-offset: 0.16em; cursor: pointer; }
 .link:hover { color: var(--color-accent-2); }
