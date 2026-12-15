@@ -680,8 +680,8 @@ static GROUP_PERMISSIONS: Model = Model {
     plural: "Связи group-permission",
     pk: Pk::BigInt,
     fields: &[
-        fk("group", "group_id", "group", "auth.group", OnDelete::Cascade),
-        fk("permission", "permission_id", "permission", "auth.permission", OnDelete::Cascade),
+        fk("group", "group_id", "группа", "auth.group", OnDelete::Cascade),
+        fk("permission", "permission_id", "право", "auth.permission", OnDelete::Cascade),
     ],
     repr: Repr::Sql("'Group_permissions object (' || {t}.id || ')'"),
     ordering: &[],
@@ -786,8 +786,8 @@ static LOCATION_WAREHOUSES: Model = Model {
     plural: "Связи from_location-to_location",
     pk: Pk::BigInt,
     fields: &[
-        fk("from_location", "from_location_id", "from location", "companies.location", OnDelete::Cascade),
-        fk("to_location", "to_location_id", "to location", "companies.location", OnDelete::Cascade),
+        fk("from_location", "from_location_id", "магазин", "companies.location", OnDelete::Cascade),
+        fk("to_location", "to_location_id", "склад", "companies.location", OnDelete::Cascade),
     ],
     repr: Repr::Sql("'Location_warehouses object (' || {t}.id || ')'"),
     ordering: &[],
@@ -807,7 +807,7 @@ static LOCATION: Model = Model {
     plural: "склады и магазины",
     pk: Pk::BigInt,
     fields: &[
-        fk("company", "company_id", "company", "companies.company", OnDelete::Cascade),
+        fk("company", "company_id", "компания", "companies.company", OnDelete::Cascade),
         char("kind", "вид", 10).choices(PLACE_KINDS),
         char("name", "название", 200),
         char("address", "адрес", 300).blank(),
@@ -847,8 +847,8 @@ static DEVICE: Model = Model {
     app: "companies",
     name: "device",
     table: "companies_device",
-    verbose: "программа",
-    plural: "программы (кассы и склады)",
+    verbose: "касса или компьютер склада",
+    plural: "кассы и компьютеры складов",
     pk: Pk::BigInt,
     fields: &[
         base("uuid", "uuid", "uuid", Kind::Uuid).unique(""),
@@ -882,8 +882,8 @@ static USER_GROUPS: Model = Model {
     plural: "Связи user-group",
     pk: Pk::BigInt,
     fields: &[
-        fk("user", "user_id", "user", "users.user", OnDelete::Cascade),
-        fk("group", "group_id", "group", "auth.group", OnDelete::Cascade),
+        fk("user", "user_id", "пользователь", "users.user", OnDelete::Cascade),
+        fk("group", "group_id", "группа", "auth.group", OnDelete::Cascade),
     ],
     repr: Repr::Sql("'User_groups object (' || {t}.id || ')'"),
     ordering: &[],
@@ -901,8 +901,8 @@ static USER_PERMISSIONS: Model = Model {
     plural: "Связи user-permission",
     pk: Pk::BigInt,
     fields: &[
-        fk("user", "user_id", "user", "users.user", OnDelete::Cascade),
-        fk("permission", "permission_id", "permission", "auth.permission", OnDelete::Cascade),
+        fk("user", "user_id", "пользователь", "users.user", OnDelete::Cascade),
+        fk("permission", "permission_id", "право", "auth.permission", OnDelete::Cascade),
     ],
     repr: Repr::Sql("'User_user_permissions object (' || {t}.id || ')'"),
     ordering: &[],
@@ -946,9 +946,12 @@ static USER: Model = Model {
             .log("Active")
             .help("Определяет, считать ли пользователя активным. Снимите отметку вместо удаления учётной записи."),
         datetime("date_joined", "дата регистрации").log("Date joined").initial(Initial::Now),
-        fk("company", "company_id", "company", "companies.company", OnDelete::Cascade).optional(),
-        char("role", "роль", 10).choices(ROLES).default("company"),
-        fk("location", "location_id", "location", "companies.location", OnDelete::Cascade).optional(),
+        fk("company", "company_id", "компания", "companies.company", OnDelete::Cascade).optional(),
+        char("role", "роль", 10)
+            .choices(ROLES)
+            .default("company")
+            .help("Компания: вход для всей компании, склад или магазин не выбирается. Склад или Магазин: вход одного места, выберите его в поле ниже."),
+        fk("location", "location_id", "склад или магазин", "companies.location", OnDelete::Cascade).optional(),
         m2m("groups", "группы", "auth.group", "users_user_groups", "user_id", "group_id")
             .log("Groups")
             .help("Группы, к которым принадлежит данный пользователь. Пользователь получит все права, указанные в каждой из его/её групп."),
@@ -1059,8 +1062,8 @@ static DEVICE_TOKEN: Model = Model {
         datetime("created_at", "created at").created(),
         datetime("last_seen", "была на связи").optional(),
         base("ip", "ip", "IP", Kind::Inet).optional(),
-        fk("device", "device_id", "device", "companies.device", OnDelete::Cascade),
-        fk("user", "user_id", "user", "users.user", OnDelete::Cascade),
+        fk("device", "device_id", "касса или компьютер склада", "companies.device", OnDelete::Cascade),
+        fk("user", "user_id", "пользователь", "users.user", OnDelete::Cascade),
     ],
     repr: Repr::Sql(
         "(SELECT x_d.name FROM companies_device x_d WHERE x_d.id = {t}.device_id) || ', ' || \
@@ -1094,8 +1097,8 @@ static WEB_SESSION: Model = Model {
         char("user_agent", "браузер", 300).blank(),
         datetime("created_at", "вход"),
         datetime("last_seen", "активность"),
-        fk("session", "session_id", "session", "sessions.session", OnDelete::Cascade),
-        fk("user", "user_id", "user", "users.user", OnDelete::Cascade),
+        fk("session", "session_id", "сессия", "sessions.session", OnDelete::Cascade),
+        fk("user", "user_id", "пользователь", "users.user", OnDelete::Cascade),
     ],
     repr: Repr::Sql(
         "(SELECT CASE WHEN x_u.name <> '' THEN x_u.username || ' (' || x_u.name || ')' ELSE x_u.username END \
@@ -1126,7 +1129,7 @@ static CATEGORY: Model = Model {
     verbose: "категория",
     plural: "категории",
     pk: Pk::BigInt,
-    fields: &[fk("company", "company_id", "company", "companies.company", OnDelete::Cascade), char("name", "название", 120)],
+    fields: &[fk("company", "company_id", "компания", "companies.company", OnDelete::Cascade), char("name", "название", 120)],
     repr: Repr::Sql("{t}.name"),
     ordering: &["name"],
     admin: Some(Admin {
@@ -1152,7 +1155,7 @@ static PRODUCT: Model = Model {
     plural: "товары",
     pk: Pk::BigInt,
     fields: &[
-        fk("company", "company_id", "company", "companies.company", OnDelete::Cascade),
+        fk("company", "company_id", "компания", "companies.company", OnDelete::Cascade),
         fk("category", "category_id", "категория", "catalog.category", OnDelete::SetNull).optional(),
         char("name", "название", 250),
         char("sku", "артикул", 60).blank(),
@@ -1206,8 +1209,8 @@ static BARCODE: Model = Model {
     pk: Pk::BigInt,
     fields: &[
         char("code", "штрихкод", 64),
-        fk("company", "company_id", "company", "companies.company", OnDelete::Cascade),
-        fk("product", "product_id", "product", "catalog.product", OnDelete::Cascade),
+        fk("company", "company_id", "компания", "companies.company", OnDelete::Cascade),
+        fk("product", "product_id", "товар", "catalog.product", OnDelete::Cascade),
     ],
     repr: Repr::Sql("{t}.code"),
     ordering: &["id"],
@@ -1322,7 +1325,7 @@ static SUPPLIER: Model = Model {
     fields: &[
         char("name", "название", 200),
         char("phone", "телефон", 30).blank(),
-        fk("company", "company_id", "company", "companies.company", OnDelete::Cascade),
+        fk("company", "company_id", "компания", "companies.company", OnDelete::Cascade),
     ],
     repr: Repr::Sql("{t}.name"),
     ordering: &["name"],
@@ -1828,7 +1831,7 @@ mod tests {
     #[test]
     fn labels_are_capitalized_verbose_names() {
         assert_eq!(model("companies.company").unwrap().field("is_active").unwrap().label(), "Активна");
-        assert_eq!(model("companies.location").unwrap().field("company").unwrap().label(), "Company");
+        assert_eq!(model("companies.location").unwrap().field("company").unwrap().label(), "Компания");
         assert_eq!(model("users.user").unwrap().field("is_superuser").unwrap().log_label(), "Superuser status");
         assert_eq!(content_type_label("admin", "logentry"), "Администрирование | запись в журнале");
     }

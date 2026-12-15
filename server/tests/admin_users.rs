@@ -237,13 +237,9 @@ async fn role_must_match_location_like_user_clean() {
     let form = change_form(&browser, target.id).await;
     let company = w.company.id.to_string();
     let shop = w.shop1.id.to_string();
-    let constraint = "Нарушено ограничение \"user_role_matches_location\".";
     let cases: Vec<ChangeCase> = vec![
-        (vec![("role", "store")], vec!["Выберите склад или магазин.", constraint]),
-        (
-            vec![("role", "company"), ("location", &shop)],
-            vec!["Аккаунт компании не привязывается к складу или магазину.", constraint],
-        ),
+        (vec![("role", "store")], vec!["Выберите склад или магазин."]),
+        (vec![("role", "company"), ("location", &shop)], vec!["Аккаунт компании не привязывается к складу или магазину."]),
         (vec![("role", "warehouse"), ("location", &shop)], vec!["Роль не подходит к выбранному складу или магазину."]),
         (
             vec![("role", "store"), ("location", &shop), ("company", "")],
@@ -258,9 +254,8 @@ async fn role_must_match_location_like_user_clean() {
         for error in errors {
             assert!(text.contains(error), "{changes:?}: нет «{error}»");
         }
-        if !text.contains(constraint) {
-            continue;
-        }
+        // Одна понятная ошибка, без технического «Нарушено ограничение …» (оно было у Django).
+        assert!(!text.contains("Нарушено ограничение"), "{changes:?}: {text}");
     }
     let ok = with(
         form.clone(),
@@ -279,12 +274,12 @@ async fn role_must_match_location_like_user_clean() {
         [(
             2,
             format!("{} (Кассир)", target.username),
-            "[{\"changed\": {\"fields\": [\"Name\", \"Staff status\", \"\\u0420\\u043e\\u043b\\u044c\", \"Location\"]}}]"
+            "[{\"changed\": {\"fields\": [\"Name\", \"Staff status\", \"\\u0420\\u043e\\u043b\\u044c\", \"\\u0421\\u043a\\u043b\\u0430\\u0434 \\u0438\\u043b\\u0438 \\u043c\\u0430\\u0433\\u0430\\u0437\\u0438\\u043d\"]}}]"
                 .to_string()
         )]
     );
     let history = browser.get(&format!("/admin/users/user/{}/history/", target.id)).await;
-    assert!(history.text().contains("Изменено Имя, Статус персонала, Роль и Location."), "{}", history.text());
+    assert!(history.text().contains("Изменено Имя, Статус персонала, Роль и Склад или магазин."), "{}", history.text());
 }
 
 #[tokio::test]

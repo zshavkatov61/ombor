@@ -324,6 +324,41 @@
     });
   }
 
+  // Пользователь: у аккаунта компании места нет, поле «Склад или магазин» показывается только
+  // для входа склада или магазина. Окно выбора открывается с местами этого вида и этой компании.
+  function initUserRole() {
+    var role = $('select[name="role"]');
+    var input = $("#id_location");
+    var row = input && input.closest(".form-row");
+    if (!role || !input || !row) return;
+    var lookup = $("#lookup_id_location");
+    var label = document.querySelector('[data-label-for="id_location"]');
+    var company = $("#id_company");
+    var base = lookup ? lookup.getAttribute("href") : "";
+    // Случайно переключили на «Компанию» и обратно: выбранное место возвращается.
+    var saved = { value: "", label: "" };
+    function sync() {
+      var place = role.value === "warehouse" || role.value === "store";
+      row.classList.toggle("hidden", !place);
+      if (!place && input.value) {
+        saved = { value: input.value, label: label ? label.innerHTML : "" };
+        input.value = "";
+        if (label) label.innerHTML = "";
+      } else if (place && !input.value && saved.value) {
+        input.value = saved.value;
+        if (label) label.innerHTML = saved.label;
+      }
+      if (lookup && base) {
+        var url = base + (base.indexOf("?") === -1 ? "?" : "&") + "kind__exact=" + encodeURIComponent(role.value);
+        if (company && company.value) url += "&company_id__exact=" + encodeURIComponent(company.value);
+        lookup.setAttribute("href", url);
+      }
+    }
+    role.addEventListener("change", sync);
+    if (company) company.addEventListener("change", sync);
+    sync();
+  }
+
   // Строки inline: «Добавить ещё» клонирует пустую форму с новым номером.
   function initInlines() {
     $$("[data-inline]").forEach(function (group) {
@@ -370,6 +405,7 @@
     initDatetime();
     initDual();
     initLookups();
+    initUserRole();
     initInlines();
     initCancel();
     // Меню пользователя закрывается щелчком мимо него.

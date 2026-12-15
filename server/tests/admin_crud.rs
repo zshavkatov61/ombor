@@ -396,7 +396,7 @@ async fn product_with_barcodes_sends_catalog_events() {
         )
         .await;
     assert_eq!(page.status, 200);
-    assert!(page.text().contains("Штрихкод с такими значениями полей Company и Штрихкод уже существует."), "{}", page.text());
+    assert!(page.text().contains("Штрихкод с такими значениями полей Компания и Штрихкод уже существует."), "{}", page.text());
     // Без повтора: переименование, удаление второго штрихкода, новый штрихкод.
     let page = browser
         .post(

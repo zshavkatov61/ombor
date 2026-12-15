@@ -132,7 +132,7 @@ async fn company_delete_lists_cascade_like_nested_objects() {
             "Компании: 1".into(),
             "Склады и магазины: 4".into(),
             "Связи from_location-to_location: 3".into(),
-            "Программы (кассы и склады): 1".into(),
+            "Кассы и компьютеры складов: 1".into(),
             "Сессии касс: 1".into(),
             "Пользователи: 5".into(),
             "Email пользователей: 1".into(),
@@ -143,7 +143,7 @@ async fn company_delete_lists_cascade_like_nested_objects() {
             format!("Компания: {}", w.company.name),
             "Склад или магазин: Магазин 1".into(),
             format!("Связь from_location-to_location: Location_warehouses object ({})", links[0]),
-            "Программа: Касса 1".into(),
+            "Касса или компьютер склада: Касса 1".into(),
             format!("Сессия кассы: Касса 1, {}", w.shop1_user.username),
             format!("Пользователь: {}", w.shop1_user.username),
             "Склад или магазин: Магазин 2".into(),
@@ -237,7 +237,8 @@ async fn missing_delete_permission_on_related_types_blocks() {
         "Удаление компания '{}' приведет к удалению связанных объектов, но ваша учетная запись не имеет прав для удаления следующих типов объектов:",
         w.company.name
     )));
-    for name in ["склад или магазин", "программа", "Пользователь"] {
+    for name in ["склад или магазин", "касса или компьютер склада", "Пользователь"]
+    {
         assert!(text.contains(name), "{name}: {text}");
     }
     // Модели, которых не было в админке Django (товары, штрихкоды), прав не требуют.

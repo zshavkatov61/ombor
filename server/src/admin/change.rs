@@ -769,13 +769,8 @@ fn user_clean(conn: &mut PgConnection, form: &mut Form, initial: Option<&Row>, a
             form.non_field.push("Роль не подходит к выбранному складу или магазину.".into());
         }
     }
-    if !add && !form.excluded("role") && !form.excluded("location") {
-        let ok =
-            (role == "company" && location.is_none()) || (matches!(role.as_str(), "warehouse" | "store") && location.is_some());
-        if !ok {
-            form.non_field.push("Нарушено ограничение \"user_role_matches_location\".".into());
-        }
-    }
+    // Django показывал здесь ещё и «Нарушено ограничение "user_role_matches_location"»: те же
+    // случаи, что выше, только техническим языком. Ограничение остаётся в базе.
     if add
         && !form.errors.contains_key("username")
         && let Some(Clean::Str(username)) = form.value("username").cloned()
