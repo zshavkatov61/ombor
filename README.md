@@ -98,6 +98,18 @@ OMBOR_TEST_SERVER=http://localhost:8010 cargo test --test live   # касса п
    обновления, поэтому держите копию ключа в надёжном месте и никогда не кладите его в репозиторий.
 3. В админке «Обновления кассы» → «Версии кассы» → «Добавить»: версия, установщик и файл `.sig`.
 
+Программа для Mac (одна сборка для Apple Silicon и Intel). Подписи Apple нет, поэтому при первом запуске
+macOS предупредит: откройте программу через правый клик → «Открыть» или выполните
+`xattr -cr "/Applications/Ombor Kassa.app"`.
+
+```bash
+cd kassa
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+TAURI_SIGNING_PRIVATE_KEY=$HOME/.tauri/ombor-kassa.key TAURI_SIGNING_PRIVATE_KEY_PASSWORD= \
+  npx --yes @tauri-apps/cli@2 build --target universal-apple-darwin
+# результат: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg и bundle/macos/Ombor Kassa.app
+```
+
 Кассы узнают о версии при ближайшем обмене (до 30 секунд), проверяют подпись и предлагают обновиться.
 «Напомнить позже» можно один раз, на час. После этого касса не пускает в работу без обновления.
 Начатый чек обновление не прерывает: окно появляется, когда корзина пуста.
@@ -228,6 +240,98 @@ Django (в GHCR остаётся его образ `sha-<коммит>`) вме�
 
 Swagger `/api/docs/`, Rosetta (перевод интерфейса через браузер), DRF Browsable API, debug toolbar,
 push-уведомления Firebase и команды `media_*` (их заменил `scripts/s3_mirror.sh`).
+
+## Сервер savdo (ombor.mintora.uz)
+
+Ombor работает на сервере `savdo` (AWS, x86_64, 2 vCPU, 1,9 ГБ памяти, Ubuntu 26.04) рядом с Savdo и clicker.
+Образ собирается на компьютере разработчика и переносится по ssh, реестр образов не нужен.
+
+| Что | Где |
+|---|---|
+| Адрес | https://ombor.mintora.uz, запасной https://ombor.18.119.142.189.sslip.io |
+| Файлы стека | `/webapps/ombor`: `.env` (секреты, права 600), `docker-compose.prod.yml`, `nginx/nginx.conf` |
+| HTTPS | nginx сервера: сайт `/etc/nginx/sites-available/ombor` (копия в `nginx/server-site.conf`), сертификат `ombor` от certbot, продлевается сам |
+| Контейнеры | `ombor-backend-1`, `ombor-db-1`, `ombor-nginx-1`; nginx стека слушает только `127.0.0.1:8070` |
+| Память | около 52 МБ на весь стек: сервер 5 МБ, Postgres 34 МБ (`PG_SHARED_BUFFERS=32MB`), nginx 12 МБ |
+
+### Выкатка новой версии
+
+```bash
+./scripts/deploy.sh          # с этого компьютера; другой хост: ./scripts/deploy.sh <ssh-хост>
+```
+
+Скрипт собирает образ для linux/amd64 с тегом коммита, переносит его (`docker save | ssh savdo docker load`),
+копирует `docker-compose.prod.yml` и `nginx/nginx.conf`, ставит новый тег в `BACKEND_IMAGE` в `.env` на сервере
+и перезапускает стек. Миграции сервер применяет сам при старте. Два последних образа остаются для отката.
+
+### Команды на сервере
+
+```bash
+ssh savdo
+cd /webapps/ombor
+docker compose -f docker-compose.prod.yml ps                       # состояние
+docker compose -f docker-compose.prod.yml logs -f backend          # логи сервера
+docker compose -f docker-compose.prod.yml restart backend          # перезапуск сервера
+docker compose -f docker-compose.prod.yml exec backend ombor createsuperuser
+docker compose -f docker-compose.prod.yml exec db psql -U ombor_user -d ombor
+grep DJANGO_SUPERUSER_PASSWORD .env                                # пароль admin для /admin/
+docker stats --no-stream                                           # память всех проектов
+```
+
+Откат на предыдущий образ:
+
+```bash
+docker image ls ombor-server                                       # теги на сервере
+sed -i 's|^BACKEND_IMAGE=.*|BACKEND_IMAGE=ombor-server:<тег>|' .env
+docker compose -f docker-compose.prod.yml up -d --pull never
+```
+
+### Как сервер настроен (повторить на новом сервере)
+
+1. DNS: в панели ahost.uz для `mintora.uz` → «DNS-хостинг» → «Добавить запись»: имя `ombor`, тип `A`,
+   TTL `3600`, значение `18.119.142.189` → «Сохранить изменения». Проверка: `dig +short ombor.mintora.uz`.
+2. Папка стека и `.env` с секретами (создаются на сервере, в чат и в git не попадают):
+
+   ```bash
+   ssh savdo 'mkdir -p /webapps/ombor/nginx'
+   scp docker-compose.prod.yml savdo:/webapps/ombor/
+   scp nginx/nginx.conf savdo:/webapps/ombor/nginx/
+   ssh savdo 'cd /webapps/ombor && umask 077 && cat > .env <<EOF
+   ENVIRONMENT=prod
+   PROJECT_NAME=ombor
+   APP_HOST=127.0.0.1
+   APP_PORT=8070
+   BACKEND_IMAGE=ombor-server:latest
+   DJANGO_APP_NAME=Ombor
+   DJANGO_SECRET_KEY=$(openssl rand -hex 64)
+   DJANGO_LOG_LEVEL=INFO
+   DJANGO_SUPERUSER_USERNAME=admin
+   DJANGO_SUPERUSER_PASSWORD=$(openssl rand -hex 16)
+   DB_POOL_SIZE=8
+   POSTGRES_DB=ombor
+   POSTGRES_USER=ombor_user
+   POSTGRES_PASSWORD=$(openssl rand -hex 24)
+   POSTGRES_HOST=db
+   POSTGRES_PORT=5432
+   PG_SHARED_BUFFERS=32MB
+   PG_MAX_CONNECTIONS=30
+   EOF'
+   ```
+
+3. Сайт в nginx сервера. Сначала только порт 80 (certbot подтверждает домен через него), потом сертификат,
+   потом весь `nginx/server-site.conf` с HTTPS:
+
+   ```bash
+   ssh savdo 'printf "server {\n listen 80;\n listen [::]:80;\n server_name ombor.mintora.uz ombor.18.119.142.189.sslip.io;\n location / { return 301 https://\$host\$request_uri; }\n}\n" | sudo tee /etc/nginx/sites-available/ombor >/dev/null'
+   ssh savdo 'sudo ln -sf /etc/nginx/sites-available/ombor /etc/nginx/sites-enabled/ombor && sudo nginx -t && sudo systemctl reload nginx'
+   ssh savdo 'sudo certbot certonly --nginx --cert-name ombor -d ombor.mintora.uz -d ombor.18.119.142.189.sslip.io'
+   scp nginx/server-site.conf savdo:/tmp/ombor-site.conf
+   ssh savdo 'sudo mv /tmp/ombor-site.conf /etc/nginx/sites-available/ombor && sudo nginx -t && sudo systemctl reload nginx'
+   ```
+
+   Если домен добавился позже, сертификат расширяется той же командой certbot с ключом `--expand`.
+
+4. Запуск: `./scripts/deploy.sh`.
 
 ## Резервные копии
 
