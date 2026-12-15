@@ -279,7 +279,12 @@ fn lookup_condition(model: &Model, key: &str, value: &str, sql: &mut Sql) -> Res
         Some((name, lookup)) => (name, lookup),
         None => (key, "exact"),
     };
-    let field = if name == "pk" || name == "id" { None } else { Some(model.field(name).ok_or(Incorrect)?) };
+    // Поле и по имени (company), и по столбцу (company_id): get_field в Django находит оба.
+    let field = if name == "pk" || name == "id" {
+        None
+    } else {
+        Some(model.field(name).or_else(|| model.fields.iter().find(|f| f.column == name)).ok_or(Incorrect)?)
+    };
     let (column, sql_type) = match field {
         Some(field) if !field.is_m2m() => (field.column, field.sql_type()),
         Some(_) => return Err(Incorrect),
@@ -950,7 +955,18 @@ pub async fn view(web: &mut Web, ctx: &Ctx, model: &'static Model, request: Requ
             };
             return Ok(render(web, ctx, "admin/error.html", "Ошибка базы данных", crumbs, Some(model), page).await);
         }
-        Err(Incorrect) => return Ok(web.found(&format!("{}?e=1", web.path))),
+        Err(Incorrect) => {
+            // В окне выбора (raw_id) неверный фильтр не должен превращать окно в обычный список,
+            // где щелчок открывает изменение: _popup и _to_field остаются (Django их терял).
+            let mut to = format!("{}?e=1", web.path);
+            for key in ["_popup", "_to_field"] {
+                if let Some(value) = web.param(key) {
+                    let value: String = form_urlencoded::byte_serialize(value.as_bytes()).collect();
+                    to.push_str(&format!("&{key}={value}"));
+                }
+            }
+            return Ok(web.found(&to));
+        }
     };
 
     let config = web.state.config.clone();

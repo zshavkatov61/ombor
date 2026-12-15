@@ -350,7 +350,7 @@
       }
       if (lookup && base) {
         var url = base + (base.indexOf("?") === -1 ? "?" : "&") + "kind__exact=" + encodeURIComponent(role.value);
-        if (company && company.value) url += "&company_id__exact=" + encodeURIComponent(company.value);
+        if (company && company.value) url += "&company__id__exact=" + encodeURIComponent(company.value);
         lookup.setAttribute("href", url);
       }
     }

@@ -297,3 +297,27 @@ async fn own_password_change_keeps_the_session() {
     let hash: String = users_user::table.find(user.id).select(users_user::password).first(&mut conn()).unwrap();
     assert!(ombor::auth::password::verify("Ahmad-pass-2027", &hash));
 }
+
+/// Окно выбора места в форме пользователя: роль «Склад» показывает только склады этой компании,
+/// а неверный фильтр не превращает окно в обычный список, где щелчок открывает изменение.
+#[tokio::test]
+async fn location_lookup_window_filters_by_kind_and_company() {
+    let w = make_world();
+    let other = make_world();
+    staff(&mut conn(), &format!("{}_root", w.prefix), true, &[]);
+    let browser = Browser::login(&format!("{}_root", w.prefix)).await;
+    let company = w.company.id;
+    for key in ["company__id__exact", "company_id__exact"] {
+        let page =
+            browser.get(&format!("/admin/companies/location/?_to_field=id&_popup=1&kind__exact=warehouse&{key}={company}")).await;
+        assert_eq!(page.status, 200, "{key}");
+        let body = &page.body;
+        for (place, shown) in [(&w.wh1, true), (&w.wh2, true), (&w.shop1, false), (&other.wh1, false)] {
+            let mark = format!("data-lookup-value=\"{}\"", place.id);
+            assert_eq!(body.contains(&mark), shown, "{key}: {} {}", place.name, place.id);
+        }
+    }
+    let page = browser.get("/admin/companies/location/?_to_field=id&_popup=1&kind__exact=nope&name__unknown=1").await;
+    assert_eq!(page.status, 302);
+    assert_eq!(page.location.as_deref(), Some("/admin/companies/location/?e=1&_popup=1&_to_field=id"));
+}
