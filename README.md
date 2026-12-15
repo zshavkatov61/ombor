@@ -98,17 +98,22 @@ OMBOR_TEST_SERVER=http://localhost:8010 cargo test --test live   # касса п
    обновления, поэтому держите копию ключа в надёжном месте и никогда не кладите его в репозиторий.
 3. В админке «Обновления кассы» → «Версии кассы» → «Добавить»: версия, установщик и файл `.sig`.
 
-Программа для Mac (одна сборка для Apple Silicon и Intel). Подписи Apple нет, поэтому при первом запуске
-macOS предупредит: откройте программу через правый клик → «Открыть» или выполните
-`xattr -cr "/Applications/Ombor Kassa.app"`.
+Программа для Mac (одна сборка для Apple Silicon и Intel). В `tauri.conf.json` указан только установщик
+Windows, поэтому для Mac виды пакета задаются ключом `--bundles`. `APPLE_SIGNING_IDENTITY=-` даёт подпись
+без сертификата Apple: без неё macOS на Apple Silicon называет скачанную программу «повреждённой».
 
 ```bash
 cd kassa
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
-TAURI_SIGNING_PRIVATE_KEY=$HOME/.tauri/ombor-kassa.key TAURI_SIGNING_PRIVATE_KEY_PASSWORD= \
-  npx --yes @tauri-apps/cli@2 build --target universal-apple-darwin
-# результат: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg и bundle/macos/Ombor Kassa.app
+APPLE_SIGNING_IDENTITY=- TAURI_SIGNING_PRIVATE_KEY=$HOME/.tauri/ombor-kassa.key TAURI_SIGNING_PRIVATE_KEY_PASSWORD= \
+  npx --yes @tauri-apps/cli@2 build --target universal-apple-darwin --bundles app,dmg
+# результат: src-tauri/target/universal-apple-darwin/release/bundle/dmg/Ombor Kassa_<версия>_universal.dmg
+#            и bundle/macos/Ombor Kassa.app (для zip: ditto -c -k --norsrc --keepParent "…/Ombor Kassa.app" app.zip)
 ```
+
+Первый запуск. На Mac программа не заверена Apple: после первой попытки открыть её нажмите
+«Системные настройки» → «Конфиденциальность и безопасность» → «Всё равно открыть». На Windows установщик
+без подписи: в окне «Windows защитила ваш компьютер» нажмите «Подробнее» → «Выполнить в любом случае».
 
 Кассы узнают о версии при ближайшем обмене (до 30 секунд), проверяют подпись и предлагают обновиться.
 «Напомнить позже» можно один раз, на час. После этого касса не пускает в работу без обновления.
