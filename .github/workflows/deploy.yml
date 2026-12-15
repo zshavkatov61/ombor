@@ -1,19 +1,21 @@
 name: Deploy
 
 # SSH-based deploy from a GitHub-hosted runner. The runner connects to the target
-# server; the SERVER logs in to GHCR, pulls the prebuilt backend image (from
-# build-push.yml) and updates the stack via docker-compose.prod.yml — nothing is built.
+# server; the SERVER pulls the prebuilt server image from Docker Hub (pushed by
+# build-push.yml) and restarts the stack via docker-compose.prod.yml — nothing is built.
+# Only the image changes here: when docker-compose.prod.yml or nginx/nginx.conf change,
+# run ./scripts/deploy.sh once (it also copies those files).
 #
 # Runs automatically after "Build and push backend image" succeeds on master (deploys
-# the exact sha-<full-sha> that was just built) — but ONLY when the repo variable
+# the exact <short-sha> that was just built) — but ONLY when the repo variable
 # AUTO_DEPLOY is "true". Otherwise the auto path is skipped; deploy manually with a
 # chosen tag via workflow_dispatch (which always works).
 #
 # Per-environment secrets live in GitHub Environments (prod / dev). Required secrets:
 #   SSH_HOST  SSH_USER  SSH_PORT  SSH_KEY          — connection (dedicated deploy keypair)
 #   SSH_FINGERPRINT                                — server host-key SHA256 (host-key pinning)
-#   DEPLOY_PATH                                    — path to the repo checkout on the server
-#   GHCR_USER  GHCR_PAT                            — GitHub user + PAT with `read:packages` only
+#   DEPLOY_PATH                                    — stack folder on the server (/webapps/ombor)
+#   DOCKERHUB_USERNAME  DOCKERHUB_TOKEN            — optional: only if the image repo is private
 #
 # Required repository VARIABLE (Settings > Secrets and variables > Actions > Variables):
 #   AUTO_DEPLOY = true   — opt in to deploy-on-merge. Unset => manual-only (the default).
@@ -35,7 +37,7 @@ on:
         options: [prod, dev]
         default: prod
       image_tag:
-        description: "GHCR tag to deploy (latest, or sha-<full-sha> to pin)"
+        description: "Docker Hub tag to deploy (latest, or a 7-char commit sha to pin)"
         default: latest
 
 permissions:
@@ -65,7 +67,8 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_run" ]; then
             # Deploy the exact commit that was just built+pushed (reproducible).
-            echo "tag=sha-${{ github.event.workflow_run.head_sha }}" >> "$GITHUB_OUTPUT"
+            sha="${{ github.event.workflow_run.head_sha }}"
+            echo "tag=${sha:0:7}" >> "$GITHUB_OUTPUT"
             echo "sha=${{ github.event.workflow_run.head_sha }}"     >> "$GITHUB_OUTPUT"
           else
             echo "tag=${{ github.event.inputs.image_tag }}" >> "$GITHUB_OUTPUT"
@@ -81,34 +84,28 @@ jobs:
           key: ${{ secrets.SSH_KEY }}
           # Host-key pinning (recommended). Leave the secret unset only if you accept TOFU.
           fingerprint: ${{ secrets.SSH_FINGERPRINT }}
-          envs: GHCR_USER,GHCR_PAT,DEPLOY_PATH,IMAGE_TAG,DEPLOY_SHA,IMAGE_OWNER
+          envs: DOCKERHUB_USERNAME,DOCKERHUB_TOKEN,DEPLOY_PATH,IMAGE_TAG
           script: |
             set -euo pipefail
             cd "$DEPLOY_PATH"
 
-            # Sync compose + nginx.conf to the deployed commit (./.env is gitignored and
-            # left untouched). Do NOT `git clean` here — it would delete .env / local overrides.
-            git fetch --all --prune
-            git reset --hard "$DEPLOY_SHA"
+            # A public image needs no login. No `docker logout`: the server's Docker Hub login
+            # is shared with other projects on it (Savdo).
+            if [ -n "${DOCKERHUB_TOKEN:-}" ]; then
+              echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+            fi
 
-            echo "$GHCR_PAT" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+            # The tag goes into .env so later `make prod deploy` / restarts keep it.
+            sed -i "s|^BACKEND_IMAGE=.*|BACKEND_IMAGE=diamondman51/ombor_backend:${IMAGE_TAG}|" .env
+            docker compose -f docker-compose.prod.yml pull backend
+            docker compose -f docker-compose.prod.yml up -d --wait --remove-orphans
 
-            # Docker refs must be lowercase (github.repository may contain uppercase on forks).
-            IMAGE_OWNER=$(echo "$IMAGE_OWNER" | tr '[:upper:]' '[:lower:]')
-            export BACKEND_IMAGE="ghcr.io/${IMAGE_OWNER}:${IMAGE_TAG}"
-            docker compose -f docker-compose.prod.yml pull
-            docker compose -f docker-compose.prod.yml up -d --remove-orphans   # recreates only changed services; drops removed ones (redis/celery of the Django era)
-
-            docker logout ghcr.io
             docker image prune -f --filter "until=72h"        # keep prev image ~3d for rollback
         env:
-          GHCR_USER: ${{ secrets.GHCR_USER }}
-          GHCR_PAT: ${{ secrets.GHCR_PAT }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
           IMAGE_TAG: ${{ steps.tag.outputs.tag }}
-          DEPLOY_SHA: ${{ steps.tag.outputs.sha }}
-          # Owner/repo of the GHCR image (lowercase). Matches build-push.yml's push target.
-          IMAGE_OWNER: ${{ github.repository }}
 
 # ---------------------------------------------------------------------------------------
 # OPTION: let CI write the server's .env from a secret (NOT the default — secrets then

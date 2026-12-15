@@ -1,8 +1,8 @@
 name: ${PROJECT_NAME:-ombor}
 
-# Боевой запуск. Образ сервера СКАЧИВАЕТСЯ из реестра, на сервере ничего не собирается.
+# Боевой запуск. Образ сервера СКАЧИВАЕТСЯ с Docker Hub, на сервере ничего не собирается.
 # Точный образ задаёт BACKEND_IMAGE в .env, например
-#   BACKEND_IMAGE=ghcr.io/zshavkatov61/ombor:sha-<полный sha>
+#   BACKEND_IMAGE=diamondman51/ombor_backend:<короткий sha коммита>
 # (подвижный :latest тоже работает, но для повторяемости лучше sha).
 #
 # На сервере нужны: этот файл + ./.env + ./nginx/nginx.conf
@@ -21,7 +21,7 @@ x-logging: &default-logging
 
 services:
   backend:
-    image: ${BACKEND_IMAGE:-ghcr.io/zshavkatov61/ombor:latest}
+    image: ${BACKEND_IMAGE:-diamondman51/ombor_backend:latest}
     pull_policy: always
     env_file:
       - ./.env

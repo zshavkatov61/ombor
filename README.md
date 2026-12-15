@@ -192,7 +192,9 @@ make dbshell              # psql в базу (с приставкой dev для
 ### Бой
 
 На сервере нужны `docker-compose.prod.yml`, `.env` и `nginx/nginx.conf`. Образ собирает CI
-(`.github/workflows/build-push.yml`) и кладёт в GHCR, сервер его только скачивает:
+На сервере нужны `docker-compose.prod.yml`, `.env` и `nginx/nginx.conf`. Образ лежит на Docker Hub
+(`diamondman51/ombor_backend`, рядом с образами Savdo): его кладут `scripts/deploy.sh` и CI
+(`.github/workflows/build-push.yml`), сервер его только скачивает:
 
 ```bash
 make prod deploy          # docker compose pull && up -d --remove-orphans
@@ -238,7 +240,7 @@ make prod logs backend
 ### Откат на Django
 
 Схема базы не меняется, поэтому к Django можно вернуться в любой момент: задеплоить последний коммит с
-Django (в GHCR остаётся его образ `sha-<коммит>`) вместе с его compose-файлами. Пользователям кабинета
+Django вместе с его compose-файлами (образ Django собирается из того же коммита). Пользователям кабинета
 придётся войти заново: сессии новый сервер хранит в своём формате. Кассы переподключатся сами.
 
 ### Что не перенесено
@@ -249,11 +251,13 @@ push-уведомления Firebase и команды `media_*` (их заме�
 ## Сервер savdo (ombor.mintora.uz)
 
 Ombor работает на сервере `savdo` (AWS, x86_64, 2 vCPU, 1,9 ГБ памяти, Ubuntu 26.04) рядом с Savdo и clicker.
-Образ собирается на компьютере разработчика и переносится по ssh, реестр образов не нужен.
+Образ собирается на компьютере разработчика и уходит на Docker Hub (`diamondman51/ombor_backend`),
+сервер скачивает его оттуда, как образы Savdo.
 
 | Что | Где |
 |---|---|
 | Адрес | https://ombor.mintora.uz, запасной https://ombor.18.119.142.189.sslip.io |
+| Образ | Docker Hub `diamondman51/ombor_backend` (публичный), теги: короткий sha коммита и `latest` |
 | Файлы стека | `/webapps/ombor`: `.env` (секреты, права 600), `docker-compose.prod.yml`, `nginx/nginx.conf` |
 | HTTPS | nginx сервера: сайт `/etc/nginx/sites-available/ombor` (копия в `nginx/server-site.conf`), сертификат `ombor` от certbot, продлевается сам |
 | Контейнеры | `ombor-backend-1`, `ombor-db-1`, `ombor-nginx-1`; nginx стека слушает только `127.0.0.1:8070` |
@@ -265,9 +269,11 @@ Ombor работает на сервере `savdo` (AWS, x86_64, 2 vCPU, 1,9 Г�
 ./scripts/deploy.sh          # с этого компьютера; другой хост: ./scripts/deploy.sh <ssh-хост>
 ```
 
-Скрипт собирает образ для linux/amd64 с тегом коммита, переносит его (`docker save | ssh savdo docker load`),
-копирует `docker-compose.prod.yml` и `nginx/nginx.conf`, ставит новый тег в `BACKEND_IMAGE` в `.env` на сервере
-и перезапускает стек. Миграции сервер применяет сам при старте. Два последних образа остаются для отката.
+Скрипт собирает образ для linux/amd64, отправляет его на Docker Hub с тегами коммита и `latest`
+(нужен `docker login` под `diamondman51`), копирует на сервер `docker-compose.prod.yml` и `nginx/nginx.conf`,
+ставит новый тег в `BACKEND_IMAGE` в `.env` на сервере и перезапускает стек: сервер скачивает образ сам.
+Миграции сервер применяет при старте. Два последних образа остаются на сервере для отката.
+`IMAGE= ./scripts/deploy.sh` переносит образ по ssh без Docker Hub.
 
 ### Команды на сервере
 
@@ -286,9 +292,9 @@ docker stats --no-stream                                           # памят�
 Откат на предыдущий образ:
 
 ```bash
-docker image ls ombor-server                                       # теги на сервере
-sed -i 's|^BACKEND_IMAGE=.*|BACKEND_IMAGE=ombor-server:<тег>|' .env
-docker compose -f docker-compose.prod.yml up -d --pull never
+docker image ls diamondman51/ombor_backend                         # теги на сервере (все есть и на Docker Hub)
+sed -i 's|^BACKEND_IMAGE=.*|BACKEND_IMAGE=diamondman51/ombor_backend:<тег>|' .env
+docker compose -f docker-compose.prod.yml up -d
 ```
 
 ### Как сервер настроен (повторить на новом сервере)
@@ -306,7 +312,7 @@ docker compose -f docker-compose.prod.yml up -d --pull never
    PROJECT_NAME=ombor
    APP_HOST=127.0.0.1
    APP_PORT=8070
-   BACKEND_IMAGE=ombor-server:latest
+   BACKEND_IMAGE=diamondman51/ombor_backend:latest
    DJANGO_APP_NAME=Ombor
    DJANGO_SECRET_KEY=$(openssl rand -hex 64)
    DJANGO_LOG_LEVEL=INFO
@@ -352,5 +358,7 @@ make restore dumps/<время>
 ## CI
 
 `build-push.yml` гоняет тесты (`docker-compose.test.yml`: стадия `test` из `Dockerfile` и Postgres в памяти),
-затем собирает рабочий образ и кладёт его в GHCR с тегами `latest` и `sha-<коммит>`.
+затем собирает рабочий образ и кладёт его на Docker Hub (`diamondman51/ombor_backend`) с тегами `latest` и
+коротким sha коммита. Нужны секреты репозитория `DOCKERHUB_USERNAME` и `DOCKERHUB_TOKEN` (токен Docker Hub
+с правом записи). Подробности и секреты `deploy.yml`: [docs/deploy.md](docs/deploy.md).
 `deploy.yml` по SSH скачивает образ на сервер и перезапускает сервисы.

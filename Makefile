@@ -4,7 +4,7 @@
 #   make dev up             # базы для разработки и тестов в docker
 #   make dev run            # сервер на этом компьютере (cargo) -> http://localhost:$APP_PORT
 #   make up                 # локально «как в бою»: образ из исходников, всё в docker
-#   make prod deploy        # СЕРВЕР: скачать образ из реестра и (пере)запустить, без сборки
+#   make prod deploy        # СЕРВЕР: скачать образ с Docker Hub и (пере)запустить, без сборки
 #   make test               # тесты сервера
 #   make dev logs db        # логи сервиса
 #
@@ -13,7 +13,7 @@
 #
 # Приставка выбирает compose-файл:
 #   dev  -> docker-compose.dev.yml   (только Postgres; сервер через cargo на этом компьютере)
-#   prod -> docker-compose.prod.yml  (готовый образ из реестра, никогда не собирает)
+#   prod -> docker-compose.prod.yml  (готовый образ с Docker Hub, никогда не собирает)
 #   нет  -> docker-compose.yml       (локально, собирает образ из исходников)
 
 -include .env
