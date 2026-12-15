@@ -16,6 +16,14 @@
 .coverage
 htmlcov/
 
+# Rust build output (gigabytes) and parts the server image does not need: the image is
+# built from server/ only (Dockerfile). The old Django code stays in the repository.
+server/target/
+kassa/
+dist/
+backend/
+minio/
+
 # Runtime / local artifacts
 dumps/
 backend/media/

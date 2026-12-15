@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="NONE,NOARCHIVE">
+<title>{% if has_errors %}Ошибка: {% endif %}{{ title }} | {{ site_title }}</title>
+<link rel="icon" href="{{ static('cabinet/icon.svg') }}" type="image/svg+xml">
+<link rel="stylesheet" href="{{ static('cabinet/fonts.css') }}">
+<link rel="stylesheet" href="{{ static('cabinet/tokens.css') }}">
+<link rel="stylesheet" href="{{ static('admin/admin.css') }}">
+<script>(function(){try{var t=localStorage.getItem("ombor-admin-theme");if(t==="light"||t==="dark"){document.documentElement.setAttribute("data-theme",t)}}catch(e){}})();</script>
+<script src="{{ static('admin/admin.js') }}" defer></script>
+</head>
+<body class="login-page">
+<main class="login-card" id="content">
+  <div class="login-brand">
+    <span class="brand-mark" aria-hidden="true">O</span>
+    <div><strong>{{ site_header }}</strong><small>Вход для сотрудников сервиса</small></div>
+  </div>
+  {% if note %}<p class="errornote">{{ note }}</p>{% endif %}
+  {% for error in non_field %}<p class="errornote">{{ error }}</p>{% endfor %}
+  {% if authenticated_as %}
+  <p class="errornote">Вы вошли в систему как {{ authenticated_as }}, однако у вас недостаточно прав для просмотра данной страницы. Возможно, вы хотели бы войти в систему, используя другую учётную запись?</p>
+  {% endif %}
+  {% for m in messages %}<p class="errornote">{{ m.text|admin_message }}</p>{% endfor %}
+  <form action="{{ action }}" method="post" id="login-form" class="stack">
+    <input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}">
+    <div class="field{% if username_errors %} has-error{% endif %}">
+      <label for="id_username" class="required">Имя пользователя:</label>
+      <input type="text" name="username" id="id_username" value="{{ username }}" autofocus autocapitalize="none" autocomplete="username" maxlength="150" required>
+      {% for e in username_errors %}<p class="field-error">{{ e }}</p>{% endfor %}
+    </div>
+    <div class="field{% if password_errors %} has-error{% endif %}">
+      <label for="id_password" class="required">Пароль:</label>
+      <input type="password" name="password" id="id_password" autocomplete="current-password" required>
+      {% for e in password_errors %}<p class="field-error">{{ e }}</p>{% endfor %}
+      <input type="hidden" name="next" value="{{ next }}">
+    </div>
+    <button type="submit" class="btn btn-primary btn-block">Войти</button>
+  </form>
+  <button type="button" class="icon-button theme-toggle login-theme" data-theme-toggle title="Переключить тему" aria-label="Переключить тему">
+    <span class="when-auto">{{ admin_icon('auto') }}</span><span class="when-light">{{ admin_icon('sun') }}</span><span class="when-dark">{{ admin_icon('moon') }}</span>
+  </button>
+</main>
+</body>
+</html>

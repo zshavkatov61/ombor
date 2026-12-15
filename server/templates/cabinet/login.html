@@ -1,0 +1,11 @@
+{% extends "cabinet/base.html" %}{% block title %}Вход{% endblock %}
+{% block page %}<main class="entry">
+  <h1>Вход в Ombor</h1>
+  <form class="form" method="post"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}">
+    {% for e in form.non_field_errors %}<p class="note error" role="alert" style="margin:0">{{ e }}</p>{% endfor %}
+    {% for field in form.fields %}{% include "cabinet/_field.html" %}{% endfor %}
+    <input type="hidden" name="next" value="{{ next }}">
+    <button class="btn primary" type="submit">Войти</button>
+  </form>
+  <p class="muted">Нет аккаунта? <a href="{{ url('signup') }}">Зарегистрировать компанию</a></p>
+</main>{% endblock %}

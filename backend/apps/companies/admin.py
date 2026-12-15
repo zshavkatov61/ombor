@@ -20,5 +20,5 @@ class LocationAdmin(admin.ModelAdmin):
 
 @admin.register(Device)
 class DeviceAdmin(admin.ModelAdmin):
-    list_display = ["name", "store", "is_active", "app_version", "last_seen"]
-    raw_id_fields = ["store"]
+    list_display = ["name", "location", "is_active", "app_version", "last_seen"]
+    raw_id_fields = ["location"]

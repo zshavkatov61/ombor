@@ -1,0 +1,12 @@
+{% extends "cabinet/base.html" %}
+{% block content %}
+<div class="head"><h1>{{ user.location }}</h1><div class="actions"><a class="btn" href="{{ url('stock') }}">Остатки на складах</a><a class="btn primary" href="{{ url('transfers_new') }}?mode=request">Заказать со склада</a></div></div>
+{% if negative_count %}<p class="note warn">Отрицательный остаток у {{ negative_count }} позиций. Примите товар, который уже привезли, или сделайте пересчёт. <a href="{{ url('stock') }}?state=minus&amp;place={{ user.location_id }}">Посмотреть</a></p>{% endif %}
+{% if to_receive %}<section style="margin-bottom:var(--space-xl)"><h2 style="margin-bottom:var(--space-sm)">Едет к вам, нужно принять</h2>{% with items=to_receive %}{% include "cabinet/_transfer_rows.html" %}{% endwith %}</section>{% endif %}
+{% include "cabinet/_totals.html" %}
+<section class="section">{% with caption="Продажи по дням, 30 дней" %}{% include "cabinet/_chart.html" %}{% endwith %}</section>
+<div class="section cols">
+  {% include "cabinet/_low.html" %}
+  <section><h2 style="margin-bottom:var(--space-sm)">Ваши заявки на складах</h2>{% if waiting %}{% with items=waiting %}{% include "cabinet/_transfer_rows.html" %}{% endwith %}{% else %}<p class="muted">Все заявки обработаны.</p>{% endif %}</section>
+</div>
+{% endblock %}

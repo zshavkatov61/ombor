@@ -1,0 +1,53 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ title }}</h1>
+    <p class="muted">Здравствуйте, {{ display_name }}.</p>
+  </div>
+</div>
+
+{% if cards %}
+<section class="kpis" aria-label="Показатели">
+  {% for card in cards %}
+  <a class="card kpi" href="{{ card.url }}">
+    <span class="kpi-icon">{{ admin_icon(card.icon) }}</span>
+    <span class="kpi-title">{{ card.title }}</span>
+    <strong class="kpi-value">{{ card.value }}</strong>
+    <span class="kpi-note">{{ card.note }}</span>
+  </a>
+  {% endfor %}
+</section>
+{% endif %}
+
+<div class="dashboard">
+  <section class="apps" aria-label="Разделы">
+    {% if nothing %}
+    <div class="card empty"><p>У вас недостаточно полномочий для просмотра или изменения чего либо.</p></div>
+    {% endif %}
+    {% for app in apps %}
+    {% include "admin/_app.html" %}
+    {% endfor %}
+  </section>
+  <aside class="card recent" id="recent-actions-module">
+    <h2>Последние действия</h2>
+    <h3>Мои действия</h3>
+    {% if not recent %}
+    <p class="muted">Недоступно</p>
+    {% else %}
+    <ul class="actionlist">
+      {% for entry in recent %}
+      <li class="action-{{ entry.kind }}">
+        <span class="visually-hidden">{{ entry.label }}</span>
+        <span class="action-dot" aria-hidden="true"></span>
+        <div>
+          {% if entry.url %}<a href="{{ entry.url }}">{{ entry.repr }}</a>{% else %}<span>{{ entry.repr }}</span>{% endif %}
+          <small>{{ entry.model }} · {{ entry.when }}</small>
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </aside>
+</div>
+{% endblock %}

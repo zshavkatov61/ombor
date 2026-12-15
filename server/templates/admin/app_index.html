@@ -1,0 +1,9 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<div class="page-head"><h1>{{ title }}</h1></div>
+<section class="apps single">
+  {% for app in apps %}
+  {% include "admin/_app.html" %}
+  {% endfor %}
+</section>
+{% endblock %}

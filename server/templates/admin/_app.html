@@ -1,0 +1,17 @@
+<div class="card app-card app-{{ app.label }}">
+  <h2 class="app-title"><a href="{{ app.url }}" title="Модели в приложении {{ app.name }}">{{ admin_icon(app.icon) }}<span>{{ app.name }}</span></a></h2>
+  <table class="app-models">
+    <thead class="visually-hidden">
+      <tr><th scope="col">Имя модели</th><th scope="col">Добавить</th><th scope="col">Просмотреть или редактировать</th></tr>
+    </thead>
+    <tbody>
+    {% for m in app.models %}
+      <tr>
+        <th scope="row">{% if m.url %}<a href="{{ m.url }}">{{ admin_icon(m.icon) }}<span>{{ m.name }}</span></a>{% else %}{{ admin_icon(m.icon) }}<span>{{ m.name }}</span>{% endif %}</th>
+        <td>{% if m.add_url %}<a href="{{ m.add_url }}" class="pill pill-add">{{ admin_icon('plus') }}Добавить</a>{% endif %}</td>
+        <td>{% if m.url %}<a href="{{ m.url }}" class="pill">{% if m.can_change %}{{ admin_icon('edit') }}Изменить{% else %}{{ admin_icon('eye') }}Просмотреть{% endif %}</a>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>

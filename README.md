@@ -2,9 +2,11 @@
 
 Учёт товаров компании: склады, магазины и кассы связаны между собой. Сервис для многих компаний.
 
-- `backend/` веб-кабинет, API кассы и админка. Построен на [django-template](https://github.com/igorkhaylov/django-template):
-  Django + DRF, PostgreSQL, Redis, MinIO, nginx, всё в Docker Compose. Ниже, начиная с «Tech Stack», разделы шаблона.
+- `server/` сервер на Rust: веб-кабинет, админка, API и WebSocket касс. Одна программа `ombor`,
+  база PostgreSQL, файлы в MinIO (S3), nginx впереди. Подробности в разделе «Сервер».
 - `kassa/` касса для Windows на Rust (Tauri 2). Работает без интернета, обновляется сама.
+- `backend/` прежний сервер на Django. Не запускается ни одним compose-файлом и не собирается в CI;
+  оставлен для отката (см. «Откат на Django») и как справка по поведению.
 
 ## Как всё связано
 
@@ -18,23 +20,20 @@
 | Магазин | свой остаток, остатки подключённых складов, свои продажи | заявка на склад, приёмка, возврат на склад, списание, пересчёт, касса |
 
 Путь товара: приход на склад → заявка магазина → отгрузка (товар в пути) → приёмка → продажа на кассе.
-Остаток меняется только через `backend/apps/stock/services.py` вместе с записью в журнал движений.
-
-Приложения в `backend/apps/`: `companies` (компании, склады, магазины, кассы), `users` (пользователь шаблона
-с ролью и местом, сессии кабинета и касс), `catalog`, `stock`, `sales`, `api` (API кассы), `releases`
-(версии кассы для автообновления), `cabinet` (веб-кабинет на шаблонах Django), `common` из шаблона.
+Остаток меняется только через `server/src/domain/stock.rs` вместе с записью в журнал движений.
 
 ## Быстрый старт
 
+Нужны Docker с `docker compose`, `make`, `openssl` и Rust (rustup, стабильная версия).
+
 ```bash
-make init                 # .env, бакет в MinIO, dev-стек, миграции, статика (см. Quick start ниже)
+make init                 # .env с секретами, бакет в MinIO, базы в docker, миграции
 make dev seed             # демо-компания: входы demo_boss, demo_sklad, demo_sklad2, demo_shop1..3, пароль Demo-2026
-make dev run              # кабинет на http://localhost:8050, админка на /admin/
-make dev test             # тесты на sqlite, как в шаблоне
-make dev test-pg          # те же тесты на Postgres, включая проверки блокировок
+make dev run              # кабинет на http://localhost:8010, админка на /admin/
+make test                 # все тесты сервера
 ```
 
-Администратор сервиса: `make dev createsuperuser`, вход на `/admin/`. Swagger API кассы: `/api/docs/` (только администратор).
+Администратор сервиса: `make dev createsuperuser`, вход на `/admin/`.
 
 ## Сессии
 
@@ -43,6 +42,38 @@ make dev test-pg          # те же тесты на Postgres, включая �
 склад и магазин только свои. Смена пароля и отключение входа завершают все его сессии.
 Завершённая касса просит войти заново, неотправленные чеки при этом не теряются.
 
+## Связь кассы с сервером
+
+Основной канал WebSocket `/ws/kassa/`, запасной HTTP `/api/v1/`.
+
+- Касса держит одно соединение и шлёт по нему те же запросы, что и по HTTP. На сервере оба канала идут через
+  одну функцию `dispatch` (`server/src/api/`), поэтому правила у них не расходятся.
+- Сервер сам сообщает кассе о переменах: остатки её магазина и подключённых складов, каталог, поставки,
+  новая версия кассы, завершённая сессия (тогда сокет закрывается и касса просит войти заново).
+  Пока сокет открыт, опрос по таймеру идёт раз в 5 минут, без сокета раз в 30 секунд.
+- Нет сокета (прокси его не пропускает, сервер перезапускается) — всё идёт по HTTP, а касса переподключается
+  с паузой от 1 до 30 секунд. Запись, которая ушла в сокет без ответа, по HTTP не повторяется,
+  чтобы не создать, например, вторую заявку. Чтение повторяется.
+- Вход и проверка обновлений всегда по HTTP. В настройках кассы видно, какой канал сейчас работает.
+
+События идут через Postgres: изменение публикуется `pg_notify` в той же транзакции и доставляется
+только после её фиксации. Поток сервера слушает канал `ombor_events` и раздаёт событие соединениям нужной
+группы (все кассы, место, компания, сессия, компьютер). Redis для этого не нужен.
+nginx пропускает `/ws/` с заголовками Upgrade.
+
+## Программа Ombor: касса и склад
+
+Одна программа для Windows. Что она показывает, решает вход:
+- **аккаунт магазина**: касса (продажи, смены, заказ со склада, приёмка поставок, чеки);
+- **аккаунт склада**: «Приход», «Остатки», «Приходы».
+
+Приход со сканера: отсканировать товар, ввести количество, Enter; повторный скан прибавляет к строке,
+`5*` перед кодом добавляет сразу 5. Неизвестный штрихкод сразу предлагает завести товар (нужна связь).
+«Провести» (F9) создаёт на сервере документ прихода с ценой закупки из карточки товара. Черновик и очередь
+хранятся на компьютере: без связи приход уйдёт позже, повторная отправка не создаст второй документ (uuid).
+Компьютер привязывается к месту при первом входе; в кабинете он виден на странице склада или магазина и в «Сессиях».
+Отгрузка по заявкам и пересчёт пока делаются в кабинете.
+
 ## Касса
 
 ```sh
@@ -50,11 +81,12 @@ cd kassa/src-tauri
 cargo run                                   # окно кассы
 cargo run --example browser -- /tmp/kassa   # та же касса в браузере, http://127.0.0.1:8031
 cargo test
-OMBOR_TEST_SERVER=http://localhost:8050 cargo test --test live   # касса против dev-сервера с демо-данными
+OMBOR_TEST_SERVER=http://localhost:8010 cargo test --test live   # касса против dev-сервера с демо-данными
 ```
 
-Адрес сервера кассир вводит при первом входе (`https://…`, для локальной сети можно `192.168.1.10:8050`),
-после этого касса привязана к нему. Для доступа с другого компьютера добавьте IP сервера в `DJANGO_ALLOWED_HOSTS`.
+При открытии смены касса предлагает сумму, насчитанную при закрытии прошлой смены.
+Адрес сервера кассир вводит при первом входе (`https://…`, для локальной сети можно `192.168.1.10:8010`),
+после этого касса привязана к нему.
 
 ### Сборка установщика и обновление касс
 
@@ -64,7 +96,7 @@ OMBOR_TEST_SERVER=http://localhost:8050 cargo test --test live   # касса п
 2. `./kassa/build-windows.sh`. В `dist/` появятся `Ombor Kassa_<версия>_x64-setup.exe` и `.exe.sig`.
    Подпись делается ключом `~/.tauri/ombor-kassa.key`. Без него уже установленные кассы не примут ни одного
    обновления, поэтому держите копию ключа в надёжном месте и никогда не кладите его в репозиторий.
-3. В админке «Версии кассы» → «Добавить»: версия, установщик и файл `.sig`.
+3. В админке «Обновления кассы» → «Версии кассы» → «Добавить»: версия, установщик и файл `.sig`.
 
 Кассы узнают о версии при ближайшем обмене (до 30 секунд), проверяют подпись и предлагают обновиться.
 «Напомнить позже» можно один раз, на час. После этого касса не пускает в работу без обновления.
@@ -77,468 +109,139 @@ OMBOR_TEST_SERVER=http://localhost:8050 cargo test --test live   # касса п
 Место для подключения: `FiscalDriver` в `kassa/src-tauri/src/fiscal.rs`. ИКПУ, код упаковки, НДС и коды
 маркировки в товарах и чеках уже есть.
 
-## Tech Stack
+## Сервер
 
-- **Python 3.13** / **Django 5.2** / **Django REST Framework**
-- **PostgreSQL 17.4** — primary database
-- **Redis 8** — Celery broker + Django cache
-- **Celery** (+ beat) — async tasks
-- **MinIO** — S3-compatible object storage for **static and media** files
-- **Nginx** — in-stack reverse proxy to Gunicorn
-- **uv** — dependency management & virtualenvs
-- **Ruff** — lint + format · **pre-commit** — git hooks
-- **structlog** (django-structlog) — structured logging to stdout
+Rust 2024, [Axum](https://github.com/tokio-rs/axum) 0.8 на Tokio, [Diesel](https://diesel.rs) 2.4 с пулом r2d2,
+шаблоны [MiniJinja](https://github.com/mitsuhiko/minijinja). Шаблоны, статика и миграции вшиты в программу,
+libpq собирается вместе с ней (без OpenSSL). Один процесс отвечает на HTTP и WebSocket, слушает события
+Postgres и раз в час удаляет просроченные сессии: Gunicorn, Daphne, Celery, beat и Redis больше не нужны.
 
-## Project Structure
+Замер в docker на образе из этого репозитория: без нагрузки сервер занимает около 12 МБ памяти, под нагрузкой
+(7000 запросов, до 64 одновременно, плюс тест кассы `live.rs`) не больше 25 МБ. Процессы Django на сервере
+занимали около 585 МБ.
 
 ```
-├── backend/
-│   ├── apps/
-│   │   ├── common/          # Shared abstract models, utils, validators, mgmt commands
-│   │   ├── users/           # Custom User + UserEmail (+ Ombor roles, sessions, kassa tokens)
-│   │   └── companies/ catalog/ stock/ sales/ api/ releases/ cabinet/   # Ombor
-│   ├── config/
-│   │   ├── settings/        # base.py, third_party.py, dev.py, test.py (ENVIRONMENT selects)
-│   │   ├── urls.py · celery.py · wsgi.py · asgi.py
-│   ├── scripts/entrypoint.sh# Container boot: compilemessages → migrate → wait_for_storage
-│   │                        # → collectstatic → createsuperuserauto → gunicorn
-│   ├── tests/               # pytest suite (minimal config, no external services)
-│   ├── pyproject.toml · uv.lock (committed)
-├── kassa/                   # Ombor kassa for Windows (Rust, Tauri 2)
-├── docs/                    # adapting.md · deploy.md · backup.md · uv.md · stdimage.md
-├── minio/policies/          # bucket/user policies applied by scripts/ensure_minio.sh
-├── nginx/                   # nginx.conf (prod) / nginx.dev.conf
-├── scripts/                 # init_env.sh · ensure_minio.sh · dump_all.sh · restore_all.sh
-├── .vscode/                 # shared editor config (spell-check words only)
-├── docker-compose.yml       # Local production-like (builds from source, gunicorn)
-├── docker-compose.dev.yml   # Development (repo bind-mounted, backend idles)
-├── docker-compose.prod.yml  # Production deploy (pulls the registry image)
-├── docker-compose.test.yml  # Test runner (standalone, what CI runs)
-├── Dockerfile / Dockerfile.dev
-└── Makefile                 # `make help`
+server/
+├── src/
+│   ├── domain/      учёт: остатки, документы, продажи, отчёты, доступ (бывшие services.py)
+│   ├── api/         API кассы /api/v1/ и WebSocket /ws/kassa/
+│   ├── cabinet/     кабинет компании, склада и магазина
+│   ├── admin/       админка /admin/
+│   ├── web/         сессии браузера, CSRF, шаблоны, статика
+│   ├── auth/        пароли в формате Django, проверка паролей, защита от перебора
+│   ├── events.rs    события кассам через LISTEN/NOTIFY
+│   ├── db.rs        пул соединений, миграции
+│   └── cli.rs       команды программы
+├── templates/       страницы кабинета и админки
+├── static/          CSS, JS, шрифты
+├── migrations/      схема базы (Diesel)
+├── tests/           интеграционные тесты, у каждого файла своя база
+└── PORTING.md       правила переноса с Django
 ```
 
-## Prerequisites
+### Команды программы
 
-| Tool | Needed for | Notes |
-|---|---|---|
-| **Docker** with the Compose plugin (`docker compose`) | everything | Docker Desktop on macOS/Windows; Docker Engine ≥ 20.10 on Linux (`host.docker.internal` is mapped via `extra_hosts`) |
-| **make** | all commands | preinstalled on macOS/Linux |
-| **openssl** | `make init` generates secrets | preinstalled on macOS/Linux |
-| **uv** (optional) | host virtualenv for the editor, running tests without Docker | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
-| **ruff** + **pre-commit** on `PATH` (optional) | the git hooks | `uv tool install ruff pre-commit` (or `brew install ruff pre-commit`) |
-
-Free host ports: `8050` (app, `APP_PORT`), `9000`/`9001` (shared MinIO API/console).
-
-## Quick start
-
-```bash
-git clone <this repo> myproject && cd myproject
-make init                   # ~3-5 min the first time (image build)
-make dev createsuperuser    # your admin account
-make dev run                # dev server (autoreload) → http://localhost:8050/ (cabinet), /admin/
-```
-
-`make init` is one idempotent command that does, in order:
-
-1. `scripts/init_env.sh` — creates `.env` from `.env.example` with every `CHANGE_ME`
-   replaced by a generated secret. **Never overwrites an existing `.env`.**
-2. `scripts/ensure_minio.sh` — starts the single **shared** host MinIO container if it is
-   not running and creates this project's bucket, public-read policy and app user.
-3. `docker compose -f docker-compose.dev.yml up -d --build` — Postgres, Redis, nginx and
-   an **idle** backend container (`sleep infinity`).
-4. `migrate` — applies the shipped migrations (`users/migrations/0001_initial.py`).
-5. `collectstatic` — uploads static files to the bucket. Static is served from S3/MinIO
-   even in dev, so this is what makes the admin render with CSS.
-
-Then `make dev run` starts `runserver` inside that container in the foreground; Ctrl-C
-stops the server, the stack keeps running. Steps 1–5 can also be run separately — see
-[First-time setup in detail](#first-time-setup-in-detail).
-
-## What you get
-
-Ombor mounts its cabinet at `/` (Russian, no language prefix). The routes:
-
-| URL | What | Notes |
-|---|---|---|
-| `/` | Ombor cabinet | login at `/login/`, sign-up at `/signup/` |
-| `/api/v1/` | kassa API | token auth (`api/auth.py`); `/api/v1/kassa/update` is open for the updater |
-| `/api/docs/`, `/api/schema/` | Swagger / OpenAPI | admins only |
-| `/healthcheck/` | `{"status": "ok"}` | used by the container healthcheck; exempt from the HTTPS redirect |
-| `/admin/`, `/en/admin/` | Django admin | Russian is the default language and has no prefix (`prefix_default_language=False`) |
-| `/rosetta/` | translation UI | superusers and the "Rosetta Users" group |
-| `/__debug__/` | debug toolbar | `ENVIRONMENT=dev` only |
-| `http://localhost:9001` | MinIO console | `minioadmin` / `minioadmin` (shared local MinIO) |
-
-### Everyday commands
-
-```bash
-make help                   # the full list
-make dev up / down / down-v # start / stop / stop and DROP volumes (database!)
-make dev run                # dev server (foreground)
-make dev bash               # shell in the backend container (repo mounted at /app)
-make dev shell              # Django shell
-make dev test               # pytest inside the container
-make dev test-pg            # the same suite on the dev Postgres (Ombor: row-lock tests run too)
-make dev seed               # Ombor demo company (dev only)
-make dev lint / format      # ruff
-make dev makemigrations / migrate / createsuperuser / collectstatic
-make dev makemessages / compilemessages
-make dev logs backend       # tail a service
-make dev dbshell            # psql
-make flush-cache            # Redis db 1 (Django cache) — safe
-make flush-redis            # EVERYTHING incl. queued Celery tasks — deliberate use only
-make minio                  # (re)provision this project's bucket on the shared MinIO
-make dump [media] / make restore dumps/<ts>   # see docs/backup.md
-```
-
-`make dev <target>` runs against `docker-compose.dev.yml`; the same target without a
-prefix targets `docker-compose.yml` (local production-like), `make prod <target>` targets
-the pull-only production compose. A typo in the target name fails loudly
-(`Unknown target`) instead of being swallowed.
-
-## Editor setup
-
-The containers have every dependency installed, but your editor does not see inside
-them. Create a host virtualenv once, purely for autocomplete, ruff and pyright:
-
-```bash
-cd backend && uv sync       # → backend/.venv (runtime + dev group)
-```
-
-- **Interpreter:** point the editor at `backend/.venv/bin/python`. Open the repo root as
-  the workspace; `backend/pyrightconfig.json` and `[tool.ruff]` in
-  `backend/pyproject.toml` are picked up from there.
-- **Ruff:** use the editor's ruff extension/LSP with the config above. Rules and line
-  length live in `pyproject.toml`; migrations are excluded.
-- **`.vscode/settings.json`** is shared and holds only the spell-check dictionary. There
-  is no host-side launch configuration on purpose: the server runs inside the container
-  (`make dev run`), and `db`/`redis` ports are not published to the host.
-- **Git hooks:** `pre-commit install` (or `make pre-commit-install`). The hooks call
-  `ruff` from your `PATH` (`language: system`), so install ruff on the host first.
-
-## Deployment topology (read this first)
-
-This app **always runs behind an external reverse proxy** (the edge). That edge:
-
-- terminates **TLS** and holds the certificates, and
-- sets `X-Forwarded-Proto` (and the real client IP in `X-Forwarded-For`).
-
-Django trusts `X-Forwarded-Proto` via `SECURE_PROXY_SSL_HEADER`, so proxied HTTPS
-requests are correctly treated as secure. **The in-stack `nginx` must NOT re-set
-`X-Forwarded-Proto`** — that line is intentionally left commented in
-[`nginx/nginx.conf`](nginx/nginx.conf); re-setting it would overwrite the edge proxy's
-value and create a redirect loop under `SECURE_SSL_REDIRECT`.
-
-> **Client-IP trust requirement.** `common.request.get_ip_from_request` uses the **first**
-> `X-Forwarded-For` entry. This is only safe if the **edge proxy sets the real client IP as
-> the first hop and rejects any client-supplied `X-Forwarded-For`** (otherwise a client can
-> spoof its IP). Downstream proxies must only *append* to the header, never reorder. If you
-> run this without such an edge proxy, do not trust `X-Forwarded-For`.
-
-Static and media are served by **S3/MinIO**, not by Nginx.
-
-## First-time setup in detail
-
-### 1. Configure environment
-
-```bash
-cp .env.example .env        # `make init` does this for you, generating every CHANGE_ME
-```
-
-`ENVIRONMENT` must be one of `dev | test | stage | prod` (validated at startup —
-`production` or any other value raises instead of silently running insecurely). `DEBUG`
-and every security flag are derived from it. In stage/prod `DJANGO_SECRET_KEY` must be
-an explicit value of at least 50 characters (`openssl rand -hex 64`).
-
-### 2. Apply migrations
-
-The initial migration for the default `User`/`UserEmail` models **ships with the
-template** (`backend/apps/users/migrations/0001_initial.py`), so a fresh clone migrates
-and boots out of the box:
-
-```bash
-make dev up                 # start the dev stack
-make dev migrate            # apply migrations (`make init` does this for you)
-```
-
-Adjusting the user models? Edit them and `make dev makemigrations` as usual — the test
-`test_migrations_in_sync` fails the suite if models and migrations ever drift. To start
-your project from a single clean initial migration instead, delete `0001_initial.py`,
-regenerate it, and reset the dev database (`make dev down-v`) — before your first
-release, not after.
-
-> **Ombor: `User.is_active` defaults to `True`** (the template ships `False` until OTP/email
-> verification). Ombor accounts are created by the company in the cabinet, so they are active at once.
-
-### 3. Provision object storage (one-off; `make init` runs this)
-
-Object storage is **not** part of the compose stack. Locally it's a single **shared**
-MinIO container on your host, reused by every project (no per-project MinIO):
-
-```bash
-make minio          # ./scripts/ensure_minio.sh
-```
-
-This script:
-- starts the shared MinIO container (`minio`) if it isn't already running — otherwise
-  reuses the existing one, so all your projects share one MinIO;
-- creates **this project's** bucket, public-read policy and restricted app user;
-- **does nothing** if the project is configured for external/managed storage (i.e. you
-  changed `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD` away from the `minioadmin` defaults) —
-  in that case provision the bucket on your provider instead.
-
-Admin credentials default to `minioadmin` / `minioadmin`.
-
-#### Endpoint vs. public URL
-
-Storage has **two** addresses, and mixing them up is the classic source of "uploads work
-but images 404":
-
-| Variable | Used by | Purpose | Example |
-|---|---|---|---|
-| `DJANGO_MINIO_ENDPOINT` | the backend, server-side | S3 API — uploads, `collectstatic`, dumps | `http://host.docker.internal:9000` |
-| `DJANGO_MINIO_CUSTOM_URL` | the browser | prefix of every media/static link | `http://localhost:9000` |
-
-`DJANGO_MINIO_CUSTOM_URL` is **scheme + host + port only** — the bucket path is appended
-for you from `DJANGO_MINIO_BUCKET_NAME`, so the link and the bucket can never drift apart:
-
-```
-DJANGO_MINIO_CUSTOM_URL=http://localhost:9000
-DJANGO_MINIO_BUCKET_NAME=my-bucket
-        →  http://localhost:9000/my-bucket/media/photo.jpg
-        →  http://localhost:9000/my-bucket/static/css/app.css
-```
-
-In production this is the **public** address of your storage, which is usually *not* the
-same host as `DJANGO_MINIO_ENDPOINT` (that one may be private/internal). The bucket stays
-in the public path, so an edge proxy or CDN in front of MinIO must pass it through
-unchanged — a plain pass-through matches, since the backend addresses MinIO path-style
-(`/<bucket>/<key>`) anyway.
-
-### 4. Run the dev server
-
-`make dev up` brings the stack online, but the backend container just **idles**
-(`sleep infinity`) so you can run migrations/shell/tests against a live DB. Start the
-Django dev server (autoreload) explicitly:
-
-```bash
-make dev run                # runserver on 0.0.0.0:8000 → open http://localhost:$APP_PORT
-```
-
-(There is no need to `make dev run` for `make up` / prod — those serve via Gunicorn from
-the entrypoint, which also creates the first admin from `DJANGO_SUPERUSER_*` in `.env`.)
-
-## Production
-
-Production uses a **registry image, not a server-side build**: CI builds the backend
-image and pushes it to a container registry; the server only **pulls** it.
-
-```bash
-# On the server (needs: docker-compose.prod.yml + ./.env + ./nginx/nginx.conf):
-make prod deploy   # = docker compose -f docker-compose.prod.yml pull && up -d
-```
-
-> **Before any manual `make prod deploy`** the server must be logged in to the registry —
-> GHCR packages are private by default, so an anonymous `pull` fails:
->
-> ```bash
-> echo "$GHCR_PAT" | docker login ghcr.io -u <github-username> --password-stdin
-> ```
->
-> `GHCR_PAT` is a **classic** Personal Access Token with the `read:packages` scope only.
-> How to create it — and the full zero-to-first-deploy server runbook — is in
-> [docs/deploy.md](docs/deploy.md).
-
-`docker-compose.prod.yml` runs `image: ${BACKEND_IMAGE}` (no `build:`). Set `BACKEND_IMAGE`
-in `.env` — pin a reproducible build by sha, e.g.
-`ghcr.io/<owner>/<repo>:sha-<full-sha>` (a moving `:latest` also works but drifts on the
-next push).
-
-For a purely local production-like run that builds from source, `make up` still works
-(uses `docker-compose.yml`).
-
-Point `DJANGO_MINIO_*` at your managed MinIO / S3 (the `make minio` shared-local helper
-is for development) — note that `DJANGO_MINIO_CUSTOM_URL` is the **public** base URL of
-that storage, not the API endpoint (see [Endpoint vs. public URL](#endpoint-vs-public-url)).
-Behind your edge reverse proxy, point it at the `nginx` service (host port `APP_PORT`,
-default 8050).
-
-## Dependency management (uv)
-
-Dependencies live in `backend/pyproject.toml`; the lockfile `backend/uv.lock` is
-**committed** and the Docker images install from it with `uv sync --frozen`. Every
-dependency change therefore goes through uv and ships with the updated lock:
-
-```bash
-cd backend
-uv add <package>            # add a runtime dependency (updates pyproject + uv.lock)
-uv add --dev <package>      # add a dev dependency
-uv lock --upgrade-package django   # bump one package
-make dev build              # rebuild the dev image so the container gets it
-```
-
-Editing `pyproject.toml` by hand without re-locking makes the next image build fail with
-"lockfile is out of date". Full reference: [docs/uv.md](docs/uv.md).
-
-## Environment Variables
-
-| Variable | Default | Description |
-|---|---|---|
-| `ENVIRONMENT` | `prod` | `dev` / `test` / `stage` / `prod` (validated) |
-| `PROJECT_NAME` | `django-template` | Compose project name; dev/test append `-dev`/`-test` |
-| `APP_PORT` | `8050` | Host port for the in-stack nginx |
-| `DJANGO_SECRET_KEY` | dev-only default | **Required, ≥50 chars in stage/prod** |
-| `DJANGO_ALLOWED_HOSTS` | `""` | Comma-separated; `localhost` is appended automatically (container healthcheck) |
-| `DJANGO_CSRF_TRUSTED_ORIGINS` | `""` | Comma-separated, with scheme |
-| `DJANGO_CORS_ALLOWED_ORIGINS` | `""` | Comma-separated, with scheme |
-| `DJANGO_SUPERUSER_USERNAME` / `_PASSWORD` | `admin` / — | First admin, created by the entrypoint; placeholder ⇒ skipped in dev, boot failure in stage/prod |
-| `DJANGO_LOG_LEVEL` | `INFO` | `DEBUG`/`INFO`/`WARNING`/`ERROR` |
-| `GUNICORN_WORKERS` | `4` | Gunicorn worker count |
-| `GUNICORN_TIMEOUT` | `60` | Worker request timeout (s) |
-| `POSTGRES_*` | see `.env.example` | Database connection; `POSTGRES_CONN_MAX_AGE` 600 (set 0 behind pgbouncer) |
-| `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` | `minioadmin` | Shared local MinIO admin; non-default ⇒ external storage, `make minio` skips |
-| `MINIO_BUCKET_NAME` / `MINIO_APP_USER` / `MINIO_APP_PASSWORD` | — | This project's bucket/user, created by `make minio` |
-| `DJANGO_MINIO_ENDPOINT` | `http://host.docker.internal:9000` | Server-side S3 API endpoint (shared host MinIO, or your S3) |
-| `DJANGO_MINIO_CUSTOM_URL` | `http://localhost:9000` | Browser-facing base URL (scheme + host); the bucket is appended automatically — [details](#endpoint-vs-public-url) |
-| `BACKEND_IMAGE` | `ghcr.io/…:latest` | Image pulled by `docker-compose.prod.yml` |
-| `COMPOSE_PROFILES` | unset | `backup` enables the prod DB-backup sidecar ([docs/backup.md](docs/backup.md)) |
-
-All `DJANGO_MINIO_*` values have safe defaults so management commands, tests and CI can
-import settings without a full MinIO environment. `${VAR}` references inside `.env` are
-expanded by Docker Compose (`env_file`), not by Django — they work in the containers, not
-for a host-run `manage.py`.
-
-## Logging
-
-Structured logging via `django-structlog` goes to the **container's stdout** (no files).
-Dev (`ENVIRONMENT=dev`) uses a colorized console renderer; stage/prod emit one JSON object
-per line. The level is controlled by `DJANGO_LOG_LEVEL`. Every line carries a `request_id`
-and `user_id` (via `RequestMiddleware`). Docker's json-file logs are capped (10 MB × 5 per
-service) in the dev/local/prod compose files.
-
-## Testing
-
-The suite runs in a **minimal configuration** (`config.settings.test`): sqlite in-memory,
-locmem cache/email, eager Celery, in-memory storage — **no Postgres/Redis/MinIO required**.
-pytest is configured with `--no-migrations` (the schema is built from the models);
-`test_migrations_in_sync` separately asserts that `makemigrations --check` is clean.
-
-```bash
-make dev test                          # inside the dev container
-cd backend && uv run pytest            # on the host (after `uv sync`)
-docker compose -f docker-compose.test.yml up --build --exit-code-from backend   # what CI runs
-```
-
-Selecting the test settings **forces `ENVIRONMENT=test`**, so the suite behaves
-identically on the host, in the dev container (whose `.env` exports `ENVIRONMENT=dev`) and
-in CI.
-
-## Code Quality
-
-Ruff is configured in `backend/pyproject.toml` with `E, F, I, UP, B, C4, SIM, DJ, RUF`
-(line length 120, migrations excluded). pre-commit runs `ruff check` (no auto-fix) and
-`ruff format` on every commit; the hooks use the `ruff` binary on your `PATH`:
-
-```bash
-uv tool install ruff pre-commit   # once, on the host
-pre-commit install
-```
-
-## Internationalization
-
-English (`en`, default) and Russian (`ru`) via `django-modeltranslation`; `django-rosetta`
-provides a web translation UI at `/rosetta/`. Admin URLs are language-prefixed.
-
-```bash
-make dev makemessages       # extract strings (-l ru -l en)
-make dev compilemessages    # compile .mo files (the prod entrypoint does this on boot)
-```
-
-## Object storage (django-stdimage)
-
-`User.picture` uses `StdImageField` from a maintained fork that ships default image
-variations. See [docs/stdimage.md](docs/stdimage.md) for how to declare and use variations.
-
-## Backup & Restore
-
-A backup is a timestamped directory under `dumps/` with a gzipped `pg_dump`, a
-`manifest.json`, and — optionally — a tarball of all S3/MinIO media.
-
-```bash
-make dump                  # database + manifest only
-make dump media            # database + all S3/MinIO media (slower; downloads the bucket)
-make dev dump media        # same, dev stack
-
-make restore dumps/<ts>    # restore DB + media, and rewrite embedded media URLs
-make dev restore dumps/<ts>
-```
-
-Media lives in object storage, so it is dumped/loaded **through the app**
-(`media_dump` / `media_load` management commands), not from a local directory. A restore
-into a **different** S3/MinIO rewrites the absolute media URLs embedded in HTML/text
-fields. Scheduled production DB backups are an opt-in compose profile. See
-[docs/backup.md](docs/backup.md) for the full design.
-
-## Troubleshooting
-
-| Symptom | Cause → fix |
+| Команда | Что делает |
 |---|---|
-| Admin loads without CSS | Static is served from the bucket; run `make dev collectstatic` (`make init` does it; repeat after adding static files or upgrading Django). |
-| Images/static 404 while uploads succeed | `DJANGO_MINIO_CUSTOM_URL` wrong or containing the bucket path — [Endpoint vs. public URL](#endpoint-vs-public-url). |
-| `make minio` hangs, then "MinIO did not respond" | Docker Desktop lost the container's port publishing after sleep/restart. `docker port minio` shows nothing → `docker rm -f minio && make minio` (the data volume is kept). |
-| `wait_for_storage`: bucket does not exist | `make minio` for the shared local MinIO, or create the bucket on your provider. The boot fails on purpose instead of crashing in `collectstatic`. |
-| `ImproperlyConfigured: ENVIRONMENT must be one of …` | `.env` has `production`, `local`, … — only `dev / test / stage / prod` are accepted. |
-| `DJANGO_SECRET_KEY must be a strong, explicit value` | stage/prod with the dev default or < 50 chars → `openssl rand -hex 64`. |
-| Backend "unhealthy", nginx never starts (prod) | Read `docker compose logs backend`: missing bucket, placeholder `DJANGO_SUPERUSER_PASSWORD`, weak secret, or Postgres not ready. `localhost` is auto-allowed for the healthcheck, so `DJANGO_ALLOWED_HOSTS` is not the cause. |
-| Redirect loop in stage/prod | The edge proxy is not sending `X-Forwarded-Proto: https`, or the in-stack nginx re-sets it — [Deployment topology](#deployment-topology-read-this-first). |
-| `createsuperuserauto`: "Skipped: … placeholder" | In dev this is informational; create your admin with `make dev createsuperuser`. In stage/prod it is a hard error — set a real password. |
-| Files created by `make dev makemigrations` are owned by root (Linux) | The dev container runs as root and the repo is bind-mounted. `sudo chown -R "$USER" backend/` (macOS Docker Desktop maps ownership automatically). |
-| `uv sync --frozen` fails in the image build | `pyproject.toml` changed without re-locking — `cd backend && uv lock`, commit `uv.lock`. |
-| `make dev up` says the port is already allocated | Another stack uses `8050` (or `9000`/`9001`) — change `APP_PORT` / `MINIO_PORT` in `.env`. Two clones with the same `PROJECT_NAME` also share volumes and containers. |
-| `pre-commit` fails with `ruff: command not found` | Hooks use the host `ruff` — `uv tool install ruff` (or `brew install ruff`). |
-| `host.docker.internal` unreachable on Linux | Needs Docker ≥ 20.10; the compose files map it via `extra_hosts: host-gateway`. Check that the shared MinIO publishes `MINIO_PORT` on the host. |
+| `ombor serve` (или просто `ombor`) | миграции, суперпользователь из `DJANGO_SUPERUSER_*`, запуск сервера |
+| `ombor migrate` | только миграции |
+| `ombor createsuperuser` | суперпользователь, пароль спросит в терминале |
+| `ombor seed-demo` | демо-компания для разработки |
+| `ombor clearsessions` | удалить просроченные сессии кабинета |
+| `ombor healthcheck` | проверка для docker: отвечает ли сервер на `/healthcheck/` |
 
-## Adapting this template
+В разработке они идут через cargo (`make dev migrate`, `make dev seed`), в остальных вариантах внутри
+контейнера (`make migrate`, `make prod createsuperuser`).
 
-Every project-specific name and default (compose project name, bucket, database, registry
-image, time zone, CI runner tags, …) is listed with its consequences in
-**[docs/adapting.md](docs/adapting.md)**. Go through it once before your first commit.
+### Разработка
 
-## CI/CD
+`make dev up` поднимает в docker две базы: рабочую на `127.0.0.1:5433` (`DB_PORT`) и тестовую в памяти на
+`127.0.0.1:55432`. `make dev run` запускает сервер через `cargo run` на порту `APP_PORT` (8010); после правки
+кода сервер нужно перезапустить. Сервер читает `.env` из корня репозитория, адрес базы и MinIO для запуска
+на этом компьютере подставляет Makefile.
 
-Both platforms follow the same model: **build & push the backend image to a registry,
-then deploy by pulling it** (the server never builds). Step-by-step server setup and
-first deploy: [docs/deploy.md](docs/deploy.md).
+```bash
+make dev up               # базы
+make dev run              # сервер, http://localhost:8010
+make test                 # cargo test: юнит-тесты и интеграционные против тестовой базы
+make lint                 # cargo clippy, предупреждения считаются ошибками
+make format               # cargo fmt
+make dbshell              # psql в базу (с приставкой dev для dev-стека)
+```
 
-**GitHub Actions**
-- `.github/workflows/build-push.yml` — on push to `master` and on `v*` tags (or manual):
-  runs the test suite (`docker-compose.test.yml`), then builds `./Dockerfile` and pushes
-  to **GHCR** (`ghcr.io/<owner>/<repo>`) with tags `latest` (default branch),
-  `sha-<full-sha>` (every build), and `vX.Y.Z`/`X.Y.Z` (tags). Uses Buildx + GitHub
-  Actions cache. No secrets needed beyond the built-in `GITHUB_TOKEN`.
-- `.github/workflows/deploy.yml` — after a successful build on `master`, deploys the exact
-  `sha-<full-sha>` just built **only if the repo variable `AUTO_DEPLOY` is `true`** (opt-in:
-  unset on the bare template, so the auto path is *skipped*, not failed). Manual
-  `workflow_dispatch` with a chosen tag always works. A GitHub-hosted runner **SSHes into
-  the server**; the server logs in to GHCR, runs `git reset --hard` to the deployed commit
-  (syncs compose + `nginx/nginx.conf`), then `docker compose -f docker-compose.prod.yml
-  pull && up -d`. Uses GitHub **Environments** (`prod`/`dev`). Required secrets per
-  environment: `SSH_HOST` / `SSH_USER` / `SSH_PORT` / `SSH_KEY` / `SSH_FINGERPRINT` /
-  `DEPLOY_PATH` / `GHCR_USER` / `GHCR_PAT` (PAT with `read:packages` only). The server
-  keeps its own `./.env` (provisioned out-of-band; CI never touches it — an opt-in snippet
-  to let CI write it is in the workflow).
+Касса против dev-сервера с демо-данными: `make dev seed`, затем в `kassa/src-tauri`
+`OMBOR_TEST_SERVER=http://localhost:8010 cargo test --test live`.
 
-**GitLab CI** (`.gitlab-ci.yml`) — `test → build → deploy`:
-- **test** runs `docker-compose.test.yml` (the gate).
-- **build** pushes to the GitLab Container Registry with the same tag set
-  (`sha-<sha>`, `latest` on the default branch, `vX.Y.Z`/`X.Y.Z` on tags).
-- **deploy-dev**/**deploy-prod** SSH to the server and pull the pinned `sha-<sha>` image
-  via `docker-compose.prod.yml`. The server authenticates with a **Deploy Token**
-  (`CI_DEPLOY_USER`/`CI_DEPLOY_PASSWORD`, scope `read_registry`) so restarts/`pull_policy:
-  always` keep working. Required CI vars: `DEV_SSH_KEY`/`DEV_HOST`/`DEV_PORT`/`DEV_USER`/
-  `DEV_PATH` (+ `PROD_*`). Jobs run on runners tagged `default`.
+### Бой
 
-A `git tag vX.Y.Z` push runs test → build and pushes the semver image (no auto-deploy).
+На сервере нужны `docker-compose.prod.yml`, `.env` и `nginx/nginx.conf`. Образ собирает CI
+(`.github/workflows/build-push.yml`) и кладёт в GHCR, сервер его только скачивает:
 
-> Keep only the platform you use; both are provided as a starting point.
+```bash
+make prod deploy          # docker compose pull && up -d --remove-orphans
+make prod logs backend
+```
+
+`--remove-orphans` удаляет контейнеры, которых больше нет в compose-файле (redis, celery и celery-beat
+от Django). Автоматический деплой (`.github/workflows/deploy.yml`) делает то же самое.
+
+Сервис `backend` ограничен 256 МБ памяти, база 1 ГБ, nginx 128 МБ. Резервные копии базы включаются
+профилем `backup` (см. комментарий в `docker-compose.prod.yml`).
+
+`make up` поднимает то же самое на этом компьютере, но собирает образ из исходников.
+
+### Переменные окружения
+
+Имена те же, что у Django-версии, поэтому прежний `.env` подходит без правок. Сервер читает:
+
+| Переменная | Зачем |
+|---|---|
+| `ENVIRONMENT` | `dev`, `test`, `stage` или `prod` (если не задана, то `prod`, как у Django); в `stage`/`prod` защищённые cookie, HSTS, обязательный сильный секрет и переход 301 на `https://`, если внешний прокси не прислал `X-Forwarded-Proto: https` |
+| `DJANGO_SECRET_KEY` | секрет подписи сессий, в `stage`/`prod` не короче 50 символов |
+| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT` | база (или одна `DATABASE_URL`) |
+| `DB_POOL_SIZE` | соединений с базой у сервера, по умолчанию 8 |
+| `DJANGO_SUPERUSER_USERNAME`, `DJANGO_SUPERUSER_PASSWORD` | суперпользователь, которого `serve` создаёт, если его ещё нет |
+| `DJANGO_MINIO_ENDPOINT`, `DJANGO_MINIO_CUSTOM_URL`, `DJANGO_MINIO_BUCKET_NAME`, `DJANGO_MINIO_ACCESS_KEY`, `DJANGO_MINIO_SECRET_KEY` | хранилище установщиков кассы и фото: адрес для сервера, публичный адрес, бакет, ключи |
+| `DJANGO_CSRF_TRUSTED_ORIGINS` | другие адреса, с которых можно отправлять формы кабинета и админки |
+| `DJANGO_LOG_LEVEL` или `RUST_LOG` | уровень логов; в `stage`/`prod` логи в JSON |
+| `APP_PORT`, `DB_PORT` | порт nginx (или сервера в разработке) и порт dev-базы |
+
+`DJANGO_ALLOWED_HOSTS`, `DJANGO_CORS_ALLOWED_ORIGINS` и `GUNICORN_*` больше не используются.
+
+### База и миграции
+
+Первая миграция (`server/migrations/2026-12-14-000000_django_baseline`) содержит ровно ту схему, которую
+создали 27 миграций Django. На пустой базе она создаёт таблицы. На базе, где Django уже всё создал, сервер
+проверяет, что применены все эти 27 миграций, и только отмечает первую миграцию выполненной; если каких-то
+не хватает, сервер не стартует и называет их. Таблицы и столбцы остаются прежними.
+
+Новые миграции: `diesel migration generate <имя> --migration-dir migrations` в `server/`, затем
+`diesel print-schema > src/schema.rs` (нужен `diesel_cli` с возможностью `postgres-bundled`).
+
+### Откат на Django
+
+Схема базы не меняется, поэтому к Django можно вернуться в любой момент: задеплоить последний коммит с
+Django (в GHCR остаётся его образ `sha-<коммит>`) вместе с его compose-файлами. Пользователям кабинета
+придётся войти заново: сессии новый сервер хранит в своём формате. Кассы переподключатся сами.
+
+### Что не перенесено
+
+Swagger `/api/docs/`, Rosetta (перевод интерфейса через браузер), DRF Browsable API, debug toolbar,
+push-уведомления Firebase и команды `media_*` (их заменил `scripts/s3_mirror.sh`).
+
+## Резервные копии
+
+```bash
+make dump                 # dumps/<время>/database.sql.gz + manifest.json
+make dump media           # + все файлы из S3/MinIO (через клиент mc в docker)
+make restore dumps/<время>
+```
+
+В базе хранятся только ключи файлов (`kassa/…`, `users/…`), поэтому при восстановлении в другое
+хранилище ничего переписывать не нужно.
+
+## CI
+
+`build-push.yml` гоняет тесты (`docker-compose.test.yml`: стадия `test` из `Dockerfile` и Postgres в памяти),
+затем собирает рабочий образ и кладёт его в GHCR с тегами `latest` и `sha-<коммит>`.
+`deploy.yml` по SSH скачивает образ на сервер и перезапускает сервисы.

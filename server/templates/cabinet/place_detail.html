@@ -1,0 +1,12 @@
+{% extends "cabinet/base.html" %}{% block title %}{{ title }}{% endblock %}
+{% block content %}<div class="head"><div><h1>{{ title }}</h1><p class="sub">{{ place.kind_label }}</p></div><div class="actions"><a class="btn" href="{{ url('stock') }}?place={{ place.id }}">Остатки</a>{% if place.is_store %}<a class="btn" href="{{ url('sales') }}?store={{ place.id }}">Продажи</a>{% endif %}<a class="btn" href="{{ url('sessions') }}?place={{ place.id }}">Сессии</a></div></div>
+<div class="cols">
+<form class="form" method="post"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}"><input type="hidden" name="form" value="place">{% include "cabinet/_place_form.html" %}<div class="actions"><button class="btn primary" type="submit">Сохранить</button></div></form>
+<div>
+  <h2 style="margin-bottom:var(--space-sm)">Входы</h2>{% include "cabinet/_users.html" %}
+  {% if not users %}<p class="muted">Создайте вход, чтобы сотрудники {% if place.is_store %}магазина{% else %}склада{% endif %} работали под своим логином.</p>{% endif %}
+  <details style="margin-top:var(--space-md)"{% if account.errors or not users %} open{% endif %}><summary>Добавить вход</summary><form class="form" method="post"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}"><input type="hidden" name="form" value="account">{% for field in account.fields %}{% include "cabinet/_field.html" %}{% endfor %}<div class="actions"><button class="btn" type="submit">Создать вход</button></div></form></details>
+  <h2 style="margin:var(--space-xl) 0 var(--space-sm)">{% if place.is_store %}Кассы{% else %}Программа склада{% endif %}</h2>
+  {% if devices %}<div class="scroll"><table><thead><tr><th>Компьютер</th><th>Была на связи</th><th>Версия</th><th><span class="visually-hidden">Действия</span></th></tr></thead><tbody>{% for d in devices %}<tr><td>{{ d.name }}{% if not d.is_active %} <span class="tag off">Отключена</span>{% endif %}</td><td class="nowrap">{{ d.last_seen|date("j E, H:i") }}</td><td>{{ d.app_version }}</td><td><form method="post" action="{{ url('places_device_toggle', d.id) }}"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}"><button class="link" type="submit">{% if d.is_active %}Отключить{% else %}Подключить{% endif %}</button></form></td></tr>{% endfor %}</tbody></table></div>
+  {% else %}<p class="muted">Компьютер появится здесь сам, когда в программу Ombor на нём войдут под логином {% if place.is_store %}этого магазина{% else %}этого склада{% endif %}.</p>{% endif %}
+</div></div>{% endblock %}

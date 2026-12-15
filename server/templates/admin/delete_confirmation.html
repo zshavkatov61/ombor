@@ -1,0 +1,56 @@
+{% extends "admin/base.html" %}
+{% macro tree(nodes) %}
+{%- for node in nodes recursive %}
+<li>{{ node.label }}: {% if node.url %}<a href="{{ node.url }}">{{ node.text }}</a>{% else %}{{ node.text }}{% endif %}{% if node.children %}
+<ul>{{ loop(node.children) }}</ul>{% endif %}</li>
+{%- endfor %}
+{% endmacro %}
+{% block content %}
+<div class="page-head">
+  <div><h1>{{ title }}</h1></div>
+</div>
+<div class="card confirm">
+{% if perms_lacking %}
+  {% if multiple %}
+  <p>Удаление выбранной {{ objects_name }} приведет к удалению связанных объектов, но ваша учетная запись не имеет прав на удаление следующих типов объектов:</p>
+  {% else %}
+  <p>Удаление {{ object_name }} '{{ object }}' приведет к удалению связанных объектов, но ваша учетная запись не имеет прав для удаления следующих типов объектов:</p>
+  {% endif %}
+  <ul id="deleted-objects" class="deleted-objects">{% for name in perms_lacking %}<li>{{ name }}</li>{% endfor %}</ul>
+  <p><a class="btn" href="{{ back }}">{{ admin_icon('arrow-left') }}Назад</a></p>
+{% elif protected %}
+  {% if multiple %}
+  <p>Удаление {{ objects_name }} потребует удаления следующих связанных защищенных объектов:</p>
+  {% else %}
+  <p>Удаление {{ object_name }} '{{ object }}' потребует удаления следующих связанных защищенных объектов:</p>
+  {% endif %}
+  <ul id="deleted-objects" class="deleted-objects">
+    {% for node in protected %}<li>{{ node.label }}: {% if node.url %}<a href="{{ node.url }}">{{ node.text }}</a>{% else %}{{ node.text }}{% endif %}</li>{% endfor %}
+  </ul>
+  <p><a class="btn" href="{{ back }}">{{ admin_icon('arrow-left') }}Назад</a></p>
+{% else %}
+  {% if multiple %}
+  <p>Вы уверены, что хотите удалить {{ objects_name }}? Все следующие объекты и связанные с ними элементы будут удалены:</p>
+  {% else %}
+  <p>Вы уверены, что хотите удалить {{ object_name }} "{{ object }}"? Все следующие связанные объекты также будут удалены:</p>
+  {% endif %}
+  <h2>Краткая статистика</h2>
+  <ul class="deleted-summary">{% for item in counts %}<li>{{ item[0] }}: {{ item[1] }}</li>{% endfor %}</ul>
+  <h2>Объекты</h2>
+  <ul id="deleted-objects" class="deleted-objects">{{ tree(nested) }}</ul>
+  {% if truncated %}<p class="notice">И ещё {{ truncated }} — список сокращён.</p>{% endif %}
+  <form method="post">
+    <input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}">
+    {% if multiple %}
+    {% for pk in selected %}<input type="hidden" name="_selected_action" value="{{ pk }}">{% endfor %}
+    <input type="hidden" name="action" value="delete_selected">
+    {% endif %}
+    <input type="hidden" name="post" value="yes">
+    <div class="confirm-actions">
+      <button type="submit" class="btn btn-danger">Да, я уверен</button>
+      <a href="{{ back }}" class="btn cancel-link">Нет, отменить и вернуться к выбору</a>
+    </div>
+  </form>
+{% endif %}
+</div>
+{% endblock %}

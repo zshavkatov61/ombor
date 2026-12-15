@@ -113,8 +113,8 @@ def user_toggle(request, pk):
 @cabinet("company")
 @require_POST
 def device_toggle(request, pk):
-    device = get_object_or_404(Device, pk=pk, store__company=request.user.company)
+    device = get_object_or_404(Device, pk=pk, location__company=request.user.company)
     device.is_active = not device.is_active
     device.save(update_fields=["is_active"])
     messages.success(request, f"{device} {'подключена' if device.is_active else 'отключена'}.")
-    return redirect("places_detail", device.store_id)
+    return redirect("places_detail", device.location_id)

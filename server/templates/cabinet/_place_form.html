@@ -1,0 +1,5 @@
+{% for e in form.non_field_errors %}<p class="note error" role="alert" style="margin:0">{{ e }}</p>{% endfor %}
+{% with field=form.name %}{% include "cabinet/_field.html" %}{% endwith %}{% with field=form.address %}{% include "cabinet/_field.html" %}{% endwith %}{% with field=form.phone %}{% include "cabinet/_field.html" %}{% endwith %}
+{% if has_links %}{% with field=form.links %}{% include "cabinet/_field.html" %}{% endwith %}{% endif %}
+{% if form.is_active %}{% with field=form.is_active %}{% include "cabinet/_field.html" %}{% endwith %}{% endif %}
+

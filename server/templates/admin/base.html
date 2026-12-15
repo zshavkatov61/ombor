@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="NONE,NOARCHIVE">
+<title>{% if has_errors %}Ошибка: {% endif %}{{ title }} | {{ site_title }}</title>
+<link rel="icon" href="{{ static('cabinet/icon.svg') }}" type="image/svg+xml">
+<link rel="stylesheet" href="{{ static('cabinet/fonts.css') }}">
+<link rel="stylesheet" href="{{ static('cabinet/tokens.css') }}">
+<link rel="stylesheet" href="{{ static('admin/admin.css') }}">
+<script>(function(){try{var t=localStorage.getItem("ombor-admin-theme");if(t==="light"||t==="dark"){document.documentElement.setAttribute("data-theme",t)}}catch(e){}})();</script>
+<script src="{{ static('admin/admin.js') }}" defer></script>
+</head>
+<body class="{% block body_class %}{% endblock %}{% if is_popup %} popup{% endif %}">
+<a href="#content" class="skip-link">К основному</a>
+{% if not is_popup %}
+<div class="shell">
+  <aside class="sidebar" id="sidebar" aria-label="Боковая панель">
+    <a class="brand" href="/admin/">
+      <span class="brand-mark" aria-hidden="true">O</span>
+      <span class="brand-text"><strong>{{ app_name }}</strong><small>{{ site_header }}</small></span>
+    </a>
+    <div class="nav-search">
+      {{ admin_icon('search') }}
+      <input type="search" placeholder="Начните печатать для фильтрации..." aria-label="Фильтр элементов навигации" data-nav-filter>
+    </div>
+    <nav class="nav">
+      <a class="nav-item{% if request.path == '/admin/' %} active{% endif %}" href="/admin/">{{ admin_icon('home') }}<span>Начало</span></a>
+      {% for app in nav %}
+      <div class="nav-group" data-nav-group>
+        <div class="nav-title">{{ app.name }}</div>
+        {% for m in app.models %}
+        <a class="nav-item{% if m.active %} active{% endif %}" href="{{ m.url }}" data-nav-item>{{ admin_icon(m.icon) }}<span>{{ m.name }}</span></a>
+        {% endfor %}
+      </div>
+      {% endfor %}
+    </nav>
+  </aside>
+  <div class="sidebar-backdrop" data-sidebar-close></div>
+  <div class="main">
+    <header class="topbar">
+      <button type="button" class="icon-button sidebar-toggle" data-sidebar-toggle aria-label="Переключить навигацию">{{ admin_icon('menu') }}</button>
+      <nav class="breadcrumbs" aria-label="Хлебные крошки">
+        {% for c in crumbs %}{% if not loop.first %}<span class="sep">{{ admin_icon('chevron-right') }}</span>{% endif %}{% if c.url %}<a href="{{ c.url }}">{{ c.title }}</a>{% else %}<span class="current">{{ c.title }}</span>{% endif %}{% endfor %}
+      </nav>
+      <div class="topbar-actions">
+        <a class="icon-button" href="/" title="Открыть сайт" aria-label="Открыть сайт">{{ admin_icon('external') }}</a>
+        <button type="button" class="icon-button theme-toggle" data-theme-toggle title="Переключить тему" aria-label="Переключить тему">
+          <span class="when-auto">{{ admin_icon('auto') }}</span><span class="when-light">{{ admin_icon('sun') }}</span><span class="when-dark">{{ admin_icon('moon') }}</span>
+        </button>
+        <details class="user-menu" data-menu>
+          <summary aria-label="Меню пользователя"><span class="avatar">{{ display_name[:1]|upper }}</span><span class="user-name">{{ display_name }}</span>{{ admin_icon('chevron-down') }}</summary>
+          <div class="menu">
+            <div class="menu-head"><small>Добро пожаловать,</small><strong>{{ username }}</strong></div>
+            <a href="/admin/password_change/">{{ admin_icon('lock') }}Изменить пароль</a>
+            <form method="post" action="/admin/logout/">
+              <input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}">
+              <button type="submit">{{ admin_icon('logout') }}Выйти</button>
+            </form>
+          </div>
+        </details>
+      </div>
+    </header>
+{% endif %}
+    <main class="content{% if is_popup %} popup-content{% endif %}" id="content" tabindex="-1">
+      {% block content %}{% endblock %}
+    </main>
+{% if not is_popup %}
+  </div>
+</div>
+{% endif %}
+<div class="toasts" aria-live="polite">
+  {% for m in messages %}
+  <div class="toast toast-{{ m.level }}" role="status" data-toast>
+    {% if m.level == 'success' %}{{ admin_icon('check') }}{% elif m.level == 'error' %}{{ admin_icon('alert') }}{% elif m.level == 'warning' %}{{ admin_icon('alert') }}{% else %}{{ admin_icon('info') }}{% endif %}
+    <span class="toast-text">{{ m.text|admin_message(message_links) }}</span>
+    <button type="button" class="toast-close" data-dismiss aria-label="Закрыть">{{ admin_icon('x') }}</button>
+  </div>
+  {% endfor %}
+</div>
+</body>
+</html>

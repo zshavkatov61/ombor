@@ -106,7 +106,7 @@ class Command(BaseCommand):
 
         now = timezone.now()
         for shop, seller in zip(shops, sellers, strict=True):
-            device = Device.objects.create(uuid=uuid.uuid4(), store=shop, name="Касса 1", last_seen=now)
+            device = Device.objects.create(uuid=uuid.uuid4(), location=shop, name="Касса 1", last_seen=now)
             number = 0
             for back in range(29, -1, -1):
                 day = now - timedelta(days=back)

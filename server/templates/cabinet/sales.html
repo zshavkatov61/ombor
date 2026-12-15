@@ -1,0 +1,18 @@
+{% extends "cabinet/base.html" %}{% block title %}Продажи{% endblock %}
+{% block content %}
+<div class="head"><h1>Продажи</h1></div>
+<form class="bar" data-auto>
+  {% include "cabinet/_period.html" %}
+  {% if stores|length > 1 %}<select name="store" aria-label="Магазин"><option value="">Все магазины</option>{% for s in stores %}<option value="{{ s.id }}"{% if s.id == chosen %} selected{% endif %}>{{ s.name }}</option>{% endfor %}</select>{% endif %}
+</form>
+{% if page.object_list %}
+<dl class="stats"><div><dt>Выручка за вычетом возвратов</dt><dd>{{ total.revenue|rounded }} сум</dd></div><div><dt>Чеков</dt><dd>{{ total.receipts }}</dd></div><div><dt>Возвраты</dt><dd>{{ total.returns|rounded }} сум</dd></div>{% if user.is_company %}<div><dt>Прибыль</dt><dd>{{ total.profit|rounded }} сум</dd></div>{% endif %}</dl>
+{% if chart %}<section class="section">{% with caption="Выручка по дням" %}{% include "cabinet/_chart.html" %}{% endwith %}</section>{% endif %}
+<div class="section cols">
+  <section><h2 style="margin-bottom:var(--space-sm)">Что продаётся лучше</h2><div class="scroll"><table><thead><tr><th>Товар</th><th class="num">Продано</th><th class="num">Сумма</th></tr></thead><tbody>{% for t in top %}<tr><td>{{ t.product__name }}</td><td class="num">{{ t.qty|cab_qty }}</td><td class="num">{{ t.revenue|rounded }}</td></tr>{% endfor %}</tbody></table></div></section>
+  {% if by_store|length > 1 %}<section><h2 style="margin-bottom:var(--space-sm)">По магазинам</h2><div class="scroll"><table><thead><tr><th>Магазин</th><th class="num">Сумма</th></tr></thead><tbody>{% for s in by_store %}<tr><td>{{ s.name }}</td><td class="num">{{ s.revenue|rounded }}</td></tr>{% endfor %}</tbody></table></div></section>{% endif %}
+</div>
+<section class="section"><h2>Чеки</h2><div class="scroll"><table><thead><tr><th>Чек</th><th>Время</th>{% if user.is_company %}<th>Магазин</th>{% endif %}<th>Касса</th><th>Кассир</th><th class="num">Наличные</th><th class="num">Карта</th><th class="num">Итого</th></tr></thead>
+<tbody>{% for s in page.object_list %}<tr><td><a href="{{ url('sales_detail', s.id) }}">№{{ s.number }}</a>{% if s.kind == "return" %} <span class="tag rejected">Возврат</span>{% endif %}</td><td class="nowrap">{{ s.sold_at|date("j E, H:i") }}</td>{% if user.is_company %}<td>{{ s.store }}</td>{% endif %}<td>{{ s.device }}</td><td>{{ s.cashier }}</td><td class="num">{{ s.paid_cash|cab_money }}</td><td class="num">{{ s.paid_card|cab_money }}</td><td class="num">{% if s.kind == "return" %}−{% endif %}{{ s.total|cab_money }}</td></tr>{% endfor %}</tbody></table></div>{% include "cabinet/_pager.html" %}</section>
+{% else %}<div class="empty"><p>За этот период чеков нет. Продажи появятся здесь, как только касса передаст их на сервер.</p></div>{% endif %}
+{% endblock %}

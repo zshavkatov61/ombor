@@ -106,3 +106,7 @@ dialog .due { margin: 0; }
 .update-card progress { width: 100%; height: 12px; accent-color: var(--color-accent); }
 .notes { white-space: pre-line; padding: var(--space-sm) var(--space-md); border-radius: var(--radius-card); background: var(--color-paper-2); }
 
+/* Склад: одна колонка со списком */
+.page { height: 100%; overflow: auto; padding: var(--space-md); }
+.page .bar input { flex: 1; max-width: 420px; }
+

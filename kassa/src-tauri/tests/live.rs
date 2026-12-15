@@ -1,5 +1,5 @@
 //! Касса против настоящего сервера с демо-данными:
-//! OMBOR_TEST_SERVER=http://localhost:8050 cargo test --test live
+//! OMBOR_TEST_SERVER=http://localhost:8010 cargo test --test live
 //! Без переменной тест пропускается.
 
 use kassa::api::Api;

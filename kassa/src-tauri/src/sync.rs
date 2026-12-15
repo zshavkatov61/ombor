@@ -30,15 +30,19 @@ pub fn login(db: &Mutex<Db>, server: &str, username: &str, password: &str, devic
         .map_err(Fail::text)?;
     let db = lock(db);
     let text = |path: &str| answer.pointer(path).and_then(Value::as_str).unwrap_or_default().to_string();
-    let store = answer["store"]["id"].as_i64().ok_or("Сервер ответил непонятно")?.to_string();
+    // Место, к которому привязан компьютер: магазин (касса) или склад.
+    let place = if answer["place"].is_object() { "/place" } else { "/store" };
+    let store = answer.pointer(&format!("{place}/id")).and_then(Value::as_i64).ok_or("Сервер ответил непонятно")?;
+    let store = store.to_string();
     let known = db.text("store_id")?;
     if !known.is_empty() && (known != store || db.text("server")? != server) {
-        return Err(format!("На этом компьютере уже работает касса магазина «{}»", db.text("store")?));
+        return Err(format!("Этот компьютер уже работает для «{}»", db.text("store")?));
     }
     db.set("server", &server)?;
     db.set("store_id", &store)?;
-    db.set("store", &text("/store/name"))?;
-    db.set("address", &text("/store/address"))?;
+    db.set("role", answer["role"].as_str().unwrap_or("store"))?;
+    db.set("store", &text(&format!("{place}/name")))?;
+    db.set("address", &text(&format!("{place}/address")))?;
     db.set("company", &text("/company/name"))?;
     db.set("tin", &text("/company/tin"))?;
     db.set("cashier", &text("/cashier"))?;
@@ -76,6 +80,7 @@ pub fn run(db: &Mutex<Db>, retry: bool) -> Result<(), Fail> {
         let db = lock(db);
         db.set("token", "").map_err(local)?;
         db.set("denied", reason).map_err(local)?;
+        crate::link::link().restart();
     }
     result
 }
@@ -96,6 +101,20 @@ fn exchange(db: &Mutex<Db>, api: &Api, retry: bool) -> Result<(), Fail> {
             break;
         }
         retry = false;
+    }
+    // Приходы склада. Отказ сервера по одному документу не мешает отправить остальные.
+    loop {
+        let docs = lock(db).docs_outbox().map_err(local)?;
+        if docs.is_empty() {
+            break;
+        }
+        for (uuid, body) in docs {
+            match api.post("receipts", &body) {
+                Ok(answer) => lock(db).doc_sent(&uuid, &answer).map_err(local)?,
+                Err(Fail::Refused(reason)) => lock(db).doc_refused(&uuid, &reason).map_err(local)?,
+                Err(other) => return Err(other),
+            }
+        }
     }
     loop {
         let cursor = lock(db).text("cursor").map_err(local)?;

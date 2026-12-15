@@ -21,8 +21,10 @@ python manage.py collectstatic --no-input
 echo ">>> Ensuring superuser..."
 python manage.py createsuperuserauto
 
-echo ">>> Starting Gunicorn..."
-exec gunicorn config.wsgi:application \
+echo ">>> Starting Gunicorn (ASGI: HTTP + WebSocket кассы)..."
+# Ombor: воркер uvicorn обслуживает и HTTP, и WebSocket /ws/kassa/ (config/asgi.py).
+exec gunicorn config.asgi:application \
+    --worker-class uvicorn_worker.UvicornWorker \
     --name "${DJANGO_APP_NAME}" \
     --workers "${GUNICORN_WORKERS:-4}" \
     --timeout "${GUNICORN_TIMEOUT:-60}" \

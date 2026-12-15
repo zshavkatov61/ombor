@@ -28,6 +28,31 @@ def issue_token(request, device, user) -> str:
     return token
 
 
+def check_token(header: bytes) -> DeviceToken:
+    """Сессия кассы по заголовку «Token <токен>». Общая проверка для HTTP и WebSocket."""
+    parts = header.split()
+    if len(parts) != 2 or parts[0].lower() != b"token":
+        raise AuthenticationFailed("Неверный токен.")
+    token = (
+        DeviceToken.objects.select_related("device__location__company", "user")
+        .filter(token_hash=hash_token(parts[1].decode("latin-1")))
+        .first()
+    )
+    if token is None:
+        raise AuthenticationFailed("Сессия кассы завершена. Войдите заново.")
+    device, user = token.device, token.user
+    if not device.is_active:
+        raise AuthenticationFailed("Этот компьютер отключили в кабинете компании.")
+    if (
+        not user.is_active
+        or user.location_id != device.location_id
+        or not device.location.is_active
+        or not device.location.company.is_active
+    ):
+        raise AuthenticationFailed("Доступ закрыт.")
+    return token
+
+
 class DeviceTokenAuthentication(BaseAuthentication):
     """Authorization: Token <токен>. request.auth это касса, request.user кассир.
 
@@ -35,28 +60,11 @@ class DeviceTokenAuthentication(BaseAuthentication):
     """
 
     def authenticate(self, request):
-        parts = get_authorization_header(request).split()
-        if not parts or parts[0].lower() != b"token":
+        header = get_authorization_header(request)
+        if not header.split() or header.split()[0].lower() != b"token":
             return None
-        if len(parts) != 2:
-            raise AuthenticationFailed("Неверный токен.")
-        token = (
-            DeviceToken.objects.select_related("device__store__company", "user")
-            .filter(token_hash=hash_token(parts[1].decode("latin-1")))
-            .first()
-        )
-        if token is None:
-            raise AuthenticationFailed("Сессия кассы завершена. Войдите заново.")
+        token = check_token(header)
         device, user = token.device, token.user
-        if not device.is_active:
-            raise AuthenticationFailed("Кассу отключили в кабинете компании.")
-        if (
-            not user.is_active
-            or user.location_id != device.store_id
-            or not device.store.is_active
-            or not device.store.company.is_active
-        ):
-            raise AuthenticationFailed("Доступ к магазину закрыт.")
         now = timezone.now()
         if not token.last_seen or now - token.last_seen > TOUCH_EVERY:
             DeviceToken.objects.filter(pk=token.pk).update(last_seen=now, ip=ip_of(request))

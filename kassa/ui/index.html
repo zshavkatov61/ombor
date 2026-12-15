@@ -3,19 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Ombor Касса</title>
+<title>Ombor</title>
 <link rel="stylesheet" href="style.css">
 <script src="app.js" type="module"></script>
 </head>
 <body>
 <header class="top" id="top" hidden>
-  <nav id="tabs" aria-label="Разделы">
-    <button type="button" data-tab="sale">Касса</button>
-    <button type="button" data-tab="order">Заказ со склада</button>
-    <button type="button" data-tab="supply">Поставки</button>
-    <button type="button" data-tab="history">Чеки</button>
-    <button type="button" data-tab="settings">Настройки</button>
-  </nav>
+  <!-- Вкладки зависят от того, чей вход: касса магазина или склад (app.js, TABS). -->
+  <nav id="tabs" aria-label="Разделы"></nav>
   <div class="place"><strong id="store"></strong><span id="cashier"></span></div>
   <button type="button" class="btn" id="upd" hidden></button>
   <button type="button" class="link-state" id="net" title="Обменяться с сервером сейчас"></button>

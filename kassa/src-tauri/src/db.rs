@@ -14,7 +14,7 @@ pub type Res<T> = Result<T, String>;
 /// Остаток своего магазина хранится под этим номером места.
 pub const STORE: i64 = 0;
 
-fn sql(e: rusqlite::Error) -> String {
+pub(crate) fn sql(e: rusqlite::Error) -> String {
     format!("Ошибка базы кассы: {e}")
 }
 
@@ -147,13 +147,13 @@ pub struct RefundLine {
 }
 
 pub struct Db {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
-const PRODUCT: &str = "SELECT p.id, p.name, p.sku, p.unit, p.whole, p.price, p.is_marked, COALESCE(s.qty, 0)
+pub(crate) const PRODUCT: &str = "SELECT p.id, p.name, p.sku, p.unit, p.whole, p.price, p.is_marked, COALESCE(s.qty, 0)
   FROM products p LEFT JOIN stock s ON s.product = p.id AND s.place = 0";
 
-fn product(row: &Row) -> rusqlite::Result<Product> {
+pub(crate) fn product(row: &Row) -> rusqlite::Result<Product> {
     Ok(Product {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -166,7 +166,7 @@ fn product(row: &Row) -> rusqlite::Result<Product> {
     })
 }
 
-fn check_qty(name: &str, unit: &str, whole: bool, qty: i64) -> Res<()> {
+pub(crate) fn check_qty(name: &str, unit: &str, whole: bool, qty: i64) -> Res<()> {
     if qty <= 0 {
         return Err(format!("«{name}»: количество должно быть больше нуля"));
     }
@@ -205,6 +205,7 @@ impl Db {
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")
             .map_err(sql)?;
         conn.execute_batch(SCHEMA).map_err(sql)?;
+        conn.execute_batch(crate::receive::SCHEMA).map_err(sql)?;
         let db = Db { conn };
         if db.get("device_uuid")?.is_none() {
             db.set("device_uuid", &uuid::Uuid::new_v4().to_string())?;
@@ -277,7 +278,8 @@ impl Db {
                 }
                 Ok(())
             };
-            fill(STORE, &data["store"])?;
+            // «own»: остаток своего места (магазина или склада); старый сервер присылал «store».
+            fill(STORE, if data["own"].is_object() { &data["own"] } else { &data["store"] })?;
             for w in data["warehouses"].as_array().into_iter().flatten() {
                 let id = w["id"].as_i64().ok_or("Неверный номер склада")?;
                 fill(id, &w["stock"])?;
@@ -298,6 +300,7 @@ impl Db {
             [],
         )
         .map_err(sql)?;
+        tx.execute(crate::receive::QUEUED_STOCK, []).map_err(sql)?;
         tx.commit().map_err(sql)
     }
 
@@ -408,6 +411,21 @@ impl Db {
 
     pub fn current_shift(&self) -> Res<Option<Shift>> {
         self.shift_where("h.closed_at IS NULL", &[])
+    }
+
+    /// Сколько наличных насчитали при закрытии прошлой смены: с этого обычно начинается следующая.
+    pub fn last_closing_cash(&self) -> Res<i64> {
+        let cash: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT closing_cash FROM shifts WHERE closed_at IS NOT NULL ORDER BY number DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .flatten();
+        Ok(cash.unwrap_or(0))
     }
 
     fn need_shift(&self) -> Res<Shift> {
@@ -843,6 +861,18 @@ mod tests {
         assert!(db.sell(&two, &NoFiscal).unwrap_err().contains("уже в чеке"));
         two.lines[1].mark = "B".into();
         db.sell(&two, &NoFiscal).unwrap();
+    }
+
+    #[test]
+    fn new_shift_starts_from_cash_counted_at_last_close() {
+        let db = Db::memory().unwrap();
+        assert_eq!(db.last_closing_cash().unwrap(), 0);
+        db.open_shift(10_000_000).unwrap();
+        db.close_shift(25_050_000).unwrap();
+        assert_eq!(db.last_closing_cash().unwrap(), 25_050_000);
+        // Открытая смена не меняет подсказку, пока её не закроют.
+        db.open_shift(25_050_000).unwrap();
+        assert_eq!(db.last_closing_cash().unwrap(), 25_050_000);
     }
 
     #[test]

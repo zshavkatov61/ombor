@@ -1,0 +1,23 @@
+{% extends "cabinet/base.html" %}{% block title %}Движение товаров{% endblock %}
+{% block content %}
+<div class="head"><div><h1>Движение товаров</h1><p class="sub">{% if user.is_store %}Сколько вам отгрузили, сколько осталось и сколько продано.{% else %}Сколько пришло на склады, сколько ушло в магазины, сколько осталось и продано.{% endif %}</p></div><div class="actions"><a class="btn" href="{{ query(format='csv', page='') }}">Скачать для Excel</a></div></div>
+<form class="bar" data-auto>
+  {% include "cabinet/_period.html" %}
+  <div class="grow"><input type="search" name="q" value="{{ request.GET.q }}" placeholder="Название, артикул или штрихкод" aria-label="Поиск"></div>
+  {% include "cabinet/_category.html" %}
+  <button class="btn" type="submit">Показать</button>
+</form>
+{% if rows %}<div class="scroll"><table class="matrix">
+  <thead>
+    <tr><th></th><th class="group edge" colspan="{% if user.is_store %}1{% else %}2{% endif %}">{{ period.first|date("j E") }}{% if period.days > 1 %} – {{ period.last|date("j E") }}{% endif %}</th><th class="group edge" colspan="3">Остаток сейчас</th><th class="group edge" colspan="3">Продано</th></tr>
+    <tr><th>Товар</th>{% if not user.is_store %}<th class="num edge">Пришло</th>{% endif %}<th class="num{% if user.is_store %} edge{% endif %}">В магазин{% if not user.is_store %}ы{% endif %}</th><th class="num edge">На складах</th><th class="num">В пути</th><th class="num">В магазин{% if user.is_store %}е{% else %}ах{% endif %}</th><th class="num edge">Сегодня</th><th class="num">7 дней</th><th class="num">30 дней</th></tr>
+  </thead>
+  <tbody>{% for r in rows %}<tr>
+    <td>{{ r.product.name }}<span class="sub">{{ r.product.unit }}</span></td>
+    {% if not user.is_store %}<td class="num edge">{{ r.received|cab_qty }}</td>{% endif %}<td class="num{% if user.is_store %} edge{% endif %}">{{ r.shipped|cab_qty }}</td>
+    <td class="num edge">{{ r.in_warehouses|cab_qty }}</td><td class="num">{{ r.in_transit|cab_qty }}</td><td class="num">{{ r.in_stores|cab_qty }}</td>
+    <td class="num edge">{{ r.sold.day|cab_qty }}</td><td class="num">{{ r.sold.week|cab_qty }}</td><td class="num">{{ r.sold.month|cab_qty }}</td>
+  </tr>{% endfor %}</tbody>
+</table></div>{% include "cabinet/_pager.html" %}
+{% else %}<div class="empty"><p>Товаров не нашлось.</p><a class="btn" href="{{ url('goods') }}">Сбросить фильтры</a></div>{% endif %}
+{% endblock %}

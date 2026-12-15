@@ -2,11 +2,11 @@
 #
 # Create a timestamped backup under ./dumps/<ts>/:
 #   database.sql.gz  — full pg_dump (gzipped, --clean --if-exists)
-#   manifest.json    — media base URL + object counts (used to rewrite URLs on restore)
+#   manifest.json    — bucket and public media URL at the time of the dump
 #   media.tar.gz     — all S3/MinIO media objects (only with the "media" argument)
 #
-# Media lives in S3/MinIO (not on the container filesystem), so it is dumped THROUGH
-# the app with `manage.py media_dump`, not by tarring a local directory.
+# Media lives in S3/MinIO (not on the container filesystem), so it is copied with the
+# MinIO client (`mc`, image MINIO_MC_IMAGE) straight from the bucket.
 #
 # Usage:
 #   make dump                 # database + manifest
@@ -18,7 +18,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 COMPOSE="${COMPOSE:-docker compose}"
-EXEC="${EXEC:-}"   # extra `docker compose exec` flags (e.g. --workdir /app/backend for the dev stack)
 
 WITH_MEDIA=0
 for arg in "$@"; do
@@ -49,11 +48,13 @@ $COMPOSE exec -T db pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
   | gzip >"$DIR/database.sql.gz"
 
 echo "  • manifest…"
-$COMPOSE exec -T $EXEC backend python manage.py media_info >"$DIR/manifest.json"
+printf '{"bucket": "%s", "media_base_url": "%s"}\n' "${DJANGO_MINIO_BUCKET_NAME:-}" "${DJANGO_MINIO_CUSTOM_URL:-}" >"$DIR/manifest.json"
 
 if [ "$WITH_MEDIA" -eq 1 ]; then
   echo "  • media from S3/MinIO (this can take a while)…"
-  $COMPOSE exec -T $EXEC backend python manage.py media_dump >"$DIR/media.tar.gz"
+  ./scripts/s3_mirror.sh download "$DIR/media"
+  tar -czf "$DIR/media.tar.gz" -C "$DIR" media
+  rm -rf "$DIR/media"
 fi
 
 echo "✓ Backup complete:"

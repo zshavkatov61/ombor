@@ -3,7 +3,7 @@
 How to take a server from nothing to a running stack, and then let CI deploy to it.
 GitHub-flavored throughout; the GitLab equivalents are noted [at the end](#gitlab-ci).
 
-**The model** (same as [README → CI/CD](../README.md#cicd)): CI builds the backend image
+**The model** (same as [README → CI](../README.md#ci)): CI builds the backend image
 and pushes it to **GHCR**; the server **only pulls** — it never builds. The server holds
 three things: a git checkout of this repo (for `docker-compose.prod.yml` +
 `nginx/nginx.conf` + `Makefile`), its own `./.env`, and a Docker login to the registry.
@@ -58,8 +58,7 @@ Create the production `./.env` (it stays on the server; CI never touches it). St
 |---|---|
 | `ENVIRONMENT` | `prod` (turns on all security flags) |
 | `DJANGO_SECRET_KEY` | strong, ≥ 50 chars: `openssl rand -hex 64` |
-| `DJANGO_ALLOWED_HOSTS` | your real domain(s); `localhost` is added automatically for the container healthcheck |
-| `DJANGO_CSRF_TRUSTED_ORIGINS` / `DJANGO_CORS_ALLOWED_ORIGINS` | your real origin(s) **with scheme**, e.g. `https://example.com` |
+| `DJANGO_CSRF_TRUSTED_ORIGINS` | other origin(s) allowed to submit forms, **with scheme**, e.g. `https://example.com` (the server's own host is always allowed) |
 | `DJANGO_SUPERUSER_PASSWORD` | strong — placeholder values make the boot **fail** in prod |
 | `POSTGRES_PASSWORD` | strong |
 | `BACKEND_IMAGE` | `ghcr.io/<owner>/<repo>:latest`, or pin `:sha-<full-sha>` |
@@ -67,10 +66,8 @@ Create the production `./.env` (it stays on the server; CI never touches it). St
 | `DJANGO_MINIO_*` | endpoint/bucket/credentials of your real S3/MinIO |
 | `APP_PORT` | host port your edge proxy will target (default `8050`) |
 
-**Provision the object-storage bucket before the first boot.** Static and media are
-served from S3/MinIO with no filesystem fallback, and the entrypoint's
-`wait_for_storage` **fails the boot on purpose** if the bucket is missing or
-unreachable. Create the bucket + app credentials on your provider first.
+Static files are inside the server binary. The S3/MinIO bucket holds only uploads (kassa
+installers, user photos); create it with app credentials before the first release upload.
 
 ## 3. First deploy
 
@@ -83,22 +80,24 @@ make prod deploy           # = docker compose -f docker-compose.prod.yml pull &&
 Verify:
 
 ```bash
-docker compose -f docker-compose.prod.yml ps      # backend/celery/... should be "healthy"
+docker compose -f docker-compose.prod.yml ps      # backend, db and nginx should be "healthy"/running
 docker compose -f docker-compose.prod.yml logs -f backend
 curl -s http://localhost:${APP_PORT:-8050}/healthcheck/   # {"status": "ok"}
 ```
 
 If `backend` never becomes healthy, `nginx` never starts (it waits on
-`service_healthy`) — read the backend logs; the entrypoint fails fast with a message for
-each of the usual causes: the bucket is missing (`wait_for_storage`), a placeholder
-`DJANGO_SUPERUSER_PASSWORD` / weak `DJANGO_SECRET_KEY` (hard errors in stage/prod), or a
-Postgres that is not ready yet. The first admin account is created on boot from
+`service_healthy`). Read the backend logs: `ombor serve` stops with a message for each of the
+usual causes: a placeholder `DJANGO_SUPERUSER_PASSWORD` or weak `DJANGO_SECRET_KEY` (hard errors
+in stage/prod), a database created by Django that misses some of its migrations, or a Postgres
+that does not answer within a minute. The first admin account is created on boot from
 `DJANGO_SUPERUSER_USERNAME` / `DJANGO_SUPERUSER_PASSWORD` (once; skipped when a superuser
-already exists). Check it at `https://<domain>/en/admin/`.
+already exists). Check it at `https://<domain>/admin/`.
 
-Point your **edge reverse proxy** (the one terminating TLS) at `APP_PORT`. It must set
-`X-Forwarded-Proto` and put the real client IP first in `X-Forwarded-For` — see
-[README → Deployment topology](../README.md#deployment-topology-read-this-first).
+Point your **edge reverse proxy** (the one terminating TLS) at `APP_PORT`. It must send
+`X-Forwarded-Proto: https`. In stage/prod the server answers any request without that header with
+a 301 to `https://` (only `/healthcheck/` and the kassa WebSocket are exempt), so without it every
+page loops. It must also put the real client IP first in `X-Forwarded-For` (the server takes the
+first entry for login limits and session records) and must not pass through a client-supplied value.
 
 ## 4. Let CI deploy (GitHub Actions)
 

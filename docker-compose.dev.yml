@@ -1,57 +1,19 @@
 name: ${PROJECT_NAME:-ombor}-dev
 
+# Разработка: в docker только Postgres. Сервер запускается на этом компьютере через cargo
+# (make dev run) и пересобирается за секунды; кабинет и касса ходят на http://localhost:APP_PORT.
+#
+#   make dev up     # базы для разработки и тестов
+#   make dev run    # сервер (миграции применит сам)
+#   make test       # тесты Rust на отдельной базе в памяти
 
-# Caps Docker's json-file logs so they can't fill the disk (default driver has no rotation).
 x-logging: &default-logging
   driver: json-file
   options:
     max-size: "10m"
     max-file: "5"
 
-
-x-backend-defaults: &backend-defaults
-  build:
-    context: .
-    dockerfile: ./Dockerfile.dev
-  env_file:
-    - ./.env
-  logging: *default-logging
-  # Lets the backend reach the shared host MinIO via host.docker.internal on Linux
-  # (no-op/automatic on Docker Desktop).
-  extra_hosts:
-    - "host.docker.internal:host-gateway"
-  volumes:
-    # The whole repo is mounted at /app; manage.py lives at /app/backend (see Makefile EXEC).
-    - .:/app
-  depends_on:
-    db:
-      condition: service_healthy
-    redis:
-      condition: service_healthy
-  command: sleep infinity
-  restart: unless-stopped
-
-
 services:
-  backend:
-    <<: *backend-defaults
-    expose:
-      - 8000
-
-  redis:
-    image: redis:8
-    logging: *default-logging
-    expose:
-      - 6379
-    volumes:
-      - redis-data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 3s
-      retries: 5
-      timeout: 3s
-    restart: unless-stopped
-
   db:
     image: postgres:17.4
     logging: *default-logging
@@ -59,8 +21,9 @@ services:
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-    expose:
-      - 5432
+    # Только для этого компьютера: сервер из cargo подключается к 127.0.0.1:DB_PORT.
+    ports:
+      - "127.0.0.1:${DB_PORT:-5433}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -70,23 +33,25 @@ services:
       timeout: 3s
     restart: unless-stopped
 
-  # NOTE: MinIO is a single SHARED host service, not a per-project container.
-  # Provision it once with `make minio` (./scripts/ensure_minio.sh). The backend
-  # reaches it via DJANGO_MINIO_ENDPOINT=http://host.docker.internal:9000.
-
-  nginx:
-    image: nginx:stable-alpine
+  # Postgres для тестов: данные в памяти, без fsync, каждый тестовый файл создаёт свою базу.
+  test-db:
+    image: postgres:17.4
     logging: *default-logging
-    volumes:
-      - ./nginx/nginx.dev.conf:/etc/nginx/nginx.conf:ro
+    environment:
+      POSTGRES_DB: ombor
+      POSTGRES_USER: ombor
+      POSTGRES_PASSWORD: ombor
+    command: ["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off", "-c", "max_connections=300"]
+    tmpfs:
+      - /var/lib/postgresql/data
     ports:
-      - "${APP_PORT:-8050}:80"
-    depends_on:
-      backend:
-        condition: service_started
+      - "127.0.0.1:${TEST_DB_PORT:-55432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ombor -d ombor"]
+      interval: 2s
+      retries: 10
+      timeout: 3s
     restart: unless-stopped
-
 
 volumes:
   postgres-data:
-  redis-data:

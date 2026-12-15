@@ -108,13 +108,13 @@ def web_sessions(user):
 
 
 def app_sessions(user):
-    """Сессии касс, которые видит пользователь. У склада касс нет."""
+    """Сессии программы (касс и складов), которые видит пользователь."""
     tokens = DeviceToken.objects.filter(
-        device__store__company_id=user.company_id,
+        device__location__company_id=user.company_id,
         device__is_active=True,
         user__is_active=True,
-    ).select_related("device__store", "user")
-    return tokens if user.is_company else tokens.filter(device__store_id=user.location_id)
+    ).select_related("device__location", "user")
+    return tokens if user.is_company else tokens.filter(device__location_id=user.location_id)
 
 
 def end_web(sessions) -> int:

@@ -27,7 +27,7 @@ def _chosen(request):
     if place == "company":
         web, app = web.filter(user__location__isnull=True), app.none()
     elif place:
-        web, app = web.filter(user__location_id=place), app.filter(device__store_id=place)
+        web, app = web.filter(user__location_id=place), app.filter(device__location_id=place)
     if kind == "web":
         app = app.none()
     elif kind == "app":
@@ -63,8 +63,8 @@ def sessions(request):
             "kind": "app",
             "pk": t.pk,
             "user": t.user,
-            "place": t.device.store,
-            "what": f"Касса «{t.device}»",
+            "place": t.device.location,
+            "what": f"Касса «{t.device}»" if t.device.location.is_store else f"Программа склада «{t.device}»",
             "version": t.device.app_version,
             "ip": t.ip,
             "since": t.created_at,

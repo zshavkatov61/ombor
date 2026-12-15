@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="NONE,NOARCHIVE">
+<title>{% if has_errors %}Ошибка: {% endif %}{{ title }} | {{ site_title }}</title>
+<link rel="icon" href="{{ static('cabinet/icon.svg') }}" type="image/svg+xml">
+<link rel="stylesheet" href="{{ static('cabinet/fonts.css') }}">
+<link rel="stylesheet" href="{{ static('cabinet/tokens.css') }}">
+<link rel="stylesheet" href="{{ static('admin/admin.css') }}">
+<script>(function(){try{var t=localStorage.getItem("ombor-admin-theme");if(t==="light"||t==="dark"){document.documentElement.setAttribute("data-theme",t)}}catch(e){}})();</script>
+<script src="{{ static('admin/admin.js') }}" defer></script>
+</head>
+<body class="plain-page">
+<main class="card plain-card" id="content">
+  {% block content %}{% endblock %}
+</main>
+</body>
+</html>

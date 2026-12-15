@@ -1,3 +1,5 @@
+> Относится к прежнему бэкенду на Django (`backend/`). Сервер на Rust (`server/`) это не использует.
+
 # Image fields — django-stdimage
 
 `User.picture` uses `StdImageField` from a **maintained fork**

@@ -1,3 +1,5 @@
+> Относится к прежнему бэкенду на Django (`backend/`). Сервер на Rust (`server/`) это не использует.
+
 # Adapting this template to a new project
 
 A checklist of **every place that carries the template's own name or the author's

@@ -111,6 +111,8 @@ CORS_ALLOW_CREDENTIALS = True
 # =============================================================================
 
 INSTALLED_APPS = [
+    # Ombor: daphne первым, чтобы `runserver` в dev обслуживал и WebSocket кассы (ASGI).
+    "daphne",
     # Django (modeltranslation must be before admin)
     "modeltranslation",
     "django.contrib.admin",
@@ -126,6 +128,7 @@ INSTALLED_APPS = [
     "drf_spectacular",
     "rest_framework",
     "django_filters",
+    "channels",
     "corsheaders",
     "django_structlog",
     "stdimage",
@@ -195,6 +198,18 @@ CACHES = {
         # let `make flush-cache` wipe the cache without touching queued tasks.
         "LOCATION": f"redis://{REDIS_HOST}:{REDIS_PORT}/1",
         "TIMEOUT": 600,
+    }
+}
+
+# =============================================================================
+# Channels (WebSocket кассы)
+# =============================================================================
+# db 2: Celery в db 0, кэш Django в db 1.
+
+CHANNEL_LAYERS = {
+    "default": {
+        "BACKEND": "channels_redis.core.RedisChannelLayer",
+        "CONFIG": {"hosts": [f"redis://{REDIS_HOST}:{REDIS_PORT}/2"]},
     }
 }
 

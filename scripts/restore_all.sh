@@ -4,9 +4,8 @@
 #   1. Restore the database from database.sql.gz (drops & recreates objects in place
 #      via the dump's `--clean --if-exists` statements; no full DROP DATABASE).
 #   2. Upload media.tar.gz to the CURRENT S3/MinIO (only if present in the backup).
-#   3. Rewrite absolute media URLs embedded in HTML/text from the backup's
-#      media_base_url to the current one — so a restore into a DIFFERENT S3
-#      (different domain/bucket) keeps every in-content image/file working.
+#   The database stores file KEYS (kassa/…, users/…), not URLs, so a restore into a
+#   different S3 needs no URL rewriting.
 #
 # Usage:
 #   make restore dumps/<ts>
@@ -17,7 +16,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 COMPOSE="${COMPOSE:-docker compose}"
-EXEC="${EXEC:-}"   # extra `docker compose exec` flags (e.g. --workdir /app/backend for the dev stack)
 DIR="${1:-}"
 
 if [ -z "$DIR" ] || [ ! -d "$DIR" ]; then
@@ -46,13 +44,10 @@ fi
 
 if [ -f "$DIR/media.tar.gz" ]; then
   echo "  • media → S3/MinIO…"
-  $COMPOSE exec -T $EXEC backend python manage.py media_load <"$DIR/media.tar.gz"
-fi
-
-if [ -f "$DIR/manifest.json" ]; then
-  OLD_BASE="$(python3 -c "import json; print(json.load(open('$DIR/manifest.json'))['media_base_url'])")"
-  echo "  • rewriting embedded media URLs from ${OLD_BASE} → current S3/MinIO…"
-  $COMPOSE exec -T $EXEC backend python manage.py rewrite_media_urls --from "$OLD_BASE"
+  TMP="$(mktemp -d)"
+  trap 'rm -rf "$TMP"' EXIT
+  tar -xzf "$DIR/media.tar.gz" -C "$TMP"
+  ./scripts/s3_mirror.sh upload "$TMP/media"
 fi
 
 echo "✓ Restore complete."

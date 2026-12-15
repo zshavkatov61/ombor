@@ -1,0 +1,26 @@
+{% extends "cabinet/base.html" %}{% block title %}Остатки{% endblock %}
+{% block content %}
+<div class="head"><h1>Остатки</h1>{% if user.is_store %}<div class="actions"><a class="btn primary" href="{{ url('transfers_new') }}?mode=request">Заказать со склада</a></div>{% endif %}</div>
+<form class="bar" data-auto>
+  <div class="grow"><input type="search" name="q" value="{{ request.GET.q }}" placeholder="Название, артикул или штрихкод" aria-label="Поиск"></div>
+  {% if places|length > 1 %}<select name="place" aria-label="Место"><option value="">Все места</option>{% for p in places %}<option value="{{ p.id }}"{% if p.id == chosen %} selected{% endif %}>{{ p.name }}</option>{% endfor %}</select>{% endif %}
+  {% include "cabinet/_category.html" %}
+  <select name="state" aria-label="Состояние"><option value="">Все товары</option><option value="some"{% if request.GET.state == 'some' %} selected{% endif %}>Есть в наличии</option><option value="low"{% if request.GET.state == 'low' %} selected{% endif %}>Заканчивается</option><option value="minus"{% if request.GET.state == 'minus' %} selected{% endif %}>Отрицательный остаток</option></select>
+  <button class="btn" type="submit">Найти</button>
+</form>
+{% if rows and columns %}
+<div class="scroll"><table class="matrix">
+  <thead>
+    {% if groups|length > 1 %}<tr><th></th><th></th>{% for g in groups %}<th class="group edge" colspan="{{ g.size }}">{{ g.label }}</th>{% endfor %}</tr>{% endif %}
+    <tr><th>Товар</th>{% if columns|length > 1 %}<th class="num">Всего</th>{% endif %}{% for p in columns %}<th class="num{% if p.edge %} edge{% endif %}">{{ p.name }}</th>{% endfor %}</tr>
+  </thead>
+  <tbody>{% for row in rows %}<tr>
+    <td>{% if user.is_store %}{{ row.product.name }}{% else %}<a href="{{ url('products_edit', row.product.id) }}">{{ row.product.name }}</a>{% endif %}<span class="sub">{{ row.product.unit }}{% if row.product.sku %}, {{ row.product.sku }}{% endif %}</span></td>
+    {% if columns|length > 1 %}<td class="num"><strong>{{ row.total|cab_qty }}</strong></td>{% endif %}
+    {% for c in row.cells %}<td class="num{% if c.edge %} edge{% endif %}{% if c.minus %} cell-minus{% elif c.low %} cell-low{% endif %}">{% if c.shown %}{{ c.qty|cab_qty }}{% elif c.low %}0{% else %}<span class="none">0</span>{% endif %}</td>{% endfor %}
+  </tr>{% endfor %}</tbody>
+</table></div>
+<p class="legend"><span><span class="cell-low">12</span>меньше минимума</span><span><span class="cell-minus">−3</span>продано больше, чем числилось</span></p>
+{% include "cabinet/_pager.html" %}
+{% else %}<div class="empty"><p>{% if request.GET.q or request.GET.state or request.GET.category %}По этим условиям ничего нет.{% else %}Товаров пока нет.{% endif %}</p>{% if request.GET %}<a class="btn" href="{{ url('stock') }}">Сбросить фильтры</a>{% elif not user.is_store %}<a class="btn" href="{{ url('products_new') }}">Добавить товар</a>{% endif %}</div>{% endif %}
+{% endblock %}

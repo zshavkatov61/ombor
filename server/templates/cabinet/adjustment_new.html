@@ -1,0 +1,12 @@
+{% extends "cabinet/base.html" %}{% block title %}{% if kind == "count" %}Пересчёт остатков{% else %}Списание{% endif %}{% endblock %}
+{% block content %}
+<div class="head"><div><h1>{% if kind == "count" %}Пересчёт остатков{% else %}Списание{% endif %}</h1><p class="sub">{% if kind == "count" %}Введите, сколько товара лежит на самом деле. Товары, которых нет в списке, не изменятся.{% else %}Товар исчезнет с остатка.{% endif %}</p></div></div>
+<form method="post"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}">
+  <div class="form" style="margin-bottom:var(--space-lg)"><div class="pair">
+    <div class="field"><label for="place">Где</label><select id="place" name="place" data-place required>{% if places|length > 1 %}<option value="">Выберите</option>{% endif %}{% for p in places %}<option value="{{ p.id }}"{% if p.id == chosen %} selected{% endif %}>{{ p.name }}</option>{% endfor %}</select></div>
+    <div class="field"><label for="reason">{% if kind == "count" %}Комментарий{% else %}Причина{% endif %}</label><input id="reason" name="reason" maxlength="300" value="{{ request.POST.reason }}"{% if kind == "writeoff" %} required placeholder="Бой, просрочка, брак"{% endif %}></div>
+  </div></div>
+  {% if kind == "count" %}{% with stock="Числится", qty_label="По факту", zero=1 %}{% include "cabinet/_lines.html" %}{% endwith %}{% else %}{% with stock="Числится", qty_label="Списать" %}{% include "cabinet/_lines.html" %}{% endwith %}{% endif %}
+  <div class="actions" style="margin-top:var(--space-lg)"><button class="btn primary" type="submit">{% if kind == "count" %}Записать остатки{% else %}Списать{% endif %}</button><a class="btn" href="{{ url('adjustments') }}">Отмена</a></div>
+</form>
+{% endblock %}

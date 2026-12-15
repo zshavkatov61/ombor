@@ -54,7 +54,7 @@ def save_shift(device, user, data: dict) -> Shift:
         uuid=uuid,
         defaults={
             "device": device,
-            "store": device.store,
+            "store": device.location,
             "number": parse_number(data.get("number")),
             "cashier": user,
             "opened_at": parse_time(data.get("opened_at"), "Открытие смены"),
@@ -131,14 +131,14 @@ def save_sale(device, user, data: dict) -> Sale:
         raise OperationError("Смена не найдена.") from None
     existing = Sale.objects.filter(uuid=uuid).first()
     if existing:
-        if existing.store_id != device.store_id:
+        if existing.store_id != device.location_id:
             raise OperationError("Чек принадлежит другому магазину.")
         return existing
 
     kind = data.get("kind")
     if kind not in Sale.Kind.values:
         raise OperationError("Неверный вид чека.")
-    store = device.store
+    store = device.location
     items = _parse_items(store.company_id, data.get("items"))
     total = parse_money(data.get("total"), "Итого")
     cash = parse_money(data.get("paid_cash", 0), "Наличные")

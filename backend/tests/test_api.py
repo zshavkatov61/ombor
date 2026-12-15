@@ -47,7 +47,9 @@ class KassaApi(TestCase):
     def test_login_rules(self):
         self.assertEqual(self.login(password="wrong").status_code, 401)
         self.assertEqual(self.login("a_boss", device=uuid.uuid4()).status_code, 403)
-        self.assertEqual(self.login("a_wh1", device=uuid.uuid4()).status_code, 403)
+        # Склад входит в ту же программу, она откроется в режиме склада.
+        self.assertEqual(self.login("a_wh1", device=uuid.uuid4()).json()["role"], "warehouse")
+        self.assertEqual(self.login("a_wh1").status_code, 403)  # касса магазина остаётся за магазином
         self.assertEqual(self.login("a_shop2").status_code, 403)
         self.assertEqual(self.login().status_code, 200)
 

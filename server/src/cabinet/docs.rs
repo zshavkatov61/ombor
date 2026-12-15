@@ -1,0 +1,840 @@
+//! Документы: приход, перемещения, списания и пересчёт (views/docs.py).
+
+use std::collections::HashMap;
+
+use axum::body::Bytes;
+use axum::extract::Path;
+use axum::response::Response;
+use diesel::pg::Pg;
+use diesel::prelude::*;
+use minijinja::Value;
+use minijinja::value::Serde;
+use rust_decimal::Decimal;
+use serde::Serialize;
+use serde_json::json;
+
+use super::common::{
+    self, ANY_ROLE, Cab, Pager, Params, found, json_script, not_allowed, not_found, path, pick, places_value, posted_lines,
+    render, say, server_error, to_int,
+};
+use super::home::{transfer_rows, user_names};
+use crate::domain::access::{self, can_act_for};
+use crate::domain::stock::{self as services, Quantities};
+use crate::error::{AppError, AppResult};
+use crate::models::{
+    Adjustment, AdjustmentItem, Location, Product, Receipt, ReceiptItem, Supplier, Transfer, TransferItem, User, adjustment_kind,
+    place_kind, role, transfer_status,
+};
+use crate::schema::{
+    catalog_product, companies_location, companies_location_warehouses as links, stock_adjustment, stock_adjustmentitem,
+    stock_receipt, stock_receiptitem, stock_stock, stock_supplier, stock_transfer, stock_transferitem,
+};
+use crate::time::Moment;
+use crate::web::Web;
+
+/// Результат работы с базой: страница или перенаправление после успешного действия.
+enum Outcome {
+    Page(Value),
+    Missing,
+    Done { message: String, to: String },
+    Failed { message: String, to: String },
+}
+
+async fn finish(web: &mut Web, cab: &Cab, template: &str, outcome: AppResult<Outcome>) -> Response {
+    match outcome {
+        Ok(Outcome::Page(page)) => render(web, cab, template, page).await,
+        Ok(Outcome::Missing) => not_found(web),
+        Ok(Outcome::Done { message, to }) => {
+            say(web, "success", message).await;
+            found(web, &to)
+        }
+        Ok(Outcome::Failed { message, to }) => {
+            say(web, "error", message).await;
+            found(web, &to)
+        }
+        Err(e) => server_error(web, e),
+    }
+}
+
+fn place_names(conn: &mut PgConnection, ids: Vec<i64>) -> AppResult<HashMap<i64, Location>> {
+    let places: Vec<Location> =
+        companies_location::table.filter(companies_location::id.eq_any(ids)).select(Location::as_select()).load(conn)?;
+    Ok(places.into_iter().map(|p| (p.id, p)).collect())
+}
+
+fn own_ids(conn: &mut PgConnection, user: &User) -> AppResult<Vec<i64>> {
+    Ok(access::own_locations(conn, user)?.iter().map(|p| p.id).collect())
+}
+
+// --- Приход --------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct ReceiptRow {
+    id: i64,
+    number: i32,
+    canceled: bool,
+    created_at: Moment,
+    warehouse: String,
+    supplier: String,
+    lines: i64,
+    total: Option<Decimal>,
+    created_by: String,
+}
+
+pub async fn receipts(mut web: Web, body: Bytes) -> Response {
+    let cab = match common::enter(&mut web, &body, "receipts", &[role::COMPANY, role::WAREHOUSE]).await {
+        Ok(cab) => cab,
+        Err(response) => return response,
+    };
+    let (user, get) = (cab.user.clone(), cab.get.clone());
+    let outcome = web
+        .state
+        .db
+        .run(move |conn| {
+            let places = own_ids(conn, &user)?;
+            let count: i64 = stock_receipt::table.filter(stock_receipt::warehouse_id.eq_any(&places)).count().get_result(conn)?;
+            let pager = Pager::new(count, get.get("page"));
+            let items: Vec<Receipt> = stock_receipt::table
+                .filter(stock_receipt::warehouse_id.eq_any(&places))
+                .order(stock_receipt::id.desc())
+                .offset(pager.offset())
+                .limit(common::PAGE_SIZE)
+                .select(Receipt::as_select())
+                .load(conn)?;
+            let ids: Vec<i64> = items.iter().map(|r| r.id).collect();
+            let sums: HashMap<i64, (i64, Option<Decimal>)> = stock_receiptitem::table
+                .filter(stock_receiptitem::receipt_id.eq_any(&ids))
+                .group_by(stock_receiptitem::receipt_id)
+                .select((
+                    stock_receiptitem::receipt_id,
+                    diesel::dsl::count_star(),
+                    diesel::dsl::sum(stock_receiptitem::qty * stock_receiptitem::cost),
+                ))
+                .load::<(i64, i64, Option<Decimal>)>(conn)?
+                .into_iter()
+                .map(|(id, lines, total)| (id, (lines, total)))
+                .collect();
+            let warehouses = place_names(conn, items.iter().map(|r| r.warehouse_id).collect())?;
+            let supplier_ids: Vec<i64> = items.iter().filter_map(|r| r.supplier_id).collect();
+            let suppliers: HashMap<i64, String> = stock_supplier::table
+                .filter(stock_supplier::id.eq_any(supplier_ids))
+                .select((stock_supplier::id, stock_supplier::name))
+                .load::<(i64, String)>(conn)?
+                .into_iter()
+                .collect();
+            let authors = user_names(conn, items.iter().filter_map(|r| r.created_by_id).collect())?;
+            let rows: Vec<ReceiptRow> = items
+                .iter()
+                .map(|r| {
+                    let (lines, total) = sums.get(&r.id).copied().unwrap_or((0, None));
+                    ReceiptRow {
+                        id: r.id,
+                        number: r.number,
+                        canceled: r.canceled_at.is_some(),
+                        created_at: r.created_at,
+                        warehouse: warehouses.get(&r.warehouse_id).map(|p| p.name.clone()).unwrap_or_default(),
+                        supplier: r.supplier_id.and_then(|id| suppliers.get(&id).cloned()).unwrap_or_default(),
+                        lines,
+                        total,
+                        created_by: r.created_by_id.and_then(|id| authors.get(&id).cloned()).unwrap_or_default(),
+                    }
+                })
+                .collect();
+            Ok(Outcome::Page(minijinja::context! { page => Value::from(Serde(&pager.page(rows))) }))
+        })
+        .await;
+    finish(&mut web, &cab, "cabinet/receipts.html", outcome).await
+}
+
+pub async fn receipt_new(mut web: Web, body: Bytes) -> Response {
+    let cab = match common::enter(&mut web, &body, "receipts_new", &[role::COMPANY, role::WAREHOUSE]).await {
+        Ok(cab) => cab,
+        Err(response) => return response,
+    };
+    let (user, company_id, post, is_post) = (cab.user.clone(), cab.company.id, cab.post.clone(), cab.is_post);
+    let outcome = web
+        .state
+        .db
+        .run(move |conn| {
+            let warehouses: Vec<Location> =
+                access::own_locations(conn, &user)?.into_iter().filter(|p| p.is_warehouse() && p.is_active).collect();
+            let suppliers: Vec<String> = stock_supplier::table
+                .filter(stock_supplier::company_id.eq(company_id))
+                .order((stock_supplier::name.asc(), stock_supplier::id.asc()))
+                .select(stock_supplier::name)
+                .load(conn)?;
+            let mut chosen = warehouses.first().map(|w| w.id);
+            let mut lines = json!([]);
+            let mut error = None;
+            if is_post {
+                let warehouse = pick(&warehouses, post.get("warehouse")).cloned();
+                let name = crate::domain::py::cut(crate::domain::py::strip(post.text("supplier")), 200);
+                let result = (|| -> AppResult<Receipt> {
+                    let Some(warehouse) = &warehouse else { return Err(AppError::op("Выберите склад.")) };
+                    let supplier: Option<Supplier> =
+                        if name.is_empty() { None } else { Some(services::get_or_create_supplier(conn, company_id, &name)?) };
+                    services::create_receipt(
+                        conn,
+                        &user,
+                        warehouse,
+                        &posted_lines(&post),
+                        supplier.as_ref(),
+                        post.text("comment"),
+                        None,
+                    )
+                })();
+                match result {
+                    Ok(receipt) => {
+                        return Ok(Outcome::Done {
+                            message: format!("Приход №{} проведён, товар на складе.", receipt.number),
+                            to: path("receipts_detail", &[&receipt.id]),
+                        });
+                    }
+                    Err(AppError::Op(text)) => {
+                        error = Some(text);
+                        lines = posted_lines(&post);
+                        chosen = warehouse.map(|w| w.id);
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(Outcome::Page(minijinja::context! {
+                warehouses => places_value(&warehouses),
+                suppliers => Value::from(suppliers),
+                chosen => chosen,
+                error => error,
+                lines_script => json_script(&lines, "initial-lines"),
+            }))
+        })
+        .await;
+    finish(&mut web, &cab, "cabinet/receipt_new.html", outcome).await
+}
+
+#[derive(Serialize)]
+struct ItemRow {
+    product: String,
+    unit: &'static str,
+    qty: Decimal,
+    cost: Decimal,
+    total: Decimal,
+}
+
+pub async fn receipt_detail(mut web: Web, Path(pk): Path<String>, body: Bytes) -> Response {
+    let Some(pk) = common::pk(&pk) else { return not_found(&web) };
+    let cab = match common::enter(&mut web, &body, "receipts_detail", &[role::COMPANY, role::WAREHOUSE]).await {
+        Ok(cab) => cab,
+        Err(response) => return response,
+    };
+    let user = cab.user.clone();
+    let outcome = web
+        .state
+        .db
+        .run(move |conn| {
+            let places = own_ids(conn, &user)?;
+            let receipt: Option<Receipt> = stock_receipt::table
+                .filter(stock_receipt::id.eq(pk))
+                .filter(stock_receipt::warehouse_id.eq_any(&places))
+                .select(Receipt::as_select())
+                .first(conn)
+                .optional()?;
+            let Some(receipt) = receipt else { return Ok(Outcome::Missing) };
+            let items: Vec<(ReceiptItem, Product)> = stock_receiptitem::table
+                .inner_join(catalog_product::table)
+                .filter(stock_receiptitem::receipt_id.eq(receipt.id))
+                .order(stock_receiptitem::id.asc())
+                .select((ReceiptItem::as_select(), Product::as_select()))
+                .load(conn)?;
+            let rows: Vec<ItemRow> = items
+                .iter()
+                .map(|(item, product)| ItemRow {
+                    product: product.name.clone(),
+                    unit: product.unit_label(),
+                    qty: item.qty,
+                    cost: item.cost,
+                    total: item.qty * item.cost,
+                })
+                .collect();
+            let total: Decimal = rows.iter().map(|r| r.total).sum();
+            let warehouse = place_names(conn, vec![receipt.warehouse_id])?.remove(&receipt.warehouse_id).map(|p| p.name);
+            let supplier: Option<String> = match receipt.supplier_id {
+                Some(id) => stock_supplier::table.find(id).select(stock_supplier::name).first(conn).optional()?,
+                None => None,
+            };
+            let author = user_names(conn, receipt.created_by_id.into_iter().collect())?;
+            Ok(Outcome::Page(minijinja::context! {
+                receipt => minijinja::context! {
+                    id => receipt.id,
+                    number => receipt.number,
+                    canceled => receipt.canceled_at.is_some(),
+                    warehouse => warehouse.unwrap_or_default(),
+                    supplier => supplier.unwrap_or_default(),
+                    created_at => Value::from(Serde(&receipt.created_at)),
+                    created_by => receipt.created_by_id.and_then(|id| author.get(&id).cloned()).unwrap_or_default(),
+                    comment => receipt.comment.clone(),
+                },
+                items => Value::from(Serde(&rows)),
+                total => total.to_string(),
+            }))
+        })
+        .await;
+    finish(&mut web, &cab, "cabinet/receipt_detail.html", outcome).await
+}
+
+pub async fn receipt_cancel(mut web: Web, Path(pk): Path<String>, body: Bytes) -> Response {
+    let Some(pk) = common::pk(&pk) else { return not_found(&web) };
+    let cab = match common::enter(&mut web, &body, "receipts_cancel", &[role::COMPANY, role::WAREHOUSE]).await {
+        Ok(cab) => cab,
+        Err(response) => return response,
+    };
+    if !cab.is_post {
+        return not_allowed(&web, "POST");
+    }
+    let user = cab.user.clone();
+    let outcome = web
+        .state
+        .db
+        .run(move |conn| {
+            let places = own_ids(conn, &user)?;
+            let exists: bool = diesel::select(diesel::dsl::exists(
+                stock_receipt::table.filter(stock_receipt::id.eq(pk)).filter(stock_receipt::warehouse_id.eq_any(&places)),
+            ))
+            .get_result(conn)?;
+            if !exists {
+                return Ok(Outcome::Missing);
+            }
+            let to = path("receipts_detail", &[&pk]);
+            match services::cancel_receipt(conn, &user, pk) {
+                Ok(_) => Ok(Outcome::Done {
+                    message: "Приход отменён, товар снят с остатка.".into(), to
+                }),
+                Err(AppError::Op(text)) => Ok(Outcome::Failed { message: format!("Отменить нельзя. {text}"), to }),
+                Err(e) => Err(e),
+            }
+        })
+        .await;
+    finish(&mut web, &cab, "cabinet/receipt_detail.html", outcome).await
+}
+
+// --- Перемещения ---------------------------------------------------------------
+
+/// Перемещения, где отправитель или получатель — свои места (my_transfers).
+fn my_transfers(places: &[i64]) -> stock_transfer::BoxedQuery<'static, Pg> {
+    stock_transfer::table
+        .filter(stock_transfer::source_id.eq_any(places.to_vec()).or(stock_transfer::target_id.eq_any(places.to_vec())))
+        .into_boxed()
+}
+
+#[derive(Serialize)]
+struct StatusTab {
+    value: &'static str,
+    label: &'static str,
+    count: i64,
+}
+
+pub async fn transfers(mut web: Web, body: Bytes) -> Response {
+    let cab = match common::enter(&mut web, &body, "transfers", ANY_ROLE).await {
+        Ok(cab) => cab,
+        Err(response) => return response,
+    };
+    let (user, get) = (cab.user.clone(), cab.get.clone());
+    let outcome = web
+        .state
+        .db
+        .run(move |conn| {
+            let places = own_ids(conn, &user)?;
+            let counts: HashMap<String, i64> = stock_transfer::table
+                .filter(stock_transfer::source_id.eq_any(&places).or(stock_transfer::target_id.eq_any(&places)))
+                .group_by(stock_transfer::status)
+                .select((stock_transfer::status, diesel::dsl::count(stock_transfer::id)))
+                .load::<(String, i64)>(conn)?
+                .into_iter()
+                .collect();
+            let status = get.get("status").filter(|s| transfer_status::ALL.iter().any(|(v, _)| v == s)).map(str::to_string);
+            let place = to_int(get.get("place"));
+            let filtered = || {
+                let mut query = my_transfers(&places);
+                if let Some(status) = &status {
+                    query = query.filter(stock_transfer::status.eq(status.clone()));
+                }
+                if place != 0 {
+                    query = query.filter(stock_transfer::source_id.eq(place).or(stock_transfer::target_id.eq(place)));
+                }
+                query
+            };
+            let count: i64 = filtered().count().get_result(conn)?;
+            let pager = Pager::new(count, get.get("page"));
+            let items: Vec<Transfer> = filtered()
+                .order(stock_transfer::id.desc())
+                .offset(pager.offset())
+                .limit(common::PAGE_SIZE)
+                .select(Transfer::as_select())
+                .load(conn)?;
+            let rows = transfer_rows(conn, items)?;
+            let statuses: Vec<StatusTab> = transfer_status::ALL
+                .iter()
+                .map(|(value, label)| StatusTab { value, label, count: counts.get(*value).copied().unwrap_or(0) })
+                .collect();
+            let visible = access::visible_locations(conn, &user)?;
+            Ok(Outcome::Page(minijinja::context! {
+                page => Value::from(Serde(&pager.page(rows))),
+                statuses => Value::from(Serde(&statuses)),
+                places => places_value(&visible),
+            }))
+        })
+        .await;
+    finish(&mut web, &cab, "cabinet/transfers.html", outcome).await
+}
+
+/// mode=request: магазин заказывает. mode=ship: отправитель сразу отгружает.
+pub async fn transfer_new(mut web: Web, body: Bytes) -> Response {
+    let cab = match common::enter(&mut web, &body, "transfers_new", ANY_ROLE).await {
+        Ok(cab) => cab,
+        Err(response) => return response,
+    };
+    let mode = match cab.get.get("mode") {
+        Some(mode @ ("request" | "ship")) => mode.to_string(),
+        _ => if cab.user.is_store() { "request" } else { "ship" }.to_string(),
+    };
+    if mode == "request" && cab.user.is_warehouse() {
+        return not_found(&web);
+    }
+    let (user, company_id, get, post, is_post) =
+        (cab.user.clone(), cab.company.id, cab.get.clone(), cab.post.clone(), cab.is_post);
+    let page_mode = mode.clone();
+    let outcome = web
+        .state
+        .db
+        .run(move |conn| {
+            let own: Vec<Location> = access::own_locations(conn, &user)?.into_iter().filter(|p| p.is_active).collect();
+            let partners: Vec<Location> = access::visible_locations(conn, &user)?.into_iter().filter(|p| p.is_active).collect();
+            let (sources, targets): (Vec<Location>, Vec<Location>) = if mode == "request" {
+                (
+                    partners.iter().filter(|p| p.is_warehouse()).cloned().collect(),
+                    own.iter().filter(|p| p.is_store()).cloned().collect(),
+                )
+            } else if user.is_warehouse() {
+                // Склад отгружает подключённым магазинам и другим складам компании.
+                let here = user.location_id.unwrap_or_default();
+                let linked = links::table.filter(links::to_location_id.eq(here)).select(links::from_location_id);
+                let targets: Vec<Location> = companies_location::table
+                    .filter(companies_location::company_id.eq(company_id))
+                    .filter(companies_location::is_active.eq(true))
+                    .filter(companies_location::id.eq_any(linked).or(companies_location::kind.eq(place_kind::WAREHOUSE)))
+                    .filter(companies_location::id.ne(here))
+                    .order((companies_location::name.asc(), companies_location::id.asc()))
+                    .select(Location::as_select())
+                    .load(conn)?;
+                (own.clone(), targets)
+            } else {
+                let targets = match user.location_id {
+                    Some(here) => partners.iter().filter(|p| p.id != here).cloned().collect(),
+                    None => partners.clone(),
+                };
+                (own.clone(), targets)
+            };
+            let data = if is_post { &post } else { &get };
+            let source = pick(&sources, data.get("source")).cloned();
+            let target = pick(&targets, data.get("target")).cloned();
+            let initial: Vec<serde_json::Value> = get
+                .list("product")
+                .into_iter()
+                .filter(|p| to_int(Some(p)) != 0)
+                .map(|p| json!({"product": p, "qty": ""}))
+                .collect();
+            let mut lines = serde_json::Value::Array(initial);
+            let mut error = None;
+            if is_post {
+                let result = (|| -> AppResult<(Transfer, String)> {
+                    let (Some(source), Some(target)) = (&source, &target) else {
+                        return Err(AppError::op("Выберите, откуда и куда."));
+                    };
+                    let comment = post.text("comment");
+                    if mode == "request" {
+                        let transfer =
+                            services::request_transfer(conn, &user, target, source, &posted_lines(&post), comment, None)?;
+                        let message = format!("Заявка №{} отправлена на «{}».", transfer.number, source.name);
+                        Ok((transfer, message))
+                    } else {
+                        let transfer = services::create_shipment(conn, &user, source, target, &posted_lines(&post), comment)?;
+                        let message = format!("Отгрузка №{} в пути. «{}» подтвердит приёмку.", transfer.number, target.name);
+                        Ok((transfer, message))
+                    }
+                })();
+                match result {
+                    Ok((transfer, message)) => {
+                        return Ok(Outcome::Done { message, to: path("transfers_detail", &[&transfer.id]) });
+                    }
+                    Err(AppError::Op(text)) => {
+                        error = Some(text);
+                        lines = posted_lines(&post);
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            let source_id = source.map(|p| p.id).or_else(|| (sources.len() == 1).then(|| sources[0].id));
+            let target_id = target.map(|p| p.id).or_else(|| (targets.len() == 1).then(|| targets[0].id));
+            Ok(Outcome::Page(minijinja::context! {
+                mode => page_mode,
+                sources => places_value(&sources),
+                targets => places_value(&targets),
+                source => source_id,
+                target => target_id,
+                error => error,
+                lines_script => json_script(&lines, "initial-lines"),
+            }))
+        })
+        .await;
+    finish(&mut web, &cab, "cabinet/transfer_new.html", outcome).await
+}
+
+#[derive(Serialize)]
+struct TransferItemRow {
+    id: i64,
+    product: String,
+    unit: &'static str,
+    whole_only: bool,
+    requested_qty: Option<Decimal>,
+    shipped_qty: Option<Decimal>,
+    received_qty: Option<Decimal>,
+    available: Decimal,
+    /// Есть меньше, чем заказано (подсветка).
+    short: bool,
+    shortage: Decimal,
+    has_shortage: bool,
+    value: String,
+}
+
+#[derive(Serialize, Default)]
+struct Can {
+    ship: bool,
+    reject: bool,
+    receive: bool,
+    cancel: bool,
+}
+
+pub async fn transfer_detail(mut web: Web, Path(pk): Path<String>, body: Bytes) -> Response {
+    let Some(pk) = common::pk(&pk) else { return not_found(&web) };
+    let cab = match common::enter(&mut web, &body, "transfers_detail", ANY_ROLE).await {
+        Ok(cab) => cab,
+        Err(response) => return response,
+    };
+    let (user, post, is_post) = (cab.user.clone(), cab.post.clone(), cab.is_post);
+    let outcome = web.state.db.run(move |conn| transfer_work(conn, &user, pk, &post, is_post)).await;
+    finish(&mut web, &cab, "cabinet/transfer_detail.html", outcome).await
+}
+
+fn transfer_work(conn: &mut PgConnection, user: &User, pk: i64, post: &Params, is_post: bool) -> AppResult<Outcome> {
+    let places = own_ids(conn, user)?;
+    let transfer: Option<Transfer> =
+        my_transfers(&places).filter(stock_transfer::id.eq(pk)).select(Transfer::as_select()).first(conn).optional()?;
+    let Some(transfer) = transfer else { return Ok(Outcome::Missing) };
+    let mut named = place_names(conn, vec![transfer.source_id, transfer.target_id])?;
+    let (Some(source), Some(target)) = (named.remove(&transfer.source_id), named.remove(&transfer.target_id)) else {
+        return Ok(Outcome::Missing);
+    };
+    let (from_us, to_us) = (can_act_for(user, &source), can_act_for(user, &target));
+    let requested_status = transfer.status == transfer_status::REQUESTED;
+    let shipped_status = transfer.status == transfer_status::SHIPPED;
+    let can = Can {
+        ship: requested_status && from_us,
+        reject: requested_status && from_us,
+        receive: shipped_status && to_us,
+        cancel: (requested_status && to_us) || (shipped_status && from_us),
+    };
+    let mut posted: HashMap<String, String> = HashMap::new();
+    let mut error = None;
+    if is_post {
+        let action = post.get("action").unwrap_or_default();
+        let allowed = match action {
+            "ship" => can.ship,
+            "reject" => can.reject,
+            "receive" => can.receive,
+            "cancel" => can.cancel,
+            _ => false,
+        };
+        if !allowed {
+            return Ok(Outcome::Missing);
+        }
+        for (key, value) in post.items() {
+            if let Some(id) = key.strip_prefix("qty_") {
+                posted.insert(id.to_string(), value.to_string());
+            }
+        }
+        let quantities: Quantities = posted.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+        let to = path("transfers_detail", &[&pk]);
+        let result = match action {
+            "ship" => services::ship_transfer(conn, user, pk, Some(&quantities))
+                .map(|_| "Отгружено. Магазин подтвердит приёмку.".to_string()),
+            "receive" => services::receive_transfer(conn, user, pk, Some(&quantities))
+                .map(|_| format!("Принято, товар на остатке «{}».", target.name)),
+            "reject" => services::reject_transfer(conn, user, pk, post.text("reason")).map(|_| "Заявка отклонена.".to_string()),
+            _ => services::cancel_transfer(conn, user, pk).map(|_| "Документ отменён.".to_string()),
+        };
+        match result {
+            Ok(message) => return Ok(Outcome::Done { message, to }),
+            Err(AppError::Op(text)) => error = Some(text),
+            Err(e) => return Err(e),
+        }
+    }
+    let items: Vec<(TransferItem, Product)> = stock_transferitem::table
+        .inner_join(catalog_product::table)
+        .filter(stock_transferitem::transfer_id.eq(transfer.id))
+        .order(stock_transferitem::id.asc())
+        .select((TransferItem::as_select(), Product::as_select()))
+        .load(conn)?;
+    let available: HashMap<i64, Decimal> = if can.ship {
+        let ids: Vec<i64> = items.iter().map(|(i, _)| i.product_id).collect();
+        stock_stock::table
+            .filter(stock_stock::location_id.eq(source.id))
+            .filter(stock_stock::product_id.eq_any(ids))
+            .select((stock_stock::product_id, stock_stock::qty))
+            .load::<(i64, Decimal)>(conn)?
+            .into_iter()
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    let rows: Vec<TransferItemRow> = items
+        .iter()
+        .map(|(item, product)| {
+            let have = available.get(&item.product_id).copied().unwrap_or(Decimal::ZERO);
+            let default = if can.ship {
+                Some(item.requested_qty.unwrap_or_default().min(have).max(Decimal::ZERO))
+            } else {
+                item.shipped_qty
+            };
+            let shown = match default {
+                None => String::new(),
+                Some(value) if value.is_zero() => "0".into(),
+                Some(value) => crate::num::fmt(value),
+            };
+            let shortage = item.shortage();
+            TransferItemRow {
+                id: item.id,
+                product: product.name.clone(),
+                unit: product.unit_label(),
+                whole_only: product.whole_only(),
+                requested_qty: item.requested_qty,
+                shipped_qty: item.shipped_qty,
+                received_qty: item.received_qty,
+                available: have,
+                short: item.requested_qty.is_some_and(|wanted| have < wanted),
+                has_shortage: !shortage.is_zero(),
+                shortage,
+                value: posted.get(&item.id.to_string()).cloned().unwrap_or(shown),
+            }
+        })
+        .collect();
+    let authors = user_names(
+        conn,
+        [transfer.created_by_id, transfer.shipped_by_id, transfer.received_by_id].into_iter().flatten().collect(),
+    )?;
+    let name = |id: Option<i64>| id.and_then(|id| authors.get(&id).cloned()).unwrap_or_default();
+    let has_shortage = rows.iter().any(|r| r.has_shortage);
+    let requested = items.iter().any(|(i, _)| i.requested_qty.is_some());
+    Ok(Outcome::Page(minijinja::context! {
+        transfer => minijinja::context! {
+            id => transfer.id,
+            number => transfer.number,
+            status => transfer.status.clone(),
+            status_label => transfer.status_label(),
+            is_return => source.is_store(),
+            source => source.name.clone(),
+            target => target.name.clone(),
+            created_at => Value::from(Serde(&transfer.created_at)),
+            created_by => name(transfer.created_by_id),
+            shipped_at => Value::from(Serde(&transfer.shipped_at)),
+            shipped_by => name(transfer.shipped_by_id),
+            received_at => Value::from(Serde(&transfer.received_at)),
+            received_by => name(transfer.received_by_id),
+            comment => transfer.comment.clone(),
+            reject_reason => transfer.reject_reason.clone(),
+        },
+        items => Value::from(Serde(&rows)),
+        can => Value::from(Serde(&can)),
+        error => error,
+        has_shortage => has_shortage,
+        requested => requested,
+    }))
+}
+
+// --- Списания и пересчёт ---------------------------------------------------------
+
+#[derive(Serialize)]
+struct AdjustmentRow {
+    id: i64,
+    number: i32,
+    kind: &'static str,
+    location: String,
+    reason: String,
+    lines: i64,
+    created_at: Moment,
+    created_by: String,
+}
+
+pub async fn adjustments(mut web: Web, body: Bytes) -> Response {
+    let cab = match common::enter(&mut web, &body, "adjustments", ANY_ROLE).await {
+        Ok(cab) => cab,
+        Err(response) => return response,
+    };
+    let (user, get) = (cab.user.clone(), cab.get.clone());
+    let outcome = web
+        .state
+        .db
+        .run(move |conn| {
+            let places = own_ids(conn, &user)?;
+            let count: i64 =
+                stock_adjustment::table.filter(stock_adjustment::location_id.eq_any(&places)).count().get_result(conn)?;
+            let pager = Pager::new(count, get.get("page"));
+            let items: Vec<Adjustment> = stock_adjustment::table
+                .filter(stock_adjustment::location_id.eq_any(&places))
+                .order(stock_adjustment::id.desc())
+                .offset(pager.offset())
+                .limit(common::PAGE_SIZE)
+                .select(Adjustment::as_select())
+                .load(conn)?;
+            let ids: Vec<i64> = items.iter().map(|a| a.id).collect();
+            let lines: HashMap<i64, i64> = stock_adjustmentitem::table
+                .filter(stock_adjustmentitem::adjustment_id.eq_any(&ids))
+                .group_by(stock_adjustmentitem::adjustment_id)
+                .select((stock_adjustmentitem::adjustment_id, diesel::dsl::count_star()))
+                .load::<(i64, i64)>(conn)?
+                .into_iter()
+                .collect();
+            let names = place_names(conn, items.iter().map(|a| a.location_id).collect())?;
+            let authors = user_names(conn, items.iter().filter_map(|a| a.created_by_id).collect())?;
+            let rows: Vec<AdjustmentRow> = items
+                .iter()
+                .map(|a| AdjustmentRow {
+                    id: a.id,
+                    number: a.number,
+                    kind: adjustment_kind::label(&a.kind),
+                    location: names.get(&a.location_id).map(|p| p.name.clone()).unwrap_or_default(),
+                    reason: a.reason.clone(),
+                    lines: lines.get(&a.id).copied().unwrap_or(0),
+                    created_at: a.created_at,
+                    created_by: a.created_by_id.and_then(|id| authors.get(&id).cloned()).unwrap_or_default(),
+                })
+                .collect();
+            Ok(Outcome::Page(minijinja::context! { page => Value::from(Serde(&pager.page(rows))) }))
+        })
+        .await;
+    finish(&mut web, &cab, "cabinet/adjustments.html", outcome).await
+}
+
+pub async fn adjustment_new(mut web: Web, Path(kind): Path<String>, body: Bytes) -> Response {
+    if !matches!(kind.as_str(), adjustment_kind::WRITEOFF | adjustment_kind::COUNT) {
+        return not_found(&web);
+    }
+    let cab = match common::enter(&mut web, &body, "adjustments_new", ANY_ROLE).await {
+        Ok(cab) => cab,
+        Err(response) => return response,
+    };
+    let (user, post, is_post) = (cab.user.clone(), cab.post.clone(), cab.is_post);
+    let outcome = web
+        .state
+        .db
+        .run(move |conn| {
+            let places: Vec<Location> = access::own_locations(conn, &user)?.into_iter().filter(|p| p.is_active).collect();
+            let mut chosen = (places.len() == 1).then(|| places[0].id);
+            let mut lines = json!([]);
+            let mut error = None;
+            if is_post {
+                let place = pick(&places, post.get("place")).cloned();
+                let result = match &place {
+                    None => Err(AppError::op("Выберите склад или магазин.")),
+                    Some(place) => {
+                        services::create_adjustment(conn, &user, place, &kind, &posted_lines(&post), post.text("reason"))
+                    }
+                };
+                match result {
+                    Ok(doc) => {
+                        return Ok(Outcome::Done {
+                            message: format!("{} №{}: остатки обновлены.", adjustment_kind::label(&doc.kind), doc.number),
+                            to: path("adjustments_detail", &[&doc.id]),
+                        });
+                    }
+                    Err(AppError::Op(text)) => {
+                        error = Some(text);
+                        lines = posted_lines(&post);
+                        chosen = place.map(|p| p.id);
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(Outcome::Page(minijinja::context! {
+                kind => kind,
+                places => places_value(&places),
+                chosen => chosen,
+                error => error,
+                lines_script => json_script(&lines, "initial-lines"),
+            }))
+        })
+        .await;
+    finish(&mut web, &cab, "cabinet/adjustment_new.html", outcome).await
+}
+
+#[derive(Serialize)]
+struct AdjustmentItemRow {
+    product: String,
+    unit: &'static str,
+    before: Decimal,
+    delta: Decimal,
+    positive: bool,
+    after: Decimal,
+}
+
+pub async fn adjustment_detail(mut web: Web, Path(pk): Path<String>, body: Bytes) -> Response {
+    let Some(pk) = common::pk(&pk) else { return not_found(&web) };
+    let cab = match common::enter(&mut web, &body, "adjustments_detail", ANY_ROLE).await {
+        Ok(cab) => cab,
+        Err(response) => return response,
+    };
+    let user = cab.user.clone();
+    let outcome = web
+        .state
+        .db
+        .run(move |conn| {
+            let places = own_ids(conn, &user)?;
+            let doc: Option<Adjustment> = stock_adjustment::table
+                .filter(stock_adjustment::id.eq(pk))
+                .filter(stock_adjustment::location_id.eq_any(&places))
+                .select(Adjustment::as_select())
+                .first(conn)
+                .optional()?;
+            let Some(doc) = doc else { return Ok(Outcome::Missing) };
+            let items: Vec<(AdjustmentItem, Product)> = stock_adjustmentitem::table
+                .inner_join(catalog_product::table)
+                .filter(stock_adjustmentitem::adjustment_id.eq(doc.id))
+                .order(stock_adjustmentitem::id.asc())
+                .select((AdjustmentItem::as_select(), Product::as_select()))
+                .load(conn)?;
+            let rows: Vec<AdjustmentItemRow> = items
+                .iter()
+                .map(|(item, product)| AdjustmentItemRow {
+                    product: product.name.clone(),
+                    unit: product.unit_label(),
+                    before: item.before,
+                    delta: item.delta,
+                    positive: item.delta > Decimal::ZERO,
+                    after: item.after(),
+                })
+                .collect();
+            let location = place_names(conn, vec![doc.location_id])?.remove(&doc.location_id).map(|p| p.name);
+            let author = user_names(conn, doc.created_by_id.into_iter().collect())?;
+            Ok(Outcome::Page(minijinja::context! {
+                doc => minijinja::context! {
+                    id => doc.id,
+                    number => doc.number,
+                    kind => adjustment_kind::label(&doc.kind),
+                    location => location.unwrap_or_default(),
+                    reason => doc.reason.clone(),
+                    created_at => Value::from(Serde(&doc.created_at)),
+                    created_by => doc.created_by_id.and_then(|id| author.get(&id).cloned()).unwrap_or_default(),
+                },
+                items => Value::from(Serde(&rows)),
+            }))
+        })
+        .await;
+    finish(&mut web, &cab, "cabinet/adjustment_detail.html", outcome).await
+}

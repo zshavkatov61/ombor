@@ -1,0 +1,27 @@
+{% extends "cabinet/base.html" %}{% block title %}{% if product.pk %}{{ product.name }}{% else %}Новый товар{% endif %}{% endblock %}
+{% block content %}
+<div class="head"><h1>{% if product.pk %}{{ product.name }}{% else %}Новый товар{% endif %}</h1></div>
+<div class="cols">
+<form class="form" method="post"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}">
+  {% for e in form.non_field_errors %}<p class="note error" role="alert" style="margin:0">{{ e }}</p>{% endfor %}
+  {% with field=form.name %}{% include "cabinet/_field.html" %}{% endwith %}
+  {% with field=form.barcode_list %}{% include "cabinet/_field.html" %}{% endwith %}
+  <div class="pair">{% with field=form.unit %}{% include "cabinet/_field.html" %}{% endwith %}{% with field=form.sku %}{% include "cabinet/_field.html" %}{% endwith %}</div>
+  <div class="pair">{% with field=form.sale_price %}{% include "cabinet/_field.html" %}{% endwith %}{% with field=form.cost_price %}{% include "cabinet/_field.html" %}{% endwith %}</div>
+  <div class="pair">{% with field=form.category_name %}{% include "cabinet/_field.html" %}{% endwith %}{% with field=form.min_stock %}{% include "cabinet/_field.html" %}{% endwith %}</div>
+  <datalist id="categories">{% for c in categories %}<option value="{{ c }}">{% endfor %}</datalist>
+  <details{% if product.mxik or form.mxik.errors %} open{% endif %}><summary>Для фискального чека</summary>
+    <div class="form"><div class="pair">{% with field=form.mxik %}{% include "cabinet/_field.html" %}{% endwith %}{% with field=form.package_code %}{% include "cabinet/_field.html" %}{% endwith %}</div>
+    {% with field=form.vat_percent %}{% include "cabinet/_field.html" %}{% endwith %}{% with field=form.is_marked %}{% include "cabinet/_field.html" %}{% endwith %}</div></details>
+  {% if form.is_active %}{% with field=form.is_active %}{% include "cabinet/_field.html" %}{% endwith %}{% endif %}
+  <div class="actions"><button class="btn primary" type="submit">Сохранить</button>{% if not product.pk %}<button class="btn" type="submit" name="more" value="1">Сохранить и добавить ещё</button>{% endif %}</div>
+</form>
+{% if product.pk %}<div>
+  <h2 style="margin-bottom:var(--space-sm)">Где лежит</h2>
+  {% if stock %}<table><tbody>{% for s in stock %}<tr><td>{{ s.location }}</td><td class="num">{{ s.qty|cab_qty }} {{ product.unit }}</td></tr>{% endfor %}</tbody></table>{% else %}<p class="muted">Этого товара ещё нигде не было.</p>{% endif %}
+  {% if journal %}<h2 style="margin:var(--space-xl) 0 var(--space-sm)">Последние движения</h2>
+  <div class="scroll"><table><thead><tr><th>Когда</th><th>Что</th><th>Где</th><th class="num">Изменение</th><th class="num">Стало</th></tr></thead>
+  <tbody>{% for m in journal %}<tr><td class="nowrap">{{ m.happened_at|date("d.m.y H:i") }}</td><td>{{ m.kind }}</td><td>{{ m.location }}</td><td class="num">{% if m.positive %}+{% endif %}{{ m.delta|cab_qty }}</td><td class="num">{{ m.balance|cab_qty }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+</div>{% endif %}
+</div>
+{% endblock %}

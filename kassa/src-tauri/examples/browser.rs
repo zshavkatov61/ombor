@@ -19,7 +19,8 @@ window.__TAURI__ = {
     if (cmd === "status" && window.__statusPatch) Object.assign(r.ok, window.__statusPatch);
     return r.ok;
   } },
-  event: { listen: async (name, callback) => setInterval(callback, 1000) },
+  // Состояние перечитывается раз в секунду; «transfers» перерисовал бы вкладку, поэтому его нет.
+  event: { listen: async (name, callback) => name === "transfers" ? 0 : setInterval(callback, 1000) },
 };
 </script>"#;
 

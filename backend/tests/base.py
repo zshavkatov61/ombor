@@ -42,7 +42,7 @@ def make_world(prefix="a"):
     w.tea = Product.objects.create(company=w.company, name="Чай", unit="pcs", sale_price=D("15000"))
     w.sugar = Product.objects.create(company=w.company, name="Сахар", unit="kg", sale_price=D("12000"))
     Barcode.objects.create(company=w.company, product=w.tea, code="4780000000017")
-    w.device = Device.objects.create(uuid=uuid.uuid4(), store=w.shop1, name="Касса 1")
+    w.device = Device.objects.create(uuid=uuid.uuid4(), location=w.shop1, name="Касса 1")
     return w
 
 

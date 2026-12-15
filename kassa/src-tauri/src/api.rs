@@ -1,6 +1,7 @@
 //! Связь с сервером Ombor.
 
 use crate::db::Res;
+use crate::link::{Sent, WAIT, link};
 use serde_json::Value;
 use std::time::Duration;
 use ureq::Agent;
@@ -77,7 +78,12 @@ impl Api {
         Api { agent, base: base.into(), token: token.into() }
     }
 
+    /// Сначала сокет (link.rs), без него HTTP. Чтение безопасно повторить, поэтому
+    /// потерянный в сокете GET повторяется по HTTP.
     pub fn get(&self, path: &str) -> Result<Value, Fail> {
+        if let Sent::Answer(status, body) = link().request(&self.base, &self.token, "GET", path, None, WAIT) {
+            return answer(status, Ok(body));
+        }
         let mut request = self.agent.get(format!("{}/api/v1/{path}", self.base)).header("X-Kassa-Version", VERSION);
         if !self.token.is_empty() {
             request = request.header("Authorization", format!("Token {}", self.token));
@@ -85,7 +91,14 @@ impl Api {
         self.read(request.call())
     }
 
+    /// Запись по HTTP повторяется, только если в сокет она не ушла: иначе сервер мог
+    /// её уже выполнить, и повтор, например, создал бы вторую заявку.
     pub fn post(&self, path: &str, body: &Value) -> Result<Value, Fail> {
+        match link().request(&self.base, &self.token, "POST", path, Some(body), WAIT) {
+            Sent::Answer(status, body) => return answer(status, Ok(body)),
+            Sent::Lost => return Err(Fail::Offline("Связь прервалась, сервер мог не получить запрос".into())),
+            Sent::NotSent => {}
+        }
         let mut request = self.agent.post(format!("{}/api/v1/{path}", self.base)).header("X-Kassa-Version", VERSION);
         if !self.token.is_empty() {
             request = request.header("Authorization", format!("Token {}", self.token));
@@ -93,20 +106,25 @@ impl Api {
         self.read(request.send_json(body))
     }
 
-    fn read(&self, answer: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Value, Fail> {
-        let mut answer = answer.map_err(|e| Fail::Offline(format!("Нет связи с сервером ({e})")))?;
-        let status = answer.status().as_u16();
-        let body: Result<Value, _> = answer.body_mut().with_config().limit(64 << 20).read_json();
-        match (status, body) {
-            (200..=299, Ok(body)) => Ok(body),
-            (200..=299, Err(e)) => Err(Fail::Offline(format!("Связь прервалась ({e})"))),
-            (500.., _) => Err(Fail::Offline(format!("Сервер временно не работает ({status})"))),
-            (_, body) => {
-                let body = body.unwrap_or_default();
-                let text = body["error"].as_str().or(body["detail"].as_str()).unwrap_or("Сервер отклонил запрос");
-                let text = text.trim_end_matches('.').to_string();
-                Err(if status == 401 { Fail::Denied(text) } else { Fail::Refused(text) })
-            }
+    fn read(&self, sent: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Value, Fail> {
+        let mut response = sent.map_err(|e| Fail::Offline(format!("Нет связи с сервером ({e})")))?;
+        let status = response.status().as_u16();
+        let body = response.body_mut().with_config().limit(64 << 20).read_json::<Value>().map_err(|e| e.to_string());
+        answer(status, body)
+    }
+}
+
+/// Ответ сервера одинаково для сокета и HTTP.
+fn answer(status: u16, body: Result<Value, String>) -> Result<Value, Fail> {
+    match (status, body) {
+        (200..=299, Ok(body)) => Ok(body),
+        (200..=299, Err(e)) => Err(Fail::Offline(format!("Связь прервалась ({e})"))),
+        (500.., _) => Err(Fail::Offline(format!("Сервер временно не работает ({status})"))),
+        (_, body) => {
+            let body = body.unwrap_or_default();
+            let text = body["error"].as_str().or(body["detail"].as_str()).unwrap_or("Сервер отклонил запрос");
+            let text = text.trim_end_matches('.').to_string();
+            Err(if status == 401 { Fail::Denied(text) } else { Fail::Refused(text) })
         }
     }
 }

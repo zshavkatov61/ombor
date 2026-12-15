@@ -1,0 +1,31 @@
+{% extends "cabinet/base.html" %}{% block title %}Перемещение №{{ transfer.number }}{% endblock %}
+{% block content %}
+<div class="head"><h1>{% if transfer.is_return %}Возврат{% elif requested %}Заявка{% else %}Отгрузка{% endif %} №{{ transfer.number }} <span class="tag {{ transfer.status }}">{{ transfer.status_label }}</span></h1></div>
+<dl class="facts">
+  <dt>Откуда</dt><dd>{{ transfer.source }}</dd><dt>Куда</dt><dd>{{ transfer.target }}</dd>
+  <dt>Создано</dt><dd>{{ transfer.created_at|date("j E Y, H:i") }}, {{ transfer.created_by }}</dd>
+  {% if transfer.shipped_at %}<dt>Отгружено</dt><dd>{{ transfer.shipped_at|date("j E Y, H:i") }}, {{ transfer.shipped_by }}</dd>{% endif %}
+  {% if transfer.received_at %}<dt>Принято</dt><dd>{{ transfer.received_at|date("j E Y, H:i") }}, {{ transfer.received_by }}</dd>{% endif %}
+  {% if transfer.comment %}<dt>Комментарий</dt><dd>{{ transfer.comment }}</dd>{% endif %}
+  {% if transfer.reject_reason %}<dt>Причина отказа</dt><dd>{{ transfer.reject_reason }}</dd>{% endif %}
+</dl>
+{% if has_shortage %}<p class="note warn">Принято меньше, чем отгружено. Разница отмечена в таблице и не числится ни у отправителя, ни у получателя.</p>{% endif %}
+<form method="post"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}">
+<div class="scroll"><table>
+  <thead><tr><th>Товар</th>{% if requested %}<th class="num">Заказано</th>{% endif %}{% if can.ship %}<th class="num">Есть на складе</th><th class="num">Отгрузить</th>{% else %}<th class="num">Отгружено</th>{% if can.receive %}<th class="num">Принять</th>{% else %}<th class="num">Принято</th>{% endif %}{% endif %}{% if has_shortage %}<th class="num">Не доехало</th>{% endif %}</tr></thead>
+  <tbody>{% for i in items %}<tr>
+    <td>{{ i.product }}<span class="sub">{{ i.unit }}</span></td>
+    {% if requested %}<td class="num">{{ i.requested_qty|cab_qty }}</td>{% endif %}
+    {% if can.ship %}<td class="num{% if i.short %} cell-low{% endif %}">{{ i.available|cab_qty }}</td>
+    <td class="num"><input class="cell" type="number" min="0" step="{% if i.whole_only %}1{% else %}0.001{% endif %}" name="qty_{{ i.id }}" value="{{ i.value }}" aria-label="Отгрузить: {{ i.product }}" required></td>
+    {% else %}<td class="num">{{ i.shipped_qty|cab_qty }}</td>
+    <td class="num">{% if can.receive %}<input class="cell" type="number" min="0" max="{{ i.shipped_qty|plain }}" step="{% if i.whole_only %}1{% else %}0.001{% endif %}" name="qty_{{ i.id }}" value="{{ i.value }}" aria-label="Принять: {{ i.product }}" required>{% else %}{{ i.received_qty|cab_qty }}{% endif %}</td>{% endif %}
+    {% if has_shortage %}<td class="num{% if i.has_shortage %} cell-minus{% endif %}">{{ i.shortage|cab_qty }}</td>{% endif %}
+  </tr>{% endfor %}</tbody>
+</table></div>
+{% if can.ship %}<div class="actions" style="margin-top:var(--space-md)"><button class="btn primary" type="submit" name="action" value="ship">Отгрузить</button></div>{% endif %}
+{% if can.receive %}<div class="actions" style="margin-top:var(--space-md)"><button class="btn primary" type="submit" name="action" value="receive">Принять товар</button><span class="muted">Пересчитайте товар и исправьте количество, если приехало меньше.</span></div>{% endif %}
+</form>
+{% if can.reject and not user.is_store %}<details class="section danger"><summary>Отклонить заявку</summary><form class="form" method="post"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}"><div class="field"><label for="reason">Причина, её увидит магазин</label><input id="reason" name="reason" maxlength="300"></div><div class="actions"><button class="btn" type="submit" name="action" value="reject">Отклонить</button></div></form></details>{% endif %}
+{% if can.cancel %}<details class="section danger"><summary>Отменить {% if transfer.status == "shipped" %}отгрузку{% else %}заявку{% endif %}</summary><form method="post"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}"><p style="margin-bottom:var(--space-sm)">{% if transfer.status == "shipped" %}Товар вернётся на остаток «{{ transfer.source }}».{% else %}Склад больше не увидит её в очереди.{% endif %}</p><button class="btn" type="submit" name="action" value="cancel">Да, отменить</button></form></details>{% endif %}
+{% endblock %}

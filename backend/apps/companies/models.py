@@ -68,10 +68,13 @@ class Location(models.Model):
 
 
 class Device(models.Model):
-    """Касса: компьютер с установленной программой, привязанный к магазину."""
+    """Компьютер с программой Ombor: касса магазина или рабочее место склада.
+
+    Что показывает программа, решает место, к которому привязан компьютер.
+    """
 
     uuid = models.UUIDField(unique=True)
-    store = models.ForeignKey(Location, on_delete=models.CASCADE, related_name="devices")
+    location = models.ForeignKey(Location, on_delete=models.CASCADE, related_name="devices", verbose_name="место")
     name = models.CharField("название", max_length=100)
     is_active = models.BooleanField("подключена", default=True)
     app_version = models.CharField(max_length=20, blank=True)
@@ -79,8 +82,8 @@ class Device(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        verbose_name = "касса"
-        verbose_name_plural = "кассы"
+        verbose_name = "программа"
+        verbose_name_plural = "программы (кассы и склады)"
         ordering = ["name"]
 
     def __str__(self):

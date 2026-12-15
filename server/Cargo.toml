@@ -1,0 +1,83 @@
+[package]
+name = "ombor-server"
+version = "0.1.0"
+edition = "2024"
+description = "Сервер Ombor: кабинет, админка, API и WebSocket кассы. Замена бэкенда на Django."
+publish = false
+
+[[bin]]
+name = "ombor"
+path = "src/main.rs"
+
+[lib]
+name = "ombor"
+path = "src/lib.rs"
+
+[dependencies]
+# Веб: один процесс на Tokio обслуживает HTTP, WebSocket кассы и фоновые задачи.
+axum = { version = "0.8", features = ["ws", "macros", "multipart"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time", "net"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.7", features = ["trace", "timeout", "catch-panic", "limit", "set-header"] }
+
+# База: Diesel, самая зрелая ORM в Rust. Синхронные соединения из пула r2d2 работают в
+# потоках spawn_blocking (db.rs), libpq собирается вместе с программой (bundled).
+diesel = { version = "2.4", features = ["postgres", "r2d2", "chrono", "uuid", "serde_json", "ipnet-address"] }
+ipnet = "2"
+diesel_migrations = { version = "2.4", features = ["postgres"] }
+# Без OpenSSL: база в той же docker-сети, SCRAM-SHA-256 libpq считает своими силами.
+pq-sys = { version = "0.7", default-features = false, features = ["bundled_without_openssl"] }
+rust_decimal = { version = "1.43", features = ["db-diesel-postgres"] }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+chrono-tz = "0.10"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+# Пароли в формате Django (pbkdf2_sha256), токены касс, подписи.
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+sha2 = "0.10"
+sha1 = "0.10"
+hmac = "0.12"
+base64 = "0.22"
+hex = "0.4"
+rand = "0.9"
+subtle = "2"
+
+clap = { version = "4", features = ["derive", "env"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+thiserror = "2"
+anyhow = "1"
+percent-encoding = "2"
+form_urlencoded = "1"
+
+# Страницы кабинета и админки: шаблоны MiniJinja (синтаксис как у Jinja2 и почти как у
+# шаблонов Django), вшитые в программу при сборке; статика тоже внутри программы.
+minijinja = { version = "3", features = ["loop_controls", "json", "urlencode", "serde"] }
+minijinja-embed = "3"
+rust-embed = { version = "8", features = ["include-exclude"] }
+mime_guess = "2"
+
+# Админка загружает установщики кассы и фото пользователей в S3 (MinIO). TLS нужен для
+# внешнего хранилища.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+
+[build-dependencies]
+minijinja-embed = "3"
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "cookies"] }
+tokio-tungstenite = "0.27"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.dev.package."*"]
+# Зависимости в отладочной сборке оптимизируются: тесты с паролями PBKDF2 иначе медленные.
+opt-level = 2

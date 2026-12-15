@@ -1,0 +1,8 @@
+<div class="scroll"><table>
+  <thead><tr><th>Номер</th><th>Откуда</th><th>Куда</th><th class="num">Товаров</th><th>Создано</th></tr></thead>
+  <tbody>{% for t in items %}<tr>
+    <td><a href="{{ url('transfers_detail', t.id) }}">№{{ t.number }}</a></td><td>{{ t.source }}</td><td>{{ t.target }}</td>
+    <td class="num">{{ t.lines }}</td><td class="nowrap">{{ t.created_at|date("j E, H:i") }}</td>
+  </tr>{% endfor %}</tbody>
+</table></div>
+

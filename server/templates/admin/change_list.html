@@ -1,0 +1,105 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ title }}</h1>
+    <p class="muted">{{ model_name }}</p>
+  </div>
+  {% if add_url and not popup %}<div class="head-actions"><a class="btn btn-primary addlink" href="{{ add_url }}">{{ admin_icon('plus') }}{{ add_label }}</a></div>{% endif %}
+</div>
+<div class="changelist{% if has_filters %} has-filters{% endif %}" id="changelist">
+  <div class="changelist-main card">
+    {% if search_fields or has_filters %}
+    <div class="toolbar">
+      {% if search_fields %}
+      <form id="changelist-search" method="get" role="search" class="search">
+        <label for="searchbar" class="search-icon">{{ admin_icon('search') }}</label>
+        <input type="text" name="q" value="{{ q }}" id="searchbar" placeholder="Поиск" aria-label="Поиск">
+        {% for pair in search_hidden %}<input type="hidden" name="{{ pair[0] }}" value="{{ pair[1] }}">{% endfor %}
+        <button type="submit" class="btn">Найти</button>
+      </form>
+      {% if filtered %}<span class="result-count">{{ results_label }} (<a href="?{% if popup %}_popup=1{% endif %}">{{ full_count }} всего</a>)</span>{% endif %}
+      {% endif %}
+      {% if has_filters %}<button type="button" class="btn filter-toggle" data-filters-toggle aria-controls="changelist-filter">{{ admin_icon('filter') }}Фильтр{% if has_active_filters %}<span class="dot"></span>{% endif %}</button>{% endif %}
+    </div>
+    {% endif %}
+    <form id="changelist-form" method="post" novalidate>
+      <input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}">
+      {% if actions %}
+      <div class="actions" data-actions>
+        <label>Действие:
+          <select name="action" required>
+            <option value="" selected>---------</option>
+            <option value="delete_selected">{{ delete_label }}</option>
+          </select>
+        </label>
+        <input type="hidden" name="select_across" value="0" class="select-across">
+        <button type="submit" class="btn" title="Выполнить выбранное действие" name="index" value="0">Выполнить</button>
+        <span class="action-counter" data-actions-icnt="{{ page_rows }}">{{ selection_note }}</span>
+        {% if across %}
+        <span class="all hidden">{{ selection_note_all }}</span>
+        <span class="question hidden"><a role="button" href="#" title="Нажмите здесь, чтобы выбрать объекты на всех страницах">{{ select_all_label }}</a></span>
+        <span class="clear hidden"><a role="button" href="#">Снять выделение</a></span>
+        {% endif %}
+      </div>
+      {% endif %}
+      {% if rows %}
+      <div class="table-wrap">
+        <table id="result_list" class="table">
+          <thead>
+            <tr>
+              {% for h in headers %}
+              {% if h.checkbox %}
+              <th scope="col" class="action-checkbox-column"><input type="checkbox" id="action-toggle" aria-label="Выбрать все объекты на этой странице, чтобы применить к ним действие"></th>
+              {% else %}
+              <th scope="col" class="{{ h.class }}">
+                {% if h.sortable %}
+                <a href="{{ h.url_primary }}" class="sort-link">{{ h.label }}{% if h.sorted %}<span class="sort-icon" title="Сортировать в другом направлении">{% if h.ascending %}{{ admin_icon('sort-up') }}{% else %}{{ admin_icon('sort-down') }}{% endif %}</span>{% if h.priority > 1 %}<span class="sort-priority" title="Приоритет сортировки: {{ h.priority }}">{{ h.priority }}</span>{% endif %}{% endif %}</a>
+                {% if h.sorted %}<a class="sortremove" href="{{ h.url_remove }}" title="Удалить из сортировки" aria-label="Удалить из сортировки">{{ admin_icon('x') }}</a>{% endif %}
+                {% else %}<span>{{ h.label }}</span>{% endif %}
+              </th>
+              {% endif %}
+              {% endfor %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in rows %}
+            <tr>
+              {% if actions %}<td class="action-checkbox"><input type="checkbox" name="_selected_action" value="{{ row.pk }}" class="action-select" aria-label="Выбрать этот объект, чтобы применить к нему действие - {{ row.repr }}"></td>{% endif %}
+              {% for cell in row.cells %}
+              {% if loop.first %}<th class="{{ cell.class }}">{% else %}<td class="{{ cell.class }}">{% endif %}{% if cell.link %}<a href="{{ cell.link }}"{% if cell.lookup %} data-lookup-value="{{ cell.lookup }}" data-lookup-label="{{ row.repr }}"{% endif %}>{{ cell.html|safe }}</a>{% else %}{{ cell.html|safe }}{% endif %}{% if loop.first %}</th>{% else %}</td>{% endif %}
+              {% endfor %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="empty-state">{{ admin_icon('search') }}<p>Ничего не найдено.</p></div>
+      {% endif %}
+      <p class="paginator">
+        {% for p in pages %}{% if p.number is none %}<span class="ellipsis">…</span>{% elif p.current %}<span class="this-page">{{ p.number }}</span>{% else %}<a href="{{ p.url }}">{{ p.number }}</a>{% endif %}{% endfor %}
+        <span class="count">{{ count_label }}</span>
+        {% if show_all_url %}<a href="{{ show_all_url }}" class="showall">Показать все</a>{% endif %}
+      </p>
+    </form>
+  </div>
+  {% if has_filters %}
+  <aside class="card filters" id="changelist-filter" aria-labelledby="changelist-filter-header" data-filters>
+    <h2 id="changelist-filter-header">{{ admin_icon('filter') }}Фильтр</h2>
+    <div class="filter-extra">
+      {% if facets %}<a href="{{ remove_facet_link }}" class="hidelink">Скрыть счётчики</a>{% else %}<a href="{{ add_facet_link }}" class="viewlink">Показать счётчики</a>{% endif %}
+      {% if has_active_filters %}<a class="clear-filters" href="{{ clear_filters }}">✖ Сбросить все фильтры</a>{% endif %}
+    </div>
+    {% for f in filters %}
+    <details open data-filter-title="{{ f.title }}">
+      <summary>{{ f.title }}</summary>
+      <ul>
+        {% for c in f.choices %}<li{% if c.selected %} class="selected"{% endif %}><a href="{{ c.url }}">{{ c.label }}</a></li>{% endfor %}
+      </ul>
+    </details>
+    {% endfor %}
+  </aside>
+  {% endif %}
+</div>
+{% endblock %}

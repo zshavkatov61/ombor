@@ -1,0 +1,39 @@
+{% extends "admin/base.html" %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ title }}</h1>
+  </div>
+  <div class="head-actions"><a class="btn" href="{{ change_url }}">{{ admin_icon('arrow-left') }}{{ object_repr }}</a></div>
+</div>
+<div id="change-history" class="card">
+{% if entries %}
+  <div class="table-wrap">
+    <table class="table history-table">
+      <thead>
+        <tr>
+          <th scope="col">Дата и время</th>
+          <th scope="col">Пользователь</th>
+          <th scope="col">Действие</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for e in entries %}
+        <tr>
+          <th scope="row">{{ e.when }}</th>
+          <td>{{ e.user }}</td>
+          <td>{{ e.message }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="paginator">
+    {% for p in pages %}{% if p.number is none %}<span class="ellipsis">…</span>{% elif p.current %}<span class="this-page">{{ p.number }}</span>{% else %}<a href="?p={{ p.number }}">{{ p.number }}</a>{% endif %}{% endfor %}
+    <span class="count">{{ count_label }}</span>
+  </p>
+{% else %}
+  <p class="empty">Данный объект не имеет истории изменений. Возможно, он был добавлен не через данный административный сайт.</p>
+{% endif %}
+</div>
+{% endblock %}

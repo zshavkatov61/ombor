@@ -28,6 +28,11 @@ dependencies = [
     "django-structlog>=10.1.0,<11.0.0",
     "structlog>=26.1.0",
     "django-stdimage @ git+https://github.com/igorkhaylov/django-stdimage.git@v1.1.0",
+    "channels>=4.3.2",
+    "channels-redis>=4.3.0",
+    "daphne>=4.2.3",
+    "uvicorn[standard]>=0.56.0",
+    "uvicorn-worker>=0.4.0",
 ]
 
 # Optional features ("extras"): NOT installed by default. firebase-admin alone drags in

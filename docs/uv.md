@@ -1,3 +1,5 @@
+> Относится к прежнему бэкенду на Django (`backend/`). Сервер на Rust (`server/`) это не использует.
+
 # uv — dependency & environment management
 
 This project uses [uv](https://docs.astral.sh/uv/) instead of Poetry. Dependencies are

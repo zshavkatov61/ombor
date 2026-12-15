@@ -1,17 +1,33 @@
 name: ${PROJECT_NAME:-ombor}-test
 
-# Runs the test suite in the minimal configuration (config.settings.test): sqlite
-# in-memory, locmem cache/email, eager Celery, in-memory storage. No db/redis/minio
-# services are needed, so this file is standalone (it does not include the prod stack).
+# Тесты сервера в CI (build-push.yml): Postgres в памяти и образ стадии test из Dockerfile.
+#   docker compose -f docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from backend
+# Локально быстрее: make test (cargo на этом компьютере + test-db из docker-compose.dev.yml).
+
 services:
   backend:
     build:
       context: .
       dockerfile: ./Dockerfile
-      # Include the dev dependency group so pytest is available in the image.
-      args:
-        INSTALL_DEV: "true"
+      target: test
     environment:
-      ENVIRONMENT: test
-    command: pytest --tb=short -q
+      TEST_DATABASE_URL: postgres://ombor:ombor@db:5432/postgres
+    depends_on:
+      db:
+        condition: service_healthy
     restart: "no"
+
+  db:
+    image: postgres:17.4
+    environment:
+      POSTGRES_DB: ombor
+      POSTGRES_USER: ombor
+      POSTGRES_PASSWORD: ombor
+    command: ["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off", "-c", "max_connections=300"]
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ombor -d ombor"]
+      interval: 2s
+      retries: 10
+      timeout: 3s

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Обзор{% endblock %} | Ombor</title>
+<meta name="description" content="Учёт товаров компании на складах и в магазинах.">
+<link rel="icon" href="{{ static('cabinet/icon.svg')|safe }}" type="image/svg+xml">
+<link rel="stylesheet" href="{{ static('cabinet/app.css')|safe }}">
+<script src="{{ static('cabinet/app.js')|safe }}" defer></script>
+</head>
+<body>
+{% block page %}
+<div class="shell">
+  <header class="side">
+    <div class="top">
+      <a class="brand" href="{{ url('home') }}" aria-label="Ombor, на главную">Ombor</a>
+      <button class="btn menu-toggle" type="button" aria-expanded="false">Меню</button>
+    </div>
+    <nav aria-label="Разделы">
+      {% for item in menu %}<a href="{{ url(item.url) }}"{% if item.active %} aria-current="page"{% endif %}>{{ item.label }}{% if item.count %}<span class="count" title="Ждут вашего действия">{{ item.count }}</span>{% endif %}</a>
+      {% endfor %}
+    </nav>
+    <div class="who">
+      <strong>{% if user.location %}{{ user.location }}{% else %}{{ user.company }}{% endif %}</strong>
+      <span class="muted">{{ user.role_label }}, {{ user.display_name }}</span>
+      <div class="who-links"><a href="{{ url('sessions') }}"{% if request.url_name == "sessions" %} aria-current="page"{% endif %}>Сессии</a><form method="post" action="{{ url('logout') }}"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}"><button class="link" type="submit">Выйти</button></form></div>
+    </div>
+  </header>
+  <main class="main">
+    {% for message in messages %}<p class="note{% if message.level == 'error' %} error{% endif %}" role="status">{{ message.text }}</p>{% endfor %}
+    {% if error %}<p class="note error" role="alert">{{ error }}</p>{% endif %}
+    {% block content %}{% endblock %}
+  </main>
+</div>
+{% endblock %}
+</body>
+</html>
+

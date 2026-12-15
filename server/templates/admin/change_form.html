@@ -1,0 +1,91 @@
+{% extends "admin/base.html" %}
+{% from "admin/_widgets.html" import field, control %}
+{% macro submit_row(top) %}
+  <div class="submit-row{% if top %} top{% endif %}">
+    {% if show_save %}<button type="submit" class="btn btn-primary" name="_save" value="Сохранить">Сохранить</button>{% endif %}
+    {% if show_add_another %}<button type="submit" class="btn" name="_addanother" value="1">Сохранить и добавить другой объект</button>{% endif %}
+    {% if show_continue %}<button type="submit" class="btn" name="_continue" value="1">Сохранить и продолжить редактирование</button>{% endif %}
+    {% if show_close %}<a class="btn" href="{{ changelist_url }}">Закрыть</a>{% endif %}
+    {% if delete_url %}<a class="btn btn-danger-ghost deletelink" href="{{ delete_url }}">{{ admin_icon('trash') }}Удалить</a>{% endif %}
+  </div>
+{% endmacro %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ title }}</h1>
+    {% if not add %}<p class="subtitle">{{ object_repr }}</p>{% endif %}
+  </div>
+  {% if history_url %}<div class="head-actions"><a class="btn" href="{{ history_url }}">{{ admin_icon('history') }}История</a></div>{% endif %}
+</div>
+<form method="post" class="change-form"{% if multipart %} enctype="multipart/form-data"{% endif %} novalidate>
+  <input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}">
+  {% if intro %}<p class="intro">{{ intro }}</p>{% endif %}
+  {% if errors_note %}<p class="errornote">{{ errors_note }}</p>{% endif %}
+  {% if save_on_top %}{{ submit_row(true) }}{% endif %}
+  {% if non_field %}<ul class="errorlist nonfield">{% for e in non_field %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+  {% for fs in fieldsets %}
+  <fieldset class="card fieldset">
+    {% if fs.title %}<h2 class="fieldset-heading">{{ fs.title }}</h2>{% endif %}
+    {% for row in fs.rows %}
+    {% if row|length > 1 %}
+    <div class="form-multi">{% for w in row %}{{ field(w) }}{% endfor %}</div>
+    {% else %}
+    {{ field(row[0]) }}
+    {% endif %}
+    {% endfor %}
+  </fieldset>
+  {% endfor %}
+
+  {% for inline in inlines %}
+  <div class="card inline-group" data-inline="{{ inline.prefix }}">
+    <h2 class="fieldset-heading">{{ inline.title }}</h2>
+    {% if not inline.readonly %}
+    <input type="hidden" name="{{ inline.prefix }}-TOTAL_FORMS" value="{{ inline.rows|length + inline.extra|length }}" data-total>
+    <input type="hidden" name="{{ inline.prefix }}-INITIAL_FORMS" value="{{ inline.initial }}">
+    <input type="hidden" name="{{ inline.prefix }}-MIN_NUM_FORMS" value="0">
+    <input type="hidden" name="{{ inline.prefix }}-MAX_NUM_FORMS" value="1000">
+    {% endif %}
+    {% if inline.rows or inline.extra or not inline.readonly %}
+    <div class="table-wrap">
+    <table class="table inline-table">
+      <thead><tr>{% for c in inline.columns %}<th scope="col">{{ c }}</th>{% endfor %}{% if not inline.readonly %}<th scope="col" class="delete-col">Удалить?</th>{% endif %}</tr></thead>
+      <tbody data-rows>
+        {% for row in inline.rows %}
+        <tr{% if row.errors %} class="has-error"{% endif %}>
+          {% for cell in row.cells %}
+          <td>
+            {% if cell.widget %}
+            {% if loop.first %}<input type="hidden" name="{{ inline.prefix }}-{{ row.index }}-id" value="{{ row.id }}">{% endif %}
+            {{ control(cell.widget) }}
+            {% else %}{{ cell.html|safe }}{% endif %}
+            {% if loop.first %}{% for e in row.errors %}<p class="field-error">{{ e }}</p>{% endfor %}{% endif %}
+          </td>
+          {% endfor %}
+          {% if not inline.readonly %}<td class="delete-col"><input type="checkbox" name="{{ inline.prefix }}-{{ row.index }}-DELETE" aria-label="Удалить"{% if row.delete %} checked{% endif %}></td>{% endif %}
+        </tr>
+        {% endfor %}
+        {% for row in inline.extra %}
+        <tr{% if row.errors %} class="has-error"{% endif %}>
+          {% for cell in row.cells %}
+          <td>{{ control(cell.widget) }}{% for e in row.errors %}<p class="field-error">{{ e }}</p>{% endfor %}</td>
+          {% endfor %}
+          <td class="delete-col"></td>
+        </tr>
+        {% endfor %}
+        {% if inline.readonly and not inline.rows %}
+        <tr><td colspan="{{ inline.columns|length }}" class="muted">Нет строк</td></tr>
+        {% endif %}
+      </tbody>
+    </table>
+    </div>
+    {% endif %}
+    {% if not inline.readonly %}
+    <template data-empty><tr>{% for cell in inline.empty.cells %}<td>{{ control(cell.widget) }}</td>{% endfor %}<td class="delete-col"></td></tr></template>
+    <button type="button" class="btn btn-small add-row" data-add-row>{{ admin_icon('plus') }}Добавить еще один {{ inline.verbose }}</button>
+    {% endif %}
+  </div>
+  {% endfor %}
+
+  {{ submit_row(false) }}
+</form>
+{% endblock %}

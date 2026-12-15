@@ -1,0 +1,10 @@
+{% extends "cabinet/base.html" %}
+{% block content %}
+<div class="head"><h1>{{ user.location }}</h1><div class="actions"><a class="btn" href="{{ url('transfers_new') }}?mode=ship">Отгрузить без заявки</a><a class="btn primary" href="{{ url('receipts_new') }}">Оформить приход</a></div></div>
+<section><h2 style="margin-bottom:var(--space-sm)">Заявки ждут отгрузки</h2>{% if to_ship %}{% with items=to_ship %}{% include "cabinet/_transfer_rows.html" %}{% endwith %}{% else %}<p class="muted">Новых заявок нет. Когда магазин закажет товар, заявка появится здесь.</p>{% endif %}</section>
+{% if to_receive %}<section class="section"><h2>Едет на склад, нужно принять</h2>{% with items=to_receive %}{% include "cabinet/_transfer_rows.html" %}{% endwith %}</section>{% endif %}
+<div class="section cols">
+  {% include "cabinet/_low.html" %}
+  <section><h2 style="margin-bottom:var(--space-sm)">Подключённые магазины</h2>{% if partners %}<div class="scroll"><table><thead><tr><th>Магазин</th><th>Адрес</th><th>Телефон</th></tr></thead><tbody>{% for p in partners %}<tr><td><a href="{{ url('stock') }}?place={{ p.id }}">{{ p.name }}</a></td><td>{{ p.address }}</td><td class="nowrap">{{ p.phone }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="muted">Магазины подключает компания.</p>{% endif %}</section>
+</div>
+{% endblock %}

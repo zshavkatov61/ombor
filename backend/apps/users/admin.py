@@ -143,7 +143,7 @@ class WebSessionAdmin(admin.ModelAdmin):
 @admin.register(DeviceToken)
 class DeviceTokenAdmin(admin.ModelAdmin):
     list_display = fields = readonly_fields = ("device", "user", "ip", "created_at", "last_seen")
-    search_fields = ["user__username", "device__name", "device__store__company__name"]
+    search_fields = ["user__username", "device__name", "device__location__company__name"]
 
     def has_add_permission(self, request):
         return False

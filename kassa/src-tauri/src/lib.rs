@@ -3,8 +3,10 @@
 pub mod api;
 pub mod db;
 pub mod fiscal;
+pub mod link;
 pub mod num;
 pub mod printer;
+pub mod receive;
 pub mod sync;
 pub mod update;
 
@@ -21,6 +23,8 @@ use std::path::Path;
 use tauri::{AppHandle, Builder, Emitter, Manager, Runtime, State};
 
 const SYNC_EVERY: Duration = Duration::from_secs(30);
+/// Пока открыт сокет, о переменах сообщает сервер; опрос остаётся страховкой.
+const SYNC_EVERY_LINKED: Duration = Duration::from_secs(5 * 60);
 /// Обмен узнаёт о новой версии сам; это запасная проверка на случай, если сервер её не сообщил.
 const CHECK_EVERY: Duration = Duration::from_secs(30 * 60);
 
@@ -85,6 +89,7 @@ type App<'a> = State<'a, Kassa>;
 fn status(app: App) -> Res<Value> {
     let db = lock(&app.db);
     let (unsent, errors) = db.unsent()?;
+    let (queued_docs, refused_docs) = db.docs_waiting()?;
     let update = match held(&app.updates.found).as_ref() {
         Some(found) => Some(update::offer(&db, &found.version, found.body.as_deref().unwrap_or(""), chrono::Local::now())?),
         None => None,
@@ -94,8 +99,12 @@ fn status(app: App) -> Res<Value> {
         "logged_in": !db.text("token")?.is_empty(), "denied": db.text("denied")?,
         "server": db.text("server")?,
         "store": db.text("store")?, "cashier": db.text("cashier")?, "device": db.text("device")?,
-        "shift": db.current_shift()?, "unsent": unsent, "errors": errors, "last_sync": db.text("last_sync")?,
+        "shift": db.current_shift()?, "last_cash": db.last_closing_cash()?, "unsent": unsent, "errors": errors, "last_sync": db.text("last_sync")?,
         "online": app.online.load(Ordering::Relaxed), "version": env!("CARGO_PKG_VERSION"),
+        "channel": if link::link().connected() { "ws" } else { "http" },
+        // Что показывать: кассу магазина или экраны склада. Старые входы без роли были кассами.
+        "role": match db.text("role")?.as_str() { "warehouse" => "warehouse", _ => "store" },
+        "queued_docs": queued_docs, "refused_docs": refused_docs,
         "update": update, "updating": updating, "update_error": held(&app.updates.error).clone(),
     }))
 }
@@ -105,9 +114,86 @@ fn login(app: App, server: String, username: String, password: String, device: S
     sync::login(&app.db, &server, &username, &password, &device)?;
     let result = sync::run(&app.db, false);
     app.online.store(result.is_ok(), Ordering::Relaxed);
-    // Адрес сервера теперь известен: сразу проверяем обновления.
+    // Адрес сервера теперь известен: сразу проверяем обновления и открываем сокет.
     let _ = held(&app.updates.wake).send(());
+    link::link().restart();
     Ok(())
+}
+
+// --- Склад: приход со сканера ---
+
+#[tauri::command(async)]
+fn doc(app: App) -> Res<receive::Draft> {
+    lock(&app.db).draft()
+}
+
+#[tauri::command(async)]
+fn doc_add(app: App, product: i64, qty: String) -> Res<receive::Draft> {
+    let amount = num::parse(&qty, num::QTY)?;
+    lock(&app.db).draft_add(product, amount)
+}
+
+#[tauri::command(async)]
+fn doc_set(app: App, product: i64, qty: String) -> Res<receive::Draft> {
+    let amount = if qty.trim().is_empty() { 0 } else { num::parse(&qty, num::QTY)? };
+    lock(&app.db).draft_set(product, amount)
+}
+
+#[tauri::command(async)]
+fn doc_meta(app: App, supplier: String, comment: String) -> Res<()> {
+    lock(&app.db).draft_meta(&supplier, &comment)
+}
+
+#[tauri::command(async)]
+fn doc_post(app: App) -> Res<()> {
+    lock(&app.db).draft_post()?;
+    app.push();
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn doc_clear(app: App) -> Res<()> {
+    lock(&app.db).draft_clear()
+}
+
+#[tauri::command(async)]
+fn docs(app: App) -> Res<Vec<receive::Doc>> {
+    lock(&app.db).docs()
+}
+
+#[tauri::command(async)]
+fn doc_reopen(app: App, uuid: String) -> Res<()> {
+    lock(&app.db).doc_reopen(&uuid)
+}
+
+/// Поставщики для подсказки. Без связи список пуст, имя можно ввести вручную.
+#[tauri::command(async)]
+fn suppliers(app: App) -> Res<Value> {
+    app.ask(|api| api.get("suppliers"))
+}
+
+/// Новый товар по штрихкоду, которого нет в каталоге. Нужна связь: номер товару даёт сервер.
+#[tauri::command(async)]
+fn new_product(app: App, name: String, unit: String, price: String, barcode: String) -> Res<Found> {
+    let body = json!({"name": name, "unit": unit, "price": price, "barcode": barcode.trim()});
+    match app.ask(|api| api.post("products", &body)) {
+        Ok(created) => {
+            let mut db = lock(&app.db);
+            db.save_catalog(std::slice::from_ref(&created), "")?;
+            let id = created["id"].as_i64().ok_or("Сервер ответил непонятно")?;
+            Ok(Found { product: db.product_by_id(id)?, mark: String::new() })
+        }
+        Err(problem) => {
+            // Штрихкод уже есть на сервере, просто каталог на компьютере не успел обновиться.
+            if !barcode.trim().is_empty() {
+                let _ = sync::run(&app.db, false);
+                if let Some(found) = lock(&app.db).scan(barcode.trim())? {
+                    return Ok(found);
+                }
+            }
+            Err(problem)
+        }
+    }
 }
 
 #[tauri::command(async)]
@@ -159,7 +245,9 @@ fn update_install(app: App) -> Res<()> {
 
 #[tauri::command(async)]
 fn logout(app: App) -> Res<()> {
-    sync::logout(&app.db)
+    sync::logout(&app.db)?;
+    link::link().restart();
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -329,6 +417,23 @@ pub fn start<R: Runtime>(handle: &AppHandle<R>, dir: &Path, updates: bool) -> Re
             let _ = notifier.emit("update", ());
         }),
     });
+    // События сервера по сокету: перемены будят обмен, новая версия проверку обновлений.
+    let (sync_wake, check_wake, events) = (wake.clone(), held(&checks.wake).clone(), handle.clone());
+    link::start(db.clone(), move |event| {
+        match event {
+            link::Event::Transfers => {
+                let _ = events.emit("transfers", ());
+            }
+            link::Event::Update => {
+                let _ = check_wake.send(());
+            }
+            // Denied: обмен получит отказ и вернёт кассу на экран входа с причиной.
+            _ => {
+                let _ = sync_wake.send(());
+            }
+        }
+        let _ = events.emit("link", ());
+    });
     handle.manage(Kassa {
         db: db.clone(),
         online: online.clone(),
@@ -361,7 +466,8 @@ pub fn start<R: Runtime>(handle: &AppHandle<R>, dir: &Path, updates: bool) -> Re
                 latest = announced;
                 let _ = held(&checks.wake).send(());
             }
-            if let Err(std::sync::mpsc::RecvTimeoutError::Disconnected) = sleeping.recv_timeout(SYNC_EVERY) {
+            let every = if link::link().connected() { SYNC_EVERY_LINKED } else { SYNC_EVERY };
+            if let Err(std::sync::mpsc::RecvTimeoutError::Disconnected) = sleeping.recv_timeout(every) {
                 return;
             }
             while sleeping.try_recv().is_ok() {}
@@ -374,7 +480,8 @@ pub fn commands<R: Runtime>(builder: Builder<R>) -> Builder<R> {
     builder.invoke_handler(tauri::generate_handler![
         status, login, logout, sync_now, search, scan, open_shift, close_shift, sell, refund, history, reprint,
         warehouses, warehouse_goods, order, transfers, receive, cancel_transfer, printer_settings, save_printer,
-        test_print, update_later, update_install
+        test_print, update_later, update_install, doc, doc_add, doc_set, doc_meta, doc_post, doc_clear, docs,
+        doc_reopen, suppliers, new_product
     ])
 }
 

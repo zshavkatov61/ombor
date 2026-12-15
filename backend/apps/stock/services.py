@@ -28,6 +28,7 @@ from .models import (
     Transfer,
     TransferItem,
 )
+from .signals import stock_moved
 
 QTY_STEP = Decimal("0.001")
 MAX_QTY = Decimal("9999999")
@@ -170,6 +171,7 @@ def move(
         )
     Stock.objects.bulk_update(rows.values(), ["qty", "updated_at"])
     Movement.objects.bulk_create(journal)
+    stock_moved.send(sender=Location, location=location)
 
 
 def require_access(user, location: Location):
@@ -183,7 +185,7 @@ def require_access(user, location: Location):
 
 
 @transaction.atomic
-def create_receipt(user, warehouse: Location, raw_lines, *, supplier=None, comment="") -> Receipt:
+def create_receipt(user, warehouse: Location, raw_lines, *, supplier=None, comment="", uuid=None) -> Receipt:
     require_access(user, warehouse)
     if not warehouse.is_warehouse:
         raise OperationError("Приход оформляется на склад.")
@@ -196,6 +198,7 @@ def create_receipt(user, warehouse: Location, raw_lines, *, supplier=None, comme
         supplier=supplier,
         number=next_number(user.company_id, "receipt"),
         comment=comment.strip()[:300],
+        uuid=uuid,
         created_by=user,
     )
     ReceiptItem.objects.bulk_create(

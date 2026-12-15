@@ -1,0 +1,9 @@
+<section>
+  <div class="head" style="margin-bottom:var(--space-sm)"><h2>Заканчивается</h2>{% if low_count > 10 %}<a href="{{ url('stock') }}?state=low">Все {{ low_count }}</a>{% endif %}</div>
+  {% if low %}<div class="scroll"><table>
+    <thead><tr><th>Товар</th>{% if user.is_company %}<th>Где</th>{% endif %}<th class="num">Осталось</th><th class="num">Минимум</th></tr></thead>
+    <tbody>{% for s in low %}<tr><td>{% if user.is_store %}<a href="{{ url('transfers_new') }}?mode=request&amp;product={{ s.product_id }}">{{ s.product }}</a>{% else %}<a href="{{ url('products_edit', s.product_id) }}">{{ s.product }}</a>{% endif %}</td>{% if user.is_company %}<td>{{ s.location }}</td>{% endif %}<td class="num">{{ s.qty|cab_qty }} {{ s.unit }}</td><td class="num muted">{{ s.min_stock|cab_qty }}</td></tr>{% endfor %}</tbody>
+  </table></div>{% if user.is_store %}<p class="muted" style="margin-top:var(--space-xs)">Нажмите на товар, чтобы заказать его со склада.</p>{% endif %}
+  {% else %}<p class="muted">Всё в норме. Минимум для каждого товара задаётся в его карточке.</p>{% endif %}
+</section>
+

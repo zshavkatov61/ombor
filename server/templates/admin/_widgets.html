@@ -1,0 +1,73 @@
+{% macro control(w) %}
+{% if w.kind == 'textarea' %}
+<textarea name="{{ w.name }}" id="id_{{ w.name }}" rows="5" class="vLargeTextField">{{ w.value }}</textarea>
+{% elif w.kind == 'select' %}
+<select name="{{ w.name }}" id="id_{{ w.name }}">
+  {% for o in w.options %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
+</select>
+{% elif w.kind == 'date' %}
+<input type="date" name="{{ w.name }}" id="id_{{ w.name }}" value="{{ w.value }}" class="vDateField">
+{% elif w.kind == 'datetime' %}
+<div class="datetime">
+  <input type="date" name="{{ w.name }}_0" id="id_{{ w.name }}_0" value="{{ w.value }}" class="vDateField" aria-label="Дата">
+  <input type="time" step="1" name="{{ w.name }}_1" id="id_{{ w.name }}_1" value="{{ w.value2 }}" class="vTimeField" aria-label="Время">
+  <button type="button" class="btn btn-small" data-now>Сейчас</button>
+</div>
+{% elif w.kind == 'rawid' or w.kind == 'rawid_many' %}
+<div class="rawid">
+  <input type="text" name="{{ w.name }}" id="id_{{ w.name }}" value="{{ w.value }}" class="{% if w.kind == 'rawid' %}vForeignKeyRawIdAdminField{% else %}vManyToManyRawIdAdminField{% endif %}"{% if w.kind == 'rawid_many' %} data-many{% endif %} inputmode="numeric">
+  <a href="{{ w.lookup }}" class="btn btn-icon related-lookup" id="lookup_id_{{ w.name }}" data-lookup-for="id_{{ w.name }}" title="Поиск" aria-label="Поиск">{{ admin_icon('search') }}</a>
+  <strong class="rawid-label" data-label-for="id_{{ w.name }}">{% if w.link %}<a href="{{ w.link }}">{{ w.link_text }}</a>{% endif %}</strong>
+</div>
+{% elif w.kind == 'dual' %}
+<select name="{{ w.name }}" id="id_{{ w.name }}" multiple class="dual-source" data-dual data-title="{{ w.label|lower }}" size="10">
+  {% for o in w.options %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
+</select>
+{% elif w.kind == 'select_many' %}
+<select name="{{ w.name }}" id="id_{{ w.name }}" multiple size="8">
+  {% for o in w.options %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
+</select>
+{% elif w.kind == 'file' %}
+<div class="file-input">
+  {% if w.file_name %}
+  <p class="file-current">На данный момент: <a href="{{ w.url }}">{{ w.file_name }}</a>
+    {% if w.clearable %}<span class="clearable-file-input"><input type="checkbox" name="{{ w.name }}-clear" id="{{ w.name }}-clear_id"> <label for="{{ w.name }}-clear_id">Очистить</label></span>{% endif %}
+  </p>
+  <span class="file-change">Изменить:</span>
+  {% endif %}
+  <input type="file" name="{{ w.name }}" id="id_{{ w.name }}"{% if w.accept %} accept="{{ w.accept }}"{% endif %}>
+</div>
+{% elif w.kind == 'password_input' %}
+<input type="password" name="{{ w.name }}" id="id_{{ w.name }}" autocomplete="new-password">
+{% elif w.kind == 'readonly' %}
+<div class="readonly">{{ w.html|safe }}</div>
+{% else %}
+<input type="{% if w.kind == 'number' %}number{% elif w.kind == 'email' %}email{% else %}text{% endif %}" name="{{ w.name }}" id="id_{{ w.name }}" value="{{ w.value }}"{% if w.maxlength %} maxlength="{{ w.maxlength }}"{% endif %}{% if w.step %} step="{{ w.step }}"{% endif %}{% if w.autofocus %} autofocus{% endif %} class="vTextField">
+{% endif %}
+{% endmacro %}
+
+{% macro field(w) %}
+<div class="form-row field-{{ w.name }}{% if w.errors %} has-error{% endif %}">
+  {% if w.kind == 'checkbox' %}
+  <div class="label-col"></div>
+  <div class="control-col">
+    <label class="checkbox-row" for="id_{{ w.name }}">
+      <input type="checkbox" name="{{ w.name }}" id="id_{{ w.name }}"{% if w.checked %} checked{% endif %}>
+      <span class="vCheckboxLabel">{{ w.label }}</span>
+    </label>
+    {% for e in w.errors %}<p class="field-error">{{ e }}</p>{% endfor %}
+    {% if w.help %}<div class="help">{{ w.help }}</div>{% endif %}
+  </div>
+  {% else %}
+  <div class="label-col">
+    <label{% if w.kind != 'readonly' and w.kind != 'datetime' %} for="id_{{ w.name }}"{% endif %}{% if w.required %} class="required"{% endif %}>{{ w.label }}:</label>
+  </div>
+  <div class="control-col">
+    {{ control(w) }}
+    {% for e in w.errors %}<p class="field-error">{{ e }}</p>{% endfor %}
+    {% if w.help %}<div class="help">{{ w.help }}</div>{% endif %}
+    {% if w.help_list %}<ul class="help">{% for h in w.help_list %}<li>{{ h }}</li>{% endfor %}</ul>{% endif %}
+  </div>
+  {% endif %}
+</div>
+{% endmacro %}

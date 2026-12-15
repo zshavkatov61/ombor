@@ -1,67 +1,77 @@
-# Usage:
-#   make init               # FIRST RUN: .env + secrets, MinIO bucket, dev stack, migrate, collectstatic
-#   make dev up             # start the development stack (containers up; backend idle)
-#   make dev run            # run the Django dev server (autoreload) — reach it at APP_PORT
-#   make up                 # local production-like stack (builds + serves via gunicorn)
-#   make prod deploy        # SERVER: pull the registry image and (re)start (no build)
-#   make dev makemigrations # run a manage.py command in the dev stack
-#   make dev logs backend   # tail logs of a service
-#   make minio              # provision bucket on the SHARED local MinIO (host service)
+# Ombor: сервер на Rust (server/), база Postgres, nginx.
 #
-# DEV WORKFLOW: `make dev up` brings the stack online but the backend just idles
-# (`sleep infinity`) so you can run migrations/shell/tests freely against a live DB.
-# It does NOT serve HTTP by itself — start the server explicitly with `make dev run`
-# (foreground, autoreload), then open http://localhost:$APP_PORT.
+#   make init               # ПЕРВЫЙ ЗАПУСК: .env с секретами, бакет MinIO, базы, миграции
+#   make dev up             # базы для разработки и тестов в docker
+#   make dev run            # сервер на этом компьютере (cargo) -> http://localhost:$APP_PORT
+#   make up                 # локально «как в бою»: образ из исходников, всё в docker
+#   make prod deploy        # СЕРВЕР: скачать образ из реестра и (пере)запустить, без сборки
+#   make test               # тесты сервера
+#   make dev logs db        # логи сервиса
 #
-# Prefix selects the compose file:
-#   dev  -> docker-compose.dev.yml   (repo bind-mounted at /app, manage.py at /app/backend -> EXEC)
-#   prod -> docker-compose.prod.yml  (pulls the prebuilt image; never builds)
-#   none -> docker-compose.yml       (local, builds from source)
+# Сервер сам применяет миграции и создаёт суперпользователя при запуске (ombor serve),
+# поэтому каждый вариант запуска — одна команда.
+#
+# Приставка выбирает compose-файл:
+#   dev  -> docker-compose.dev.yml   (только Postgres; сервер через cargo на этом компьютере)
+#   prod -> docker-compose.prod.yml  (готовый образ из реестра, никогда не собирает)
+#   нет  -> docker-compose.yml       (локально, собирает образ из исходников)
+
+-include .env
+
+APP_PORT ?= 8010
+DB_PORT ?= 5433
+MINIO_PORT ?= 9000
+# Переменные из .env видны make, но не командам рецептов: в рецептах только $(ИМЯ).
+POSTGRES_USER ?= ombor
+POSTGRES_DB ?= ombor
 
 ifneq ($(filter dev,$(MAKECMDGOALS)),)
   COMPOSE := docker compose -f docker-compose.dev.yml
-  EXEC := --workdir /app/backend
+  DEV := 1
 else ifneq ($(filter prod,$(MAKECMDGOALS)),)
   COMPOSE := docker compose -f docker-compose.prod.yml
-  EXEC :=
 else
   COMPOSE := docker compose
-  EXEC :=
 endif
 
-# Extra args: MAKECMDGOALS minus "dev"/"prod" and the target name ($@).
+DEV_COMPOSE := docker compose -f docker-compose.dev.yml
+# Сервер из cargo на этом компьютере: база dev-стека на 127.0.0.1:DB_PORT, MinIO на localhost.
+HOST_ENV := POSTGRES_HOST=127.0.0.1 POSTGRES_PORT=$(DB_PORT) BIND=0.0.0.0:$(APP_PORT) \
+	DJANGO_MINIO_ENDPOINT=http://localhost:$(MINIO_PORT)
+CARGO_RUN := cd server && $(HOST_ENV) cargo run --quiet --
+
+# Команда программы: в dev через cargo, иначе внутри контейнера backend.
+ifdef DEV
+  OMBOR := $(CARGO_RUN)
+else
+  OMBOR := $(COMPOSE) exec backend ombor
+endif
+
+# Остаток аргументов: всё, кроме dev/prod и имени цели ($@).
 ARGS = $(filter-out dev prod $@,$(MAKECMDGOALS))
 
-# Every real target — used for .PHONY and for the typo guard below.
-KNOWN_TARGETS := help init up run down down-v build pull deploy logs shell dbshell \
-        migrate makemigrations makemessages compilemessages collectstatic \
-        createsuperuser test lint format pre-commit-install minio flush-cache \
-        flush-redis dump restore bash bash-db bash-nginx test-pg seed
+KNOWN_TARGETS := help init up run down down-v build pull deploy logs dbshell migrate \
+        createsuperuser seed clearsessions test lint format minio dump restore bash bash-db bash-nginx
 
 .PHONY: dev prod $(KNOWN_TARGETS)
 
-# Typo guard: the first goal after the dev/prod prefix must be a real target. Without
-# this the catch-all `%:` at the bottom silently swallows typos (`make dev migrat`
-# would exit 0 doing nothing). Extra words AFTER a real target (`make logs backend`,
-# `make restore dumps/<ts>`) still pass through the catch-all as arguments.
+# Опечатка в цели не должна молча проходить через «%:» внизу.
 PRIMARY_GOAL := $(firstword $(filter-out dev prod,$(MAKECMDGOALS)))
 ifneq ($(PRIMARY_GOAL),)
   ifeq ($(filter $(PRIMARY_GOAL),$(KNOWN_TARGETS)),)
-    $(error Unknown target '$(PRIMARY_GOAL)' — run 'make help' for the list)
+    $(error Неизвестная цель '$(PRIMARY_GOAL)': список в 'make help')
   endif
 endif
 
 help:
-	@echo "First run:   make init    # .env + secrets, MinIO bucket, dev stack, migrate, collectstatic"
-	@echo "Prefix a target with 'dev' (development) or 'prod' (pull-based deploy):"
-	@echo "  dev up      then  dev run        # start stack, then serve (autoreload) at APP_PORT"
-	@echo "  up / down / down-v / build / logs [service]"
-	@echo "  prod pull / prod deploy          # server: pull the registry image and (re)start"
-	@echo "  shell dbshell bash bash-db bash-nginx"
-	@echo "  migrate makemigrations makemessages compilemessages collectstatic createsuperuser"
-	@echo "  test lint format pre-commit-install"
-	@echo "  test-pg (тесты на Postgres dev-стека)  seed (демо-компания, только dev)"
-	@echo "  minio flush-cache flush-redis dump restore"
+	@echo "Первый запуск:  make init"
+	@echo "Разработка:     make dev up, потом make dev run     (http://localhost:$(APP_PORT))"
+	@echo "Как в бою:      make up / make down / make logs [сервис]"
+	@echo "Сервер:         make prod deploy                    (скачать образ и перезапустить)"
+	@echo "Команды:        migrate createsuperuser seed clearsessions dbshell bash"
+	@echo "                (с приставкой dev идут через cargo, иначе в контейнере backend)"
+	@echo "Проверки:       test lint format"
+	@echo "Данные:         minio dump [media] restore dumps/<время>"
 
 dev:
 	@:
@@ -69,34 +79,32 @@ dev:
 prod:
 	@:
 
-# --- First-time setup ---
-# One command from a fresh clone to a migrated dev stack: create .env with generated
-# secrets (never overwrites an existing one), provision the shared MinIO bucket, start
-# the DEV stack, apply migrations and upload static files to the bucket (static is
-# served from S3/MinIO even in dev — without collectstatic the admin renders unstyled).
-# Targets the dev compose explicitly, so no `dev` prefix is needed. Safe to re-run.
-# Then: `make dev createsuperuser`, `make dev run`.
-DEV_COMPOSE := docker compose -f docker-compose.dev.yml
+# --- Первый запуск ---
+# С нуля до рабочего dev-стека: .env с секретами (существующий не трогает), бакет MinIO,
+# базы в docker, миграции. Можно запускать повторно.
 init:
 	./scripts/init_env.sh
 	./scripts/ensure_minio.sh
-	$(DEV_COMPOSE) up -d --build
-	$(DEV_COMPOSE) exec --workdir /app/backend backend python manage.py migrate
-	$(DEV_COMPOSE) exec --workdir /app/backend backend python manage.py collectstatic --no-input
+	$(DEV_COMPOSE) up -d --wait --remove-orphans
+	$(CARGO_RUN) migrate
 	@echo ""
-	@echo "Done. Next steps:"
-	@echo "  make dev createsuperuser    # create your admin account"
-	@echo "  make dev run                # dev server -> http://localhost:8050 (APP_PORT)"
+	@echo "Готово. Дальше:"
+	@echo "  make dev createsuperuser    # вход в админку /admin/"
+	@echo "  make dev seed               # демо-компания (по желанию)"
+	@echo "  make dev run                # сервер -> http://localhost:$(APP_PORT)"
 
-# --- Docker lifecycle ---
+# --- Запуск ---
 up:
-	$(COMPOSE) up -d --build
+ifdef DEV
+	$(COMPOSE) up -d --wait --remove-orphans
+else
+	$(COMPOSE) up -d --build --remove-orphans
+endif
 
-# Dev only: run the Django dev server in the foreground (autoreload) inside the
-# already-running backend container. Reachable via nginx at http://localhost:$APP_PORT.
-# Run `make dev up` first. Ctrl-C stops the server; the stack keeps running.
+# Сервер на этом компьютере: миграции, суперпользователь из .env, HTTP и WebSocket касс.
 run:
-	$(COMPOSE) exec $(EXEC) backend python manage.py runserver 0.0.0.0:8000
+	$(DEV_COMPOSE) up -d --wait db
+	$(CARGO_RUN) serve
 
 down:
 	$(COMPOSE) down
@@ -110,92 +118,53 @@ build:
 pull:
 	$(COMPOSE) pull
 
-# Server-side deploy: pull the prebuilt image from the registry and (re)start.
-# Usage on the server:  make prod deploy
-# Pin a tag by exporting BACKEND_IMAGE (or set it in .env) before running.
+# Обновление на сервере: старые контейнеры (redis, celery от Django) удаляются --remove-orphans.
 deploy:
 	$(COMPOSE) pull
-	$(COMPOSE) up -d
+	$(COMPOSE) up -d --remove-orphans
 
 logs:
 	$(COMPOSE) logs -f $(ARGS)
 
-# --- Django management ---
-shell:
-	$(COMPOSE) exec $(EXEC) backend python manage.py shell
-
 dbshell:
-	$(COMPOSE) exec db psql -U $${POSTGRES_USER:-app} -d $${POSTGRES_DB:-app}
+	$(COMPOSE) exec db psql -U $(POSTGRES_USER) -d $(POSTGRES_DB)
 
+# --- Команды сервера ---
 migrate:
-	$(COMPOSE) exec $(EXEC) backend python manage.py migrate
-
-makemigrations:
-	$(COMPOSE) exec $(EXEC) backend python manage.py makemigrations
-
-makemessages:
-	$(COMPOSE) exec $(EXEC) backend python manage.py makemessages -l ru -l en --ignore .venv
-
-compilemessages:
-	$(COMPOSE) exec $(EXEC) backend python manage.py compilemessages
-
-collectstatic:
-	$(COMPOSE) exec $(EXEC) backend python manage.py collectstatic --no-input
+	$(OMBOR) migrate
 
 createsuperuser:
-	$(COMPOSE) exec $(EXEC) backend python manage.py createsuperuser
+	$(OMBOR) createsuperuser
 
-# Ombor: демо-компания со складами, магазинами и продажами (только ENVIRONMENT=dev).
 seed:
-	$(COMPOSE) exec $(EXEC) backend python manage.py seed_demo
+	$(OMBOR) seed-demo
 
-# --- Quality ---
+clearsessions:
+	$(OMBOR) clearsessions
+
+# --- Проверки ---
 test:
-	$(COMPOSE) exec $(EXEC) backend pytest
-
-# Ombor: те же тесты на Postgres dev-стека, включая проверки блокировок (select_for_update),
-# которые sqlite из config.settings.test пропускает.
-test-pg:
-	$(COMPOSE) exec -e TEST_POSTGRES=1 $(EXEC) backend pytest
+	$(DEV_COMPOSE) up -d --wait test-db
+	cd server && cargo test
 
 lint:
-	$(COMPOSE) exec $(EXEC) backend ruff check .
+	cd server && cargo clippy --all-targets -- -D warnings
 
 format:
-	$(COMPOSE) exec $(EXEC) backend ruff format .
+	cd server && cargo fmt
 
-pre-commit-install:
-	pre-commit install
-
-# --- MinIO (provision object storage against the SHARED local MinIO) ---
-# Starts the single shared host MinIO if needed, then creates this project's bucket +
-# app user + policy. Skips entirely if the project points at external/managed storage.
-# Not prefixed with `dev`: it manages a host-level service, independent of the stack.
+# --- Данные ---
 minio:
 	./scripts/ensure_minio.sh
 
-# --- Utilities ---
-# Redis layout: db 0 = Celery broker + task results, db 1 = Django cache.
-# flush-cache is the safe everyday command; flush-redis wipes EVERYTHING — including
-# queued Celery tasks — so reach for it deliberately.
-flush-cache:
-	$(COMPOSE) exec redis redis-cli -n 1 FLUSHDB
-
-flush-redis:
-	$(COMPOSE) exec redis redis-cli FLUSHALL
-
-# Backup / restore (DB + manifest always; add "media" to also dump S3/MinIO media).
-# Examples: make dump | make dump media | make dev dump media
-#           make restore dumps/<ts> | make dev restore dumps/<ts>
 dump:
-	COMPOSE="$(COMPOSE)" EXEC="$(EXEC)" ./scripts/dump_all.sh $(ARGS)
+	COMPOSE="$(COMPOSE)" ./scripts/dump_all.sh $(ARGS)
 
 restore:
-	COMPOSE="$(COMPOSE)" EXEC="$(EXEC)" ./scripts/restore_all.sh $(ARGS)
+	COMPOSE="$(COMPOSE)" ./scripts/restore_all.sh $(ARGS)
 
-# --- Container shells ---
 bash:
-	$(COMPOSE) exec -it $(EXEC) backend bash
+	$(COMPOSE) exec -it backend bash
 
 bash-db:
 	$(COMPOSE) exec -it db bash
@@ -203,6 +172,6 @@ bash-db:
 bash-nginx:
 	$(COMPOSE) exec -it nginx sh
 
-# Catch extra arguments (e.g. `make logs backend`) so make doesn't error on them.
+# Слова после цели (make logs backend, make restore dumps/<время>) это аргументы, а не цели.
 %:
 	@:

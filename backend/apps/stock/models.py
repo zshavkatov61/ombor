@@ -94,6 +94,8 @@ class Receipt(models.Model):
     supplier = models.ForeignKey(Supplier, on_delete=models.PROTECT, null=True, blank=True)
     number = models.PositiveIntegerField()
     comment = models.CharField(max_length=300, blank=True)
+    # Номер документа, присвоенный программой склада: повторная отправка не создаст второй приход.
+    uuid = models.UUIDField(null=True, blank=True, unique=True)
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
     canceled_at = models.DateTimeField(null=True, blank=True)

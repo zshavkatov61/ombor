@@ -1,0 +1,2 @@
+<dl class="stats">{% for t in totals %}<div><dt>Продажи, {{ t.label|lower }}</dt><dd>{{ t.revenue|rounded }} сум<small>Чеков: {{ t.receipts }}{% if user.is_company %}, прибыль {{ t.profit|rounded }}{% endif %}</small></dd></div>{% endfor %}</dl>
+
