@@ -1,12 +1,12 @@
-{% extends "cabinet/base.html" %}{% block title %}Чек №{{ sale.number }}{% endblock %}
+{% extends "cabinet/base.html" %}{% block title %}{{ _("Чек №{number}", number=sale.number) }}{% endblock %}
 {% block content %}
-<div class="head"><h1>{{ sale.kind_label }}, чек №{{ sale.number }}</h1></div>
-<dl class="facts"><dt>Магазин</dt><dd>{{ sale.store }}, {{ sale.device }}</dd><dt>Время</dt><dd>{{ sale.sold_at|date("j E Y, H:i") }}</dd><dt>Кассир</dt><dd>{{ sale.cashier }}</dd><dt>Смена</dt><dd>№{{ sale.shift_number }}</dd>
-{% if sale.origin %}<dt>По чеку</dt><dd><a href="{{ url('sales_detail', sale.origin.id) }}">№{{ sale.origin.number }}</a></dd>{% endif %}
-<dt>Фискальный чек</dt><dd>{% if sale.fiscal_sign %}{{ sale.fiscal_terminal }}, №{{ sale.fiscal_number }}, признак {{ sale.fiscal_sign }}{% else %}не выдавался{% endif %}</dd></dl>
-<div class="scroll"><table><thead><tr><th>Товар</th><th class="num">Количество</th><th class="num">Цена</th><th class="num">Сумма</th></tr></thead>
+<div class="head"><h1>{{ _("{kind}, чек №{number}", kind=sale.kind_label|t, number=sale.number) }}</h1></div>
+<dl class="facts"><dt>{{ _("Магазин") }}</dt><dd>{{ sale.store }}, {{ sale.device }}</dd><dt>{{ _("Время") }}</dt><dd>{{ sale.sold_at|date("j E Y, H:i") }}</dd><dt>{{ _("Кассир") }}</dt><dd>{{ sale.cashier }}</dd><dt>{{ _("Смена") }}</dt><dd>№{{ sale.shift_number }}</dd>
+{% if sale.origin %}<dt>{{ _("По чеку") }}</dt><dd><a href="{{ url('sales_detail', sale.origin.id) }}">№{{ sale.origin.number }}</a></dd>{% endif %}
+<dt>{{ _("Фискальный чек") }}</dt><dd>{% if sale.fiscal_sign %}{{ _("{terminal}, №{number}, признак {sign}", terminal=sale.fiscal_terminal, number=sale.fiscal_number, sign=sale.fiscal_sign) }}{% else %}{{ _("не выдавался") }}{% endif %}</dd></dl>
+<div class="scroll"><table><thead><tr><th>{{ _("Товар") }}</th><th class="num">{{ _("Количество") }}</th><th class="num">{{ _("Цена") }}</th><th class="num">{{ _("Сумма") }}</th></tr></thead>
 <tbody>{% for i in items %}<tr><td>{{ i.name }}</td><td class="num">{{ i.qty|cab_qty }}</td><td class="num">{{ i.price|cab_money }}</td><td class="num">{{ i.total|cab_money }}</td></tr>{% endfor %}</tbody>
-<tfoot>{% if sale.has_discount %}<tr><td colspan="3">Скидка</td><td class="num">{{ sale.discount|cab_money }}</td></tr>{% endif %}<tr><td colspan="3">Итого</td><td class="num">{{ sale.total|cab_money }}</td></tr></tfoot></table></div>
-<p class="muted" style="margin-top:var(--space-sm)">Наличные {{ sale.paid_cash|cab_money }}, карта {{ sale.paid_card|cab_money }}</p>
-{% if returns %}<section class="section"><h2>Возвраты по этому чеку</h2><table><tbody>{% for r in returns %}<tr><td><a href="{{ url('sales_detail', r.id) }}">№{{ r.number }}</a></td><td>{{ r.sold_at|date("j E, H:i") }}</td><td class="num">{{ r.total|cab_money }}</td></tr>{% endfor %}</tbody></table></section>{% endif %}
+<tfoot>{% if sale.has_discount %}<tr><td colspan="3">{{ _("Скидка") }}</td><td class="num">{{ sale.discount|cab_money }}</td></tr>{% endif %}<tr><td colspan="3">{{ _("Итого") }}</td><td class="num">{{ sale.total|cab_money }}</td></tr></tfoot></table></div>
+<p class="muted" style="margin-top:var(--space-sm)">{{ _("Наличные {cash}, карта {card}", cash=sale.paid_cash|cab_money, card=sale.paid_card|cab_money) }}</p>
+{% if returns %}<section class="section"><h2>{{ _("Возвраты по этому чеку") }}</h2><table><tbody>{% for r in returns %}<tr><td><a href="{{ url('sales_detail', r.id) }}">№{{ r.number }}</a></td><td>{{ r.sold_at|date("j E, H:i") }}</td><td class="num">{{ r.total|cab_money }}</td></tr>{% endfor %}</tbody></table></section>{% endif %}
 {% endblock %}

@@ -35,11 +35,25 @@ h1 { font-size: var(--text-display-s); }
 .who-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .who-actions form { display: contents; }
 .who-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 10px; border: 1px solid var(--color-rule-2); border-radius: 999px; background: var(--color-surface);
-  color: var(--color-ink-2); font: inherit; font-size: var(--text-sm); text-decoration: none; cursor: pointer; }
+  color: var(--color-ink-2); font: inherit; font-size: var(--text-sm); text-decoration: none; cursor: pointer; white-space: nowrap; }
 .who-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .who-btn:hover { color: var(--color-ink); background: var(--color-paper-3, var(--color-surface)); }
 .who-btn[aria-current] { color: var(--color-ink); border-color: var(--color-ink-2); }
 .who-btn.logout:hover { color: var(--color-error, #b3261e); border-color: currentColor; }
+/* Язык: глобус и список без рамки в той же «таблетке», что кнопки блока «Кто вошёл». */
+.lang { display: flex; align-items: center; gap: 6px; }
+.lang-pick { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; min-height: 32px; padding: 0 10px; border: 1px solid var(--color-rule-2); border-radius: 999px;
+  background: var(--color-surface); color: var(--color-ink-2); font-size: var(--text-sm); cursor: pointer; }
+.lang-pick:hover { color: var(--color-ink); background: var(--color-paper-3); }
+.lang-pick:focus-within { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.lang-pick svg { flex: none; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.lang-pick select { appearance: none; width: 100%; min-width: 0; min-height: 30px; padding: 0 18px 0 0; border: 0; border-radius: 0; color: inherit; font-size: inherit; cursor: pointer;
+  background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23776b63' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right center / 13px; }
+.lang-pick select:focus-visible { outline: none; }
+/* В узком меню длинное «Özbekça (yangi alifbo)» иначе обрезается. */
+.who .lang-pick { padding: 0 8px; font-size: 13px; }
+.entry-lang { position: fixed; top: var(--space-md); right: var(--space-md); width: 240px; }
+.profile-lang { max-width: 300px; }
 .main { padding: var(--space-lg) var(--space-xl) var(--space-2xl); min-width: 0; }
 .main > * { max-width: 1440px; margin-inline: auto; }
 .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-sm); margin-bottom: var(--space-lg); }

@@ -1,20 +1,23 @@
-{% extends "cabinet/base.html" %}{% block title %}Профиль{% endblock %}
+{% extends "cabinet/base.html" %}{% block title %}{{ _("Профиль") }}{% endblock %}
 {% block content %}
-<div class="head"><div><h1>Профиль</h1><p class="sub">{{ facts.role_label }}{% if user.location %}, {{ user.location }}{% endif %}, {{ user.company }}</p></div>
-<div class="actions"><form method="post" action="{{ url('logout') }}"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}"><button class="btn" type="submit">Выйти</button></form></div></div>
+<div class="head"><div><h1>{{ _("Профиль") }}</h1><p class="sub">{{ facts.role_label|t }}{% if user.location %}, {{ user.location }}{% endif %}, {{ user.company }}</p></div>
+<div class="actions"><form method="post" action="{{ url('logout') }}"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}"><button class="btn" type="submit">{{ _("Выйти") }}</button></form></div></div>
 <div class="cols">
 <section>
-<dl class="facts"><dt>Имя</dt><dd>{% if facts.name %}{{ facts.name }}{% else %}<span class="muted">не указано</span>{% endif %}</dd><dt>Логин</dt><dd>{{ user.username }}</dd><dt>Роль</dt><dd>{{ facts.role_label }}</dd>
-{% if user.location %}<dt>{% if user.is_store %}Магазин{% else %}Склад{% endif %}</dt><dd>{{ user.location }}</dd>{% endif %}<dt>Компания</dt><dd>{{ user.company }}</dd>
-{% if facts.since %}<dt>Вошли</dt><dd>{{ facts.since|date("j E Y, H:i") }}</dd>{% endif %}{% if facts.browser %}<dt>Откуда</dt><dd>{{ facts.browser }}{% if facts.ip %}, IP {{ facts.ip }}{% endif %}</dd>{% endif %}
-<dt>Последний вход в кабинет</dt><dd>{% if facts.last_login %}{{ facts.last_login|date("j E Y, H:i") }}{% else %}<span class="muted">не было</span>{% endif %}</dd></dl>
-<p class="muted">{% if facts.others %}Других ваших сессий: {{ facts.others }}. {% endif %}Где открыт кабинет и работают программы, видно на странице <a href="{{ url('sessions') }}">«Сессии»</a>.</p>
+<dl class="facts"><dt>{{ _("Имя") }}</dt><dd>{% if facts.name %}{{ facts.name }}{% else %}<span class="muted">{{ _("не указано") }}</span>{% endif %}</dd><dt>{{ _("Логин") }}</dt><dd>{{ user.username }}</dd><dt>{{ _("Роль") }}</dt><dd>{{ facts.role_label|t }}</dd>
+{% if user.location %}<dt>{% if user.is_store %}{{ _("Магазин") }}{% else %}{{ _("Склад") }}{% endif %}</dt><dd>{{ user.location }}</dd>{% endif %}<dt>{{ _("Компания") }}</dt><dd>{{ user.company }}</dd>
+{% if facts.since %}<dt>{{ _("Вошли") }}</dt><dd>{{ facts.since|date("j E Y, H:i") }}</dd>{% endif %}{% if facts.browser %}<dt>{{ _("Откуда") }}</dt><dd>{{ facts.browser|t }}{% if facts.ip %}, IP {{ facts.ip }}{% endif %}</dd>{% endif %}
+<dt>{{ _("Последний вход в кабинет") }}</dt><dd>{% if facts.last_login %}{{ facts.last_login|date("j E Y, H:i") }}{% else %}<span class="muted">{{ _("не было") }}</span>{% endif %}</dd></dl>
+<p class="muted">{% if facts.others %}{{ _("Других ваших сессий: {count}.", count=facts.others) }} {% endif %}{{ _html('Где открыт кабинет и работают программы, видно на странице <a href="{url}">«Сессии»</a>.', url=url('sessions')) }}</p>
+<h2 class="section" style="margin-bottom:var(--space-sm)">{{ _("Язык кабинета") }}</h2>
+<p class="muted" style="margin-bottom:var(--space-sm)">{{ _("Запоминается для вашего входа: в другом браузере кабинет откроется на том же языке.") }}</p>
+{% with lang_class="profile-lang" %}{% include "cabinet/_language.html" %}{% endwith %}
 </section>
 <section>
-<h2 style="margin-bottom:var(--space-sm)">Сменить пароль</h2>
+<h2 style="margin-bottom:var(--space-sm)">{{ _("Сменить пароль") }}</h2>
 <form class="form" method="post"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}">{% for e in form.non_field_errors %}<p class="note error" role="alert">{{ e }}</p>{% endfor %}{% for field in form.fields %}{% include "cabinet/_field.html" %}{% endfor %}
-<p class="muted">Другие ваши сессии в кабинете и в программе завершатся, эта останется.</p>
-<div class="actions"><button class="btn primary" type="submit">Сменить пароль</button></div></form>
+<p class="muted">{{ _("Другие ваши сессии в кабинете и в программе завершатся, эта останется.") }}</p>
+<div class="actions"><button class="btn primary" type="submit">{{ _("Сменить пароль") }}</button></div></form>
 </section>
 </div>
 {% endblock %}

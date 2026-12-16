@@ -103,7 +103,7 @@ pub fn parse_qty(value: &Value, product: &Product, allow_zero: bool) -> AppResul
         return Err(too_precise());
     }
     if product.whole_only() && !num::is_integral(qty) {
-        return op(format!("«{name}» считается в {}, нужно целое число.", product.unit_label()));
+        return op(format!("«{name}» считается в {unit}, нужно целое число.", unit = product.unit_label()));
     }
     Ok(unsigned_zero(rounded))
 }
@@ -159,12 +159,15 @@ pub fn parse_lines(
             return op("Товар не найден.");
         };
         if !seen.insert(*id) {
-            return op(format!("«{}» указан дважды.", product.name));
+            return op(format!("«{name}» указан дважды.", name = product.name));
         }
         let row = row.as_object().ok_or_else(|| AppError::op("Список товаров заполнен неверно."))?;
         let qty = parse_qty(py::get(row, "qty"), product, allow_zero)?;
-        let cost =
-            if with_cost { parse_money(py::get(row, "cost"), &format!("Цена «{}»", product.name))? } else { Decimal::ZERO };
+        let cost = if with_cost {
+            parse_money(py::get(row, "cost"), &format!("Цена «{name}»", name = product.name))?
+        } else {
+            Decimal::ZERO
+        };
         lines.push(Line { product: product.clone(), qty, cost });
     }
     Ok(lines)
@@ -261,12 +264,12 @@ pub fn move_stock(conn: &mut PgConnection, location: &Location, deltas: &BTreeMa
             let balance = row.stock.qty + delta;
             if delta < Decimal::ZERO && balance < Decimal::ZERO && !entry.allow_negative {
                 return op(format!(
-                    "«{}»: в «{}» есть {} {}, а нужно {}.",
-                    row.product.name,
-                    location.name,
-                    num::fmt(row.stock.qty),
-                    row.product.unit_label(),
-                    num::fmt(-delta)
+                    "«{name}»: в «{place}» есть {have} {unit}, а нужно {need}.",
+                    name = row.product.name,
+                    place = location.name,
+                    have = num::fmt(row.stock.qty),
+                    unit = row.product.unit_label(),
+                    need = num::fmt(-delta)
                 ));
             }
             changes.push((row.stock.id, *product_id, delta, balance));
@@ -297,10 +300,10 @@ pub fn move_stock(conn: &mut PgConnection, location: &Location, deltas: &BTreeMa
 /// Пользователь действует от имени места, и место работает.
 pub fn require_access(user: &User, location: &Location) -> AppResult<()> {
     if !can_act_for(user, location) {
-        return op(format!("Нет доступа к «{}».", location.name));
+        return op(format!("Нет доступа к «{place}».", place = location.name));
     }
     if !location.is_active {
-        return op(format!("«{}» закрыт.", location.name));
+        return op(format!("«{place}» закрыт.", place = location.name));
     }
     Ok(())
 }
@@ -460,7 +463,7 @@ pub fn check_route(conn: &mut PgConnection, source: &Location, target: &Location
     }
     for place in [source, target] {
         if !place.is_active {
-            return op(format!("«{}» закрыт.", place.name));
+            return op(format!("«{place}» закрыт.", place = place.name));
         }
     }
     if source.is_store() && target.is_store() {
@@ -475,7 +478,11 @@ pub fn check_route(conn: &mut PgConnection, source: &Location, target: &Location
     ))
     .get_result(conn)?;
     if !linked {
-        return op(format!("Магазин «{}» не подключён к складу «{}».", store.name, warehouse.name));
+        return op(format!(
+            "Магазин «{store}» не подключён к складу «{warehouse}».",
+            store = store.name,
+            warehouse = warehouse.name
+        ));
     }
     Ok(())
 }
@@ -699,7 +706,7 @@ pub fn ship_transfer(
         let LockedTransfer { mut transfer, source, .. } = locked_transfer(conn, user, transfer_id)?;
         require_access(user, &source)?;
         if transfer.status != transfer_status::REQUESTED {
-            return op(format!("Заявку уже обработали: {}.", status_text(&transfer)));
+            return op(format!("Заявку уже обработали: {status}.", status = status_text(&transfer)));
         }
         let items = transfer_items(conn, transfer.id)?;
         let shipped = parse_quantities(&items, quantities, |item| item.requested_qty)?;
@@ -796,7 +803,7 @@ pub fn receive_transfer_checked(
         let LockedTransfer { mut transfer, source, target } = locked_transfer(conn, user, transfer_id)?;
         require_access(user, &target)?;
         if transfer.status != transfer_status::SHIPPED {
-            return op(format!("Принять нельзя: {}.", status_text(&transfer)));
+            return op(format!("Принять нельзя: {status}.", status = status_text(&transfer)));
         }
         let items = transfer_items(conn, transfer.id)?;
         let received = parse_quantities(&items, quantities, |item| item.shipped_qty)?;
@@ -814,14 +821,19 @@ pub fn receive_transfer_checked(
                     // Старые кассы присылают только количества.
                     None => transfer_problem::SHORT,
                     Some(transfer_problem::EXTRA) => {
-                        return op(format!("«{}»: принято меньше, чем отгружено, отметка «Лишнее» не подходит.", product.name));
+                        return op(format!(
+                            "«{name}»: принято меньше, чем отгружено, отметка «Лишнее» не подходит.",
+                            name = product.name
+                        ));
                     }
                     Some(kind) => kind,
                 }
             } else {
                 match given {
                     None | Some(transfer_problem::EXTRA) => transfer_problem::EXTRA,
-                    Some(_) => return op(format!("«{}»: принято больше, чем отгружено, отметьте «Лишнее».", product.name)),
+                    Some(_) => {
+                        return op(format!("«{name}»: принято больше, чем отгружено, отметьте «Лишнее».", name = product.name));
+                    }
                 }
             };
             diesel::update(stock_transferitem::table.find(item.id))
@@ -884,7 +896,7 @@ pub fn settle_transfer_item(
             return op("В этой строке нет недостачи.");
         };
         if !item.settled.is_empty() {
-            return op(format!("Расхождение уже решено: {}.", item.settled_label().to_lowercase()));
+            return op(format!("Расхождение уже решено: {status}.", status = item.settled_label().to_lowercase()));
         }
         if how == transfer_settled::RETURNED {
             let deltas = BTreeMap::from([(item.product_id, item.shortage())]);
@@ -967,7 +979,7 @@ pub fn cancel_transfer(conn: &mut PgConnection, user: &User, transfer_id: i64) -
                 Entry { kind: movement_kind::SHIP_CANCEL, doc_id: transfer.id, user, happened_at: None, allow_negative: false };
             move_stock(conn, &source, &deltas, entry)?;
         } else {
-            return op(format!("Отменить нельзя: {}.", status_text(&transfer)));
+            return op(format!("Отменить нельзя: {status}.", status = status_text(&transfer)));
         }
         transfer.status = transfer_status::CANCELED.into();
         save_transfer(conn, &transfer)
@@ -1024,7 +1036,7 @@ pub fn create_adjustment_with(
         if let Some(manager) = approved_by
             && !is_manager_of(manager, location)
         {
-            return op(format!("{} не менеджер «{}».", manager.display_name(), location.name));
+            return op(format!("{user} не менеджер «{place}».", user = manager.display_name(), place = location.name));
         }
         let lines = parse_lines(conn, user.company_id, raw_lines, is_count, false)?;
         let number = next_number(conn, location.company_id, "adjustment")?;

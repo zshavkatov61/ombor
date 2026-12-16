@@ -14,6 +14,7 @@ use serde::Serialize;
 use super::common::Params;
 use super::pyfmt::escape;
 use crate::domain::py;
+use crate::i18n;
 use crate::num::{self, Parsed};
 
 pub const REQUIRED: &str = "Обязательное поле.";
@@ -67,7 +68,7 @@ pub struct FieldView {
     pub label: String,
     pub id_for_label: String,
     pub html: String,
-    pub help_text: &'static str,
+    pub help_text: String,
     pub errors: Vec<String>,
     /// Одиночный флажок: подпись справа.
     pub check: bool,
@@ -237,7 +238,7 @@ impl Field {
                         "\n  <option value=\"{}\"{}>{}</option>\n",
                         escape(value),
                         if selected { " selected" } else { "" },
-                        escape(label)
+                        escape(&i18n::translate(i18n::current(), label))
                     ));
                 }
                 out.push_str("\n</select>");
@@ -276,7 +277,7 @@ impl Field {
                     if chosen.contains(value) {
                         out.push_str(" checked");
                     }
-                    out.push_str(&format!(">\n {}</label>\n\n</div>", escape(label)));
+                    out.push_str(&format!(">\n {}</label>\n\n</div>", escape(&i18n::translate(i18n::current(), label))));
                 }
                 out.push_str("\n</div>");
             }
@@ -284,15 +285,17 @@ impl Field {
         out
     }
 
+    /// Поле для шаблона на языке запроса: подписи, подсказка и ошибки из кода — русские ключи.
     pub fn view(&self) -> FieldView {
         let checks = matches!(self.widget, Widget::Checkboxes(_));
+        let locale = i18n::current();
         FieldView {
             name: self.name,
-            label: self.label.clone(),
+            label: i18n::translate(locale, &self.label).into_owned(),
             id_for_label: if checks { String::new() } else { self.auto_id() },
             html: self.render(),
-            help_text: self.help,
-            errors: self.errors.clone(),
+            help_text: i18n::t(locale, self.help).to_string(),
+            errors: self.errors.iter().map(|e| i18n::translate(locale, e).into_owned()).collect(),
             check: matches!(self.widget, Widget::Checkbox),
             checks,
         }
@@ -380,7 +383,7 @@ impl Field {
             return None;
         }
         if digits - decimals > 14 - places as usize {
-            self.error(format!("Убедитесь, что вы ввели не более {} цифр перед запятой.", 14 - places));
+            self.error(format!("Убедитесь, что вы ввели не более {digits} цифр перед запятой.", digits = 14 - places));
             return None;
         }
         Some(value)
@@ -471,7 +474,9 @@ impl Form {
             map.insert(view.name.to_string(), Value::from(Serde(view)));
         }
         map.insert("fields".into(), Value::from(Serde(&views)));
-        map.insert("non_field_errors".into(), Value::from(Serde(&self.non_field_errors)));
+        let locale = i18n::current();
+        let errors: Vec<String> = self.non_field_errors.iter().map(|e| i18n::translate(locale, e).into_owned()).collect();
+        map.insert("non_field_errors".into(), Value::from(Serde(&errors)));
         map.insert("errors".into(), Value::from(self.has_errors()));
         Value::from(map)
     }

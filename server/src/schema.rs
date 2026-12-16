@@ -430,6 +430,8 @@ diesel::table! {
         #[max_length = 10]
         role -> Varchar,
         is_manager -> Bool,
+        #[max_length = 10]
+        language -> Varchar,
     }
 }
 

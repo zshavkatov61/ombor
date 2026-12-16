@@ -13,6 +13,7 @@ pub mod filters;
 pub mod forms;
 mod goods;
 mod home;
+mod language;
 mod places;
 mod profile;
 pub mod pyfmt;
@@ -67,12 +68,15 @@ pub fn router() -> Router<AppState> {
         .route("/sessions/end-others/", any(sessions::sessions_others))
         .route("/sessions/{kind}/{pk}/end/", any(sessions::session_end))
         .route("/profile/", any(profile::profile))
+        .route("/language/", any(language::language))
         .route("/{*rest}", any(fallback))
+        .layer(axum::middleware::from_fn(language::with_language))
 }
 
 /// Фильтры и функции шаблонов кабинета.
 pub fn templates(env: &mut Environment<'static>) {
     filters::register(env);
+    crate::i18n::templates::register(env);
 }
 
 /// Адреса, которые больше никто не обработал: APPEND_SLASH или страница 404 кабинета.

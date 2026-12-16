@@ -122,9 +122,9 @@ pub async fn sessions(mut web: Web, body: Bytes) -> Response {
                 username: t.user.username.clone(),
                 user_name: t.user.name.clone(),
                 what: if t.location.is_store() {
-                    format!("Касса «{}»", t.device.name)
+                    format!("Касса «{name}»", name = t.device.name)
                 } else {
-                    format!("Программа склада «{}»", t.device.name)
+                    format!("Программа склада «{name}»", name = t.device.name)
                 },
                 place: t.location.name.clone(),
                 version: t.device.app_version.clone(),
@@ -198,7 +198,10 @@ pub async fn session_end(mut web: Web, Path((kind, pk)): Path<(String, String)>,
                 sessions::end_app(conn, &[token.token.id])?;
                 return Ok(Ended::Message(
                     "success",
-                    format!("Сессия кассы «{}» завершена. Кассир войдёт заново, чеки на кассе не пропадут.", token.device.name),
+                    format!(
+                        "Сессия кассы «{name}» завершена. Кассир войдёт заново, чеки на кассе не пропадут.",
+                        name = token.device.name
+                    ),
                 ));
             }
             let Some(target) = sessions::web_sessions(conn, &user)?.into_iter().find(|s| s.session.id == pk) else {
@@ -208,7 +211,7 @@ pub async fn session_end(mut web: Web, Path((kind, pk)): Path<(String, String)>,
                 return Ok(Ended::Message("error", "Это ваша сессия. Чтобы её закончить, нажмите «Выйти».".into()));
             }
             sessions::end_web(conn, std::slice::from_ref(&target.session.session_id))?;
-            Ok(Ended::Message("success", format!("Сессия «{}» завершена.", target.user.username)))
+            Ok(Ended::Message("success", format!("Сессия «{login}» завершена.", login = target.user.username)))
         })
         .await;
     match outcome {

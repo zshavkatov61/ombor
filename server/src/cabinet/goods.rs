@@ -24,6 +24,7 @@ use crate::domain::py;
 use crate::domain::reports::{self, Period};
 use crate::error::{AppError, AppResult};
 use crate::events;
+use crate::i18n::{self, Locale};
 use crate::models::{Category, Location, Movement, Product, Stock, User, movement_kind, place_kind, role, unit};
 use crate::schema::{catalog_barcode, catalog_category, catalog_product, companies_location, stock_movement, stock_stock};
 use crate::time::{self, Moment};
@@ -131,7 +132,7 @@ fn stock_page(conn: &mut PgConnection, user: &User, company_id: i64, get: &Param
         None => Vec::new(),
     };
     if let Some(place) = picked.filter(|p| !p.is_active) {
-        places.push(Location { name: format!("{} (закрыт)", place.name), ..place.clone() });
+        places.push(Location { name: format!("{name} (закрыт)", name = place.name), ..place.clone() });
     }
     let column_ids: Vec<i64> = columns.iter().map(|c| c.id).collect();
     let state = get.get("state").unwrap_or_default().to_string();
@@ -255,7 +256,7 @@ pub async fn goods(mut web: Web, body: Bytes) -> Response {
             if csv {
                 let products: Vec<Product> = filtered().order(order).select(Product::as_select()).load(conn)?;
                 let rows = reports::goods_flow(conn, &products, &warehouses, &stores, &period)?;
-                return Ok(Err(goods_csv(&user, &rows)));
+                return Ok(Err(goods_csv(&user, &rows, i18n::current())));
             }
             let count: i64 = filtered().count().get_result(conn)?;
             let pager = Pager::new(count, get.get("page"));
@@ -300,11 +301,11 @@ fn csv_number(value: Decimal) -> String {
     if value.is_zero() { "0".into() } else { crate::num::fmt(value).replace('.', ",") }
 }
 
-fn goods_csv(user: &User, rows: &[reports::GoodsRow]) -> String {
+fn goods_csv(user: &User, rows: &[reports::GoodsRow], locale: Locale) -> String {
     let mut out = String::from("\u{feff}");
-    let mut header: Vec<String> = vec!["Товар".into(), "Артикул".into(), "Ед.".into()];
+    let mut header: Vec<String> = ["Товар", "Артикул", "Ед."].iter().map(|title| i18n::t(locale, title).to_string()).collect();
     if !user.is_store() {
-        header.push("Пришло на склады за период".into());
+        header.push(i18n::t(locale, "Пришло на склады за период").into());
     }
     for title in [
         "Отгружено в магазины за период",
@@ -316,12 +317,15 @@ fn goods_csv(user: &User, rows: &[reports::GoodsRow]) -> String {
         "Продано за 30 дней",
         "Продано за период",
     ] {
-        header.push(title.into());
+        header.push(i18n::t(locale, title).into());
     }
     out.push_str(&pyfmt::csv_row(&header));
     for row in rows {
-        let mut cells =
-            vec![pyfmt::csv_text(&row.product.name), pyfmt::csv_text(&row.product.sku), row.product.unit_label().to_string()];
+        let mut cells = vec![
+            pyfmt::csv_text(&row.product.name),
+            pyfmt::csv_text(&row.product.sku),
+            i18n::t(locale, row.product.unit_label()).to_string(),
+        ];
         if !user.is_store() {
             cells.push(csv_number(row.received));
         }
@@ -617,7 +621,7 @@ pub(super) fn clean_product(
             }
         }
         if let Some(long) = list.iter().find(|code| code.chars().count() > 64) {
-            form.field("barcode_list").error(format!("Слишком длинный штрихкод: {}…", py::cut(long, 20)));
+            form.field("barcode_list").error(format!("Слишком длинный штрихкод: {code}…", code = py::cut(long, 20)));
         } else if list.is_empty() {
             // Без штрихкодов искать занятые незачем: загрузка из Excel проверяет так тысячи строк.
             codes = Some(list);
@@ -1018,7 +1022,7 @@ fn lookup_json(conn: &mut PgConnection, user: &User, company_id: i64, get: &Para
                 "id": p.id,
                 "name": p.name,
                 "sku": p.sku,
-                "unit": p.unit_label(),
+                "unit": i18n::tr(p.unit_label()),
                 "whole": p.whole_only(),
                 "cost": if user.is_store() { String::new() } else { crate::num::fmt(p.cost_price) },
                 "stock": stock,

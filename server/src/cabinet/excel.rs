@@ -9,6 +9,10 @@
 //! Сервер живёт в 256 МиБ, поэтому память ограничена везде: выгрузка пишет строки во
 //! временный файл, ячейки .xlsx читаются потоком, архив проверяется до разбора, а одна
 //! выгрузка или загрузка идёт за раз на весь сервер.
+//!
+//! Язык: выгрузка пишет заголовки, «да/нет», НДС и единицы на языке кабинета. Загрузка узнаёт
+//! русские заголовки и значения всегда, а также их переводы на любой из языков кабинета:
+//! файл, выгруженный по-узбекски, загружается и у того, кто работает по-русски.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -38,6 +42,7 @@ use crate::domain::py;
 use crate::domain::reports;
 use crate::error::{AppError, AppResult};
 use crate::events;
+use crate::i18n::{self, Locale};
 use crate::models::{Product, role, unit};
 use crate::schema::{catalog_barcode, catalog_category, catalog_product};
 use crate::web::{self, Web};
@@ -160,15 +165,27 @@ fn title(col: Col) -> &'static str {
     COLUMNS[col as usize].1
 }
 
-/// Заголовок для сравнения: без регистра, «ё» как «е», пробелы схлопнуты.
+/// Заголовок для сравнения: без регистра, «ё» как «е», пробелы схлопнуты, узбекские
+/// апострофы (ʻ ʼ ‘ ’ `) одним знаком: их в таблицах пишут как придётся.
 fn header_key(text: &str) -> String {
-    text.to_lowercase().replace('ё', "е").split_whitespace().collect::<Vec<_>>().join(" ")
+    let text: String = text
+        .to_lowercase()
+        .replace('ё', "е")
+        .chars()
+        .map(|c| if matches!(c, 'ʻ' | 'ʼ' | '‘' | '’' | '`') { '\'' } else { c })
+        .collect();
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Значение узнаётся по-русски и в переводе на любой язык кабинета.
+fn is_word(key: &str, russian: &str) -> bool {
+    Locale::ALL.iter().any(|locale| header_key(i18n::t(*locale, russian)) == key)
 }
 
 fn column_for(key: &str) -> Option<Col> {
     COLUMNS
         .iter()
-        .find(|(_, name, _)| header_key(name) == key)
+        .find(|(_, name, _)| is_word(key, name))
         .map(|c| c.0)
         .or_else(|| ALIASES.iter().find(|(_, alias)| *alias == key).map(|a| a.0))
 }
@@ -182,8 +199,9 @@ pub async fn export(mut web: Web, body: Bytes) -> Response {
         Err(response) => return response,
     };
     let (company_id, company) = (cab.company.id, cab.company.name.clone());
+    let locale = i18n::current();
     let _slot = SLOT.acquire().await;
-    match web.state.db.run(move |conn| workbook(conn, company_id)).await {
+    match web.state.db.run(move |conn| workbook(conn, company_id, locale)).await {
         Ok(bytes) => {
             let mut response = web.finish(bytes);
             let headers = response.headers_mut();
@@ -191,7 +209,7 @@ pub async fn export(mut web: Web, body: Bytes) -> Response {
                 header::CONTENT_TYPE,
                 HeaderValue::from_static("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
             );
-            if let Ok(value) = HeaderValue::from_str(&disposition(&company, reports::today())) {
+            if let Ok(value) = HeaderValue::from_str(&disposition(&company, reports::today(), locale)) {
                 headers.insert(header::CONTENT_DISPOSITION, value);
             }
             response
@@ -200,9 +218,9 @@ pub async fn export(mut web: Web, body: Bytes) -> Response {
     }
 }
 
-/// «Товары <компания> <дата>.xlsx». Имя с кириллицей — в filename* (RFC 5987), а в
-/// filename — латиница для старых программ.
-fn disposition(company: &str, day: NaiveDate) -> String {
+/// «Товары <компания> <дата>.xlsx» на языке кабинета. Имя с кириллицей — в filename*
+/// (RFC 5987), а в filename — латиница для старых программ.
+fn disposition(company: &str, day: NaiveDate, locale: Locale) -> String {
     const ATTR: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
         .remove(b'!')
         .remove(b'#')
@@ -219,7 +237,11 @@ fn disposition(company: &str, day: NaiveDate) -> String {
     // Знаки, запрещённые в именах файлов Windows, заменяются пробелом.
     let clean: String = company.chars().map(|c| if c.is_control() || "\\/:*?\"<>|".contains(c) { ' ' } else { c }).collect();
     let clean: String = clean.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
-    let name = if clean.is_empty() { format!("Товары {day}.xlsx") } else { format!("Товары {clean} {day}.xlsx") };
+    let name = if clean.is_empty() {
+        i18n::tf(locale, "Товары {day}.xlsx", &[("day", &day)])
+    } else {
+        i18n::tf(locale, "Товары {clean} {day}.xlsx", &[("clean", &clean), ("day", &day)])
+    };
     format!(
         "attachment; filename=\"products-{day}.xlsx\"; filename*=UTF-8''{}",
         percent_encoding::utf8_percent_encode(&name, ATTR)
@@ -237,7 +259,7 @@ struct Formats {
 }
 
 /// Книга с листом «Товары». Товары читаются пачками, строки сразу уходят во временный файл.
-fn workbook(conn: &mut PgConnection, company_id: i64) -> AppResult<Vec<u8>> {
+fn workbook(conn: &mut PgConnection, company_id: i64, locale: Locale) -> AppResult<Vec<u8>> {
     let formats = Formats {
         bold: Format::new().set_bold(),
         // Текстовый формат: Excel не превращает штрихкод в 4,78E+12 и при правке ячейки.
@@ -246,14 +268,14 @@ fn workbook(conn: &mut PgConnection, company_id: i64) -> AppResult<Vec<u8>> {
     };
     let mut book = Workbook::new();
     let sheet = book.add_worksheet_with_constant_memory().map_err(xlsx_error)?;
-    sheet.set_name("Товары").map_err(xlsx_error)?;
+    sheet.set_name(i18n::t(locale, "Товары")).map_err(xlsx_error)?;
     for (index, (col, name, width)) in COLUMNS.iter().enumerate() {
         let index = index as u16;
         sheet.set_column_width(index, *width).map_err(xlsx_error)?;
         if matches!(col, Col::Name | Col::Category | Col::Sku | Col::Barcodes | Col::Mxik | Col::Package) {
             sheet.set_column_format(index, &formats.text).map_err(xlsx_error)?;
         }
-        sheet.write_string_with_format(0, index, *name, &formats.bold).map_err(xlsx_error)?;
+        sheet.write_string_with_format(0, index, i18n::t(locale, name), &formats.bold).map_err(xlsx_error)?;
     }
     sheet.set_freeze_panes(1, 0).map_err(xlsx_error)?;
     let categories: HashMap<i64, String> = catalog_category::table
@@ -290,7 +312,7 @@ fn workbook(conn: &mut PgConnection, company_id: i64) -> AppResult<Vec<u8>> {
         for product in &batch {
             let category = product.category_id.and_then(|id| categories.get(&id)).map(String::as_str).unwrap_or_default();
             let list = codes.get(&product.id).map(Vec::as_slice).unwrap_or_default();
-            write_product_row(sheet, row, product, category, list, &formats).map_err(xlsx_error)?;
+            write_product_row(sheet, row, product, category, list, &formats, locale).map_err(xlsx_error)?;
             row += 1;
         }
         match batch.last() {
@@ -321,6 +343,7 @@ fn write_product_row(
     category: &str,
     codes: &[String],
     f: &Formats,
+    locale: Locale,
 ) -> Result<(), XlsxError> {
     let at = |col: Col| col as u16;
     sheet.write_number(row, at(Col::Code), p.id as f64)?;
@@ -336,13 +359,13 @@ fn write_product_row(
             sheet.write_string_with_format(row, at(col), value, &f.text)?;
         }
     }
-    sheet.write_string(row, at(Col::Unit), p.unit_label())?;
+    sheet.write_string(row, at(Col::Unit), i18n::t(locale, p.unit_label()))?;
     sheet.write_number_with_format(row, at(Col::SalePrice), number(p.sale_price), &f.money)?;
     sheet.write_number_with_format(row, at(Col::CostPrice), number(p.cost_price), &f.money)?;
     sheet.write_number(row, at(Col::MinStock), number(p.min_stock))?;
-    sheet.write_string(row, at(Col::Vat), vat_label(p.vat_percent))?;
-    sheet.write_string(row, at(Col::Marked), yes_no(p.is_marked))?;
-    sheet.write_string(row, at(Col::Active), yes_no(p.is_active))?;
+    sheet.write_string(row, at(Col::Vat), i18n::translate(locale, &vat_label(p.vat_percent)))?;
+    sheet.write_string(row, at(Col::Marked), i18n::t(locale, yes_no(p.is_marked)))?;
+    sheet.write_string(row, at(Col::Active), i18n::t(locale, yes_no(p.is_active)))?;
     Ok(())
 }
 
@@ -464,7 +487,7 @@ impl Collector {
         let mut map = HashMap::new();
         for (column, col) in columns {
             if self.sheet.present[col as usize] {
-                return Err(format!("Столбец «{}» в заголовке встречается дважды.", title(col)));
+                return Err(format!("Столбец «{column}» в заголовке встречается дважды.", column = title(col)));
             }
             self.sheet.present[col as usize] = true;
             map.insert(column, col);
@@ -682,27 +705,30 @@ fn number_of(cell: &Cell) -> Result<Option<String>, String> {
 /// Единица по подписи из формы (шт, кг…) или по коду (pcs, kg…).
 fn unit_of(cell: &Cell) -> Result<Option<String>, String> {
     let Some(text) = text_of(cell)? else { return Ok(None) };
-    let key = header_key(&text).trim_end_matches('.').replace("м2", "м²");
-    unit::ALL.iter().find(|(code, label)| key == *label || key == *code).map(|(code, _)| Some(code.to_string())).ok_or_else(
-        || {
-            let labels: Vec<&str> = unit::ALL.iter().map(|(_, label)| *label).collect();
-            format!("Нет единицы «{text}». Можно: {}.", labels.join(", "))
-        },
-    )
+    let key = header_key(&text).trim_end_matches('.').replace("м2", "м²").replace("m2", "m²");
+    let known = |label: &str| Locale::ALL.iter().any(|l| header_key(i18n::t(*l, label)).trim_end_matches('.') == key);
+    unit::ALL.iter().find(|(code, label)| known(label) || key == *code).map(|(code, _)| Some(code.to_string())).ok_or_else(|| {
+        let labels: Vec<&str> = unit::ALL.iter().map(|(_, label)| *label).collect();
+        format!("Нет единицы «{value}». Можно: {units}.", value = text, units = labels.join(", "))
+    })
 }
 
 /// НДС по подписи из формы («Без НДС», «12%») или числом (12, а в ячейке с процентами 0,12).
 fn vat_of(cell: &Cell) -> Result<Option<String>, String> {
-    let wrong = |text: &str| format!("Нужно «Без НДС» или «12%», а не «{text}».");
+    let wrong = |value: &str| format!("Нужно «Без НДС» или «12%», а не «{value}».");
     match cell {
         Cell::Number(value) if *value == 0.0 => Ok(Some("0".into())),
         Cell::Number(value) if *value == 12.0 || (*value - 0.12).abs() < 1e-9 => Ok(Some("12".into())),
         Cell::Number(value) => Err(wrong(&plain_number(*value))),
         other => {
             let Some(text) = text_of(other)? else { return Ok(None) };
-            match header_key(&text).replace([' ', '%'], "").as_str() {
+            let key = header_key(&text).replace([' ', '%'], "");
+            let without =
+                |russian: &str| Locale::ALL.iter().any(|l| header_key(i18n::t(*l, russian)).replace([' ', '%'], "") == key);
+            match key.as_str() {
                 "безндс" | "0" | "нет" => Ok(Some("0".into())),
                 "12" => Ok(Some("12".into())),
+                _ if without("Без НДС") || without("нет") => Ok(Some("0".into())),
                 _ => Err(wrong(&text)),
             }
         }
@@ -717,10 +743,13 @@ fn flag_of(cell: &Cell) -> Result<Option<bool>, String> {
         Cell::Number(value) if *value == 0.0 => Ok(Some(false)),
         other => {
             let Some(text) = text_of(other)? else { return Ok(None) };
-            match header_key(&text).as_str() {
+            let key = header_key(&text);
+            match key.as_str() {
                 "да" | "1" | "true" | "yes" | "истина" | "+" => Ok(Some(true)),
                 "нет" | "0" | "false" | "no" | "ложь" | "-" => Ok(Some(false)),
-                _ => Err(format!("Нужно «да» или «нет», а не «{text}».")),
+                _ if is_word(&key, "да") => Ok(Some(true)),
+                _ if is_word(&key, "нет") => Ok(Some(false)),
+                _ => Err(format!("Нужно «да» или «нет», а не «{value}».", value = text)),
             }
         }
     }
@@ -1243,7 +1272,9 @@ mod tests {
         // UTF-8 с BOM и запятой.
         let sheet = csv("\u{feff}Название,Цена\nКофе,\"1,5\"\n".as_bytes()).unwrap();
         assert_eq!(sheet.rows[0].cells[Col::SalePrice as usize], Cell::Text("1,5".into()));
-        assert_eq!(csv(b"Name\nTea\n").err().as_deref(), Some(NO_HEADER));
+        assert_eq!(csv(b"Bezeichnung\nTee\n").err().as_deref(), Some(NO_HEADER));
+        // Заголовки выгрузки на другом языке кабинета тоже узнаются.
+        assert_eq!(csv(b"Name\nTea\n").unwrap().rows[0].cells[Col::Name as usize], Cell::Text("Tea".into()));
     }
 
     #[test]
@@ -1268,9 +1299,30 @@ mod tests {
     fn file_name_with_cyrillic() {
         let day = NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
         assert_eq!(
-            disposition("ООО \"Рога/Копыта\"", day),
+            disposition("ООО \"Рога/Копыта\"", day, Locale::Ru),
             "attachment; filename=\"products-2026-12-16.xlsx\"; filename*=UTF-8''%D0%A2%D0%BE%D0%B2%D0%B0%D1%80%D1%8B%20%D0%9E%D0%9E%D0%9E%20%D0%A0%D0%BE%D0%B3%D0%B0%20%D0%9A%D0%BE%D0%BF%D1%8B%D1%82%D0%B0%202026-12-16.xlsx"
         );
-        assert!(disposition("", day).ends_with("%D0%A2%D0%BE%D0%B2%D0%B0%D1%80%D1%8B%202026-12-16.xlsx"));
+        assert!(disposition("", day, Locale::Ru).ends_with("%D0%A2%D0%BE%D0%B2%D0%B0%D1%80%D1%8B%202026-12-16.xlsx"));
+        // По-английски имя тоже переводится; латиница в filename остаётся той же.
+        assert!(disposition("Acme", day, Locale::En).ends_with("UTF-8''Products%20Acme%202026-12-16.xlsx"));
+    }
+
+    #[test]
+    fn headers_and_values_in_any_language() {
+        assert_eq!(column_for(&header_key("Sale price")), Some(Col::SalePrice));
+        assert_eq!(column_for(&header_key("Sotish narxi")), Some(Col::SalePrice));
+        assert_eq!(column_for(&header_key("Штрих-кодлар")), Some(Col::Barcodes));
+        assert_eq!(column_for(&header_key("Oʻlchov birligi")), Some(Col::Unit));
+        assert_eq!(column_for(&header_key("O'lchov birligi")), Some(Col::Unit));
+        let t = |text: &str| Cell::Text(text.into());
+        assert_eq!(unit_of(&t("dona")), Ok(Some("pcs".into())));
+        assert_eq!(unit_of(&t("дона")), Ok(Some("pcs".into())));
+        assert_eq!(unit_of(&t("qadoq")), Ok(Some("pack".into())));
+        assert_eq!(flag_of(&t("ha")), Ok(Some(true)));
+        assert_eq!(flag_of(&t("yoʻq")), Ok(Some(false)));
+        assert_eq!(flag_of(&t("yöq")), Ok(Some(false)));
+        assert_eq!(flag_of(&t("йўқ")), Ok(Some(false)));
+        assert_eq!(vat_of(&t("No VAT")), Ok(Some("0".into())));
+        assert_eq!(vat_of(&t("QQSsiz")), Ok(Some("0".into())));
     }
 }

@@ -1,15 +1,15 @@
-{% extends "cabinet/base.html" %}{% block title %}{% if mode == "request" %}Заявка на склад{% else %}Отгрузка{% endif %}{% endblock %}
+{% extends "cabinet/base.html" %}{% block title %}{% if mode == "request" %}{{ _("Заявка на склад") }}{% else %}{{ _("Отгрузка") }}{% endif %}{% endblock %}
 {% block content %}
-<div class="head"><div><h1>{% if mode == "request" %}Заявка на склад{% elif user.is_store %}Возврат на склад{% else %}Отгрузка{% endif %}</h1>
-<p class="sub">{% if mode == "request" %}Склад увидит заявку, соберёт товар и отправит. Остатки изменятся при отгрузке.{% else %}Товар сразу спишется у отправителя и будет в пути, пока получатель его не примет.{% endif %}</p></div></div>
-{% if not sources or not targets %}<div class="empty"><p>{% if user.is_company %}Нужны хотя бы один склад и один подключённый к нему магазин.{% elif closed %}{{ closed }}{% else %}Компания ещё не подключила вас друг к другу: попросите связать магазин со складом.{% endif %}</p>{% if user.is_company %}<a class="btn" href="{{ url('places') }}">Склады и магазины</a>{% endif %}</div>{% else %}
+<div class="head"><div><h1>{% if mode == "request" %}{{ _("Заявка на склад") }}{% elif user.is_store %}{{ _("Возврат на склад") }}{% else %}{{ _("Отгрузка") }}{% endif %}</h1>
+<p class="sub">{% if mode == "request" %}{{ _("Склад увидит заявку, соберёт товар и отправит. Остатки изменятся при отгрузке.") }}{% else %}{{ _("Товар сразу спишется у отправителя и будет в пути, пока получатель его не примет.") }}{% endif %}</p></div></div>
+{% if not sources or not targets %}<div class="empty"><p>{% if user.is_company %}{{ _("Нужны хотя бы один склад и один подключённый к нему магазин.") }}{% elif closed %}{{ closed|t }}{% else %}{{ _("Компания ещё не подключила вас друг к другу: попросите связать магазин со складом.") }}{% endif %}</p>{% if user.is_company %}<a class="btn" href="{{ url('places') }}">{{ _("Склады и магазины") }}</a>{% endif %}</div>{% else %}
 <form method="post" action="?mode={{ mode }}"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}">
   <div class="form" style="margin-bottom:var(--space-lg)"><div class="pair">
-    <div class="field"><label for="source">Откуда</label><select id="source" name="source" data-place data-routes="target" required>{% if sources|length > 1 %}<option value="">Выберите</option>{% endif %}{% for p in sources %}<option value="{{ p.id }}" data-targets="{{ p.targets }}"{% if p.id == source %} selected{% endif %}>{{ p.name }}</option>{% endfor %}</select></div>
-    <div class="field"><label for="target">Куда</label><select id="target" name="target" required>{% if targets|length > 1 %}<option value="">Выберите</option>{% endif %}{% for p in targets %}<option value="{{ p.id }}"{% if p.id == target %} selected{% endif %}>{{ p.name }}</option>{% endfor %}</select></div>
+    <div class="field"><label for="source">{{ _("Откуда") }}</label><select id="source" name="source" data-place data-routes="target" required>{% if sources|length > 1 %}<option value="">{{ _("Выберите") }}</option>{% endif %}{% for p in sources %}<option value="{{ p.id }}" data-targets="{{ p.targets }}"{% if p.id == source %} selected{% endif %}>{{ p.name }}</option>{% endfor %}</select></div>
+    <div class="field"><label for="target">{{ _("Куда") }}</label><select id="target" name="target" required>{% if targets|length > 1 %}<option value="">{{ _("Выберите") }}</option>{% endif %}{% for p in targets %}<option value="{{ p.id }}"{% if p.id == target %} selected{% endif %}>{{ p.name }}</option>{% endfor %}</select></div>
   </div></div>
-  {% with stock="Есть у отправителя" %}{% include "cabinet/_lines.html" %}{% endwith %}
-  <div class="form" style="margin-top:var(--space-lg)"><div class="field"><label for="comment">Комментарий</label><input id="comment" name="comment" maxlength="300" value="{{ request.POST.comment }}"></div>
-  <div class="actions"><button class="btn primary" type="submit">{% if mode == "request" %}Отправить заявку{% else %}Отгрузить{% endif %}</button><a class="btn" href="{{ url('transfers') }}">Отмена</a></div></div>
+  {% with stock=_("Есть у отправителя") %}{% include "cabinet/_lines.html" %}{% endwith %}
+  <div class="form" style="margin-top:var(--space-lg)"><div class="field"><label for="comment">{{ _("Комментарий") }}</label><input id="comment" name="comment" maxlength="300" value="{{ request.POST.comment }}"></div>
+  <div class="actions"><button class="btn primary" type="submit">{% if mode == "request" %}{{ _("Отправить заявку") }}{% else %}{{ _("Отгрузить") }}{% endif %}</button><a class="btn" href="{{ url('transfers') }}">{{ _("Отмена") }}</a></div></div>
 </form>{% endif %}
 {% endblock %}

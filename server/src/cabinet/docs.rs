@@ -187,7 +187,7 @@ pub async fn receipt_new(mut web: Web, body: Bytes) -> Response {
                 match result {
                     Ok(receipt) => {
                         return Ok(Outcome::Done {
-                            message: format!("Приход №{} проведён, товар на складе.", receipt.number),
+                            message: format!("Приход №{number} проведён, товар на складе.", number = receipt.number),
                             to: path("receipts_detail", &[&receipt.id]),
                         });
                     }
@@ -444,7 +444,7 @@ fn closed_note(user: &User, closed: &[&Location]) -> Option<String> {
     match names.as_slice() {
         [] => None,
         [name] => Some(format!("{one} {name} закрыт. Попросите компанию открыть его или {ask}.")),
-        _ => Some(format!("{many} {} закрыты. Попросите компанию открыть их или {ask}.", names.join(", "))),
+        _ => Some(format!("{many} {names} закрыты. Попросите компанию открыть их или {ask}.", names = names.join(", "))),
     }
 }
 
@@ -531,11 +531,16 @@ pub async fn transfer_new(mut web: Web, body: Bytes) -> Response {
                     if mode == "request" {
                         let transfer =
                             services::request_transfer(conn, &user, target, source, &posted_lines(&post), comment, None)?;
-                        let message = format!("Заявка №{} отправлена на «{}».", transfer.number, source.name);
+                        let message =
+                            format!("Заявка №{number} отправлена на «{place}».", number = transfer.number, place = source.name);
                         Ok((transfer, message))
                     } else {
                         let transfer = services::create_shipment(conn, &user, source, target, &posted_lines(&post), comment)?;
-                        let message = format!("Отгрузка №{} в пути. «{}» подтвердит приёмку.", transfer.number, target.name);
+                        let message = format!(
+                            "Отгрузка №{number} в пути. «{place}» подтвердит приёмку.",
+                            number = transfer.number,
+                            place = target.name
+                        );
                         Ok((transfer, message))
                     }
                 })();
@@ -621,24 +626,33 @@ struct Can {
 }
 
 /// Принято минус отгружено для таблицы: «−2 шт», «+0,5 кг»; пусто, если сошлось.
-fn difference_text(item: &TransferItem, unit: &str) -> String {
+/// Расхождение числом со знаком; единицу шаблон добавляет сам, уже на языке кабинета.
+fn difference_text(item: &TransferItem) -> String {
     let diff = item.difference();
     if diff.is_zero() {
         return String::new();
     }
     let sign = if diff > Decimal::ZERO { "+" } else { "" };
-    format!("{sign}{} {unit}", group(diff, 3))
+    format!("{sign}{}", group(diff, 3))
 }
 
 /// Сообщение после приёмки: при расхождениях получатель сразу видит, что будет дальше.
 fn received_message(conn: &mut PgConnection, pk: i64, source: &Location, target: &Location) -> AppResult<String> {
     let found = services::discrepancies(conn, &[pk])?.remove(&pk).unwrap_or_default();
     Ok(if found.unsettled > 0 {
-        format!("Принято с расхождениями, товар на остатке «{}». Что делать с недостачей, решит «{}».", target.name, source.name)
+        format!(
+            "Принято с расхождениями, товар на остатке «{target}». Что делать с недостачей, решит «{source}».",
+            target = target.name,
+            source = source.name
+        )
     } else if found.problems > 0 {
-        format!("Принято, товар на остатке «{}». Лишнее снято с остатка «{}».", target.name, source.name)
+        format!(
+            "Принято, товар на остатке «{target}». Лишнее снято с остатка «{source}».",
+            target = target.name,
+            source = source.name
+        )
     } else {
-        format!("Принято, товар на остатке «{}».", target.name)
+        format!("Принято, товар на остатке «{target}».", target = target.name)
     })
 }
 
@@ -660,7 +674,7 @@ fn settle_work(
     };
     let name: String = catalog_product::table.find(item.product_id).select(catalog_product::name).first(conn)?;
     let message = if how == transfer_settled::RETURNED {
-        format!("«{name}»: недостача вернулась на остаток «{}».", source.name)
+        format!("«{name}»: недостача вернулась на остаток «{place}».", place = source.name)
     } else {
         format!("«{name}»: недостача списана как потеря.")
     };
@@ -732,7 +746,7 @@ fn transfer_work(conn: &mut PgConnection, user: &User, pk: i64, post: &Params, i
                 return Ok(Outcome::Missing);
             }
             return Ok(Outcome::Failed {
-                message: format!("Документ уже обработан: {}.", transfer.status_label().to_lowercase()),
+                message: format!("Документ уже обработан: {status}.", status = transfer.status_label().to_lowercase()),
                 to: path("transfers_detail", &[&pk]),
             });
         }
@@ -829,7 +843,7 @@ fn transfer_work(conn: &mut PgConnection, user: &User, pk: i64, post: &Params, i
                 note_value: posted_notes.get(&key).cloned().unwrap_or_default(),
                 problem: item.problem.clone(),
                 problem_label: item.problem_label(),
-                difference: difference_text(item, product.unit_label()),
+                difference: difference_text(item),
                 note: item.note.clone(),
                 settled_label: item.settled_label(),
                 settled_by: name(item.settled_by_id),
@@ -968,7 +982,11 @@ pub async fn adjustment_new(mut web: Web, Path(kind): Path<String>, body: Bytes)
                 match result {
                     Ok(doc) => {
                         return Ok(Outcome::Done {
-                            message: format!("{} №{}: остатки обновлены.", adjustment_kind::label(&doc.kind), doc.number),
+                            message: format!(
+                                "{kind} №{number}: остатки обновлены.",
+                                kind = adjustment_kind::label(&doc.kind),
+                                number = doc.number
+                            ),
                             to: path("adjustments_detail", &[&doc.id]),
                         });
                     }

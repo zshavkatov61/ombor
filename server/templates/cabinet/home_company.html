@@ -1,24 +1,24 @@
 {% extends "cabinet/base.html" %}
 {% block content %}
-<div class="head"><h1>{{ user.company }}</h1><div class="actions"><a class="btn" href="{{ url('transfers_new') }}?mode=ship">Отгрузить</a><a class="btn primary" href="{{ url('receipts_new') }}">Оформить приход</a></div></div>
+<div class="head"><h1>{{ user.company }}</h1><div class="actions"><a class="btn" href="{{ url('transfers_new') }}?mode=ship">{{ _("Отгрузить") }}</a><a class="btn primary" href="{{ url('receipts_new') }}">{{ _("Оформить приход") }}</a></div></div>
 {% if not has_places or not has_products %}
-<section><h2>С чего начать</h2><ol class="steps" style="margin-top:var(--space-sm)">
-  <li><a href="{{ url('places_new', 'warehouse') }}">Создайте склад</a>, затем <a href="{{ url('places_new', 'store') }}">магазин</a> и подключите его к складу.</li>
-  <li>Добавьте складу и магазину вход: у каждого будет свой логин и пароль.</li>
-  <li><a href="{{ url('products_new') }}">Заведите товары</a> и <a href="{{ url('receipts_new') }}">оформите приход</a> на склад.</li>
-  <li>Установите кассу на компьютер магазина и войдите под логином магазина.</li>
+<section><h2>{{ _("С чего начать") }}</h2><ol class="steps" style="margin-top:var(--space-sm)">
+  <li>{{ _html('<a href="{warehouse}">Создайте склад</a>, затем <a href="{store}">магазин</a> и подключите его к складу.', warehouse=url('places_new', 'warehouse'), store=url('places_new', 'store')) }}</li>
+  <li>{{ _("Добавьте складу и магазину вход: у каждого будет свой логин и пароль.") }}</li>
+  <li>{{ _html('<a href="{products}">Заведите товары</a> и <a href="{receipt}">оформите приход</a> на склад.', products=url('products_new'), receipt=url('receipts_new')) }}</li>
+  <li>{{ _("Установите кассу на компьютер магазина и войдите под логином магазина.") }}</li>
 </ol></section>
 {% else %}
-{% if negative_count %}<p class="note warn">Отрицательный остаток у {{ negative_count }} позиций: на кассе продали больше, чем числилось. <a href="{{ url('stock') }}?state=minus">Посмотреть</a></p>{% endif %}
+{% if negative_count %}<p class="note warn">{{ _("Отрицательный остаток у {count} позиций: на кассе продали больше, чем числилось.", count=negative_count) }} <a href="{{ url('stock') }}?state=minus">{{ _("Посмотреть") }}</a></p>{% endif %}
 {% include "cabinet/_totals.html" %}
-<section class="section">{% with caption="Продажи по дням, 30 дней" %}{% include "cabinet/_chart.html" %}{% endwith %}</section>
-<section class="section"><h2>Магазины</h2>
-  {% if stores %}<div class="scroll"><table><thead><tr><th>Магазин</th><th class="num">Касс</th><th class="num">Сегодня</th><th class="num">7 дней</th><th class="num">30 дней</th></tr></thead>
+<section class="section">{% with caption=_("Продажи по дням, 30 дней") %}{% include "cabinet/_chart.html" %}{% endwith %}</section>
+<section class="section"><h2>{{ _("Магазины") }}</h2>
+  {% if stores %}<div class="scroll"><table><thead><tr><th>{{ _("Магазин") }}</th><th class="num">{{ _("Касс") }}</th><th class="num">{{ _("Сегодня") }}</th><th class="num">{{ _("7 дней") }}</th><th class="num">{{ _("30 дней") }}</th></tr></thead>
   <tbody>{% for s in stores %}<tr><td><a href="{{ url('sales') }}?store={{ s.place.id }}&amp;days=30">{{ s.place.name }}</a></td><td class="num">{{ s.place.kassas }}</td>{% for r in s.revenue %}<td class="num">{{ r|rounded }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
-  {% else %}<p class="muted">Магазинов пока нет. <a href="{{ url('places_new', 'store') }}">Создать</a></p>{% endif %}
+  {% else %}<p class="muted">{{ _("Магазинов пока нет.") }} <a href="{{ url('places_new', 'store') }}">{{ _("Создать") }}</a></p>{% endif %}
 </section>
 <div class="section cols">
-  <section><h2 style="margin-bottom:var(--space-sm)">Заявки ждут отгрузки</h2>{% if to_ship %}{% with items=to_ship %}{% include "cabinet/_transfer_rows.html" %}{% endwith %}{% else %}<p class="muted">Новых заявок нет.</p>{% endif %}</section>
+  <section><h2 style="margin-bottom:var(--space-sm)">{{ _("Заявки ждут отгрузки") }}</h2>{% if to_ship %}{% with items=to_ship %}{% include "cabinet/_transfer_rows.html" %}{% endwith %}{% else %}<p class="muted">{{ _("Новых заявок нет.") }}</p>{% endif %}</section>
   {% include "cabinet/_low.html" %}
 </div>
 {% endif %}

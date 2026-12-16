@@ -138,7 +138,7 @@ fn parse_items(conn: &mut PgConnection, company_id: i64, raw: &Value) -> AppResu
         let price = parse_money(py::get(row, "price"), "Цена")?;
         let total = parse_money(py::get(row, "total"), "Сумма")?;
         if total > num::quantize_half_up(price * qty, num::MONEY_DP) {
-            return op(format!("«{}»: сумма больше, чем цена на количество.", product.name));
+            return op(format!("«{name}»: сумма больше, чем цена на количество.", name = product.name));
         }
         let name = py::get(row, "name");
         let name = if py::truthy(name) { py::str_of(name) } else { product.name.clone() };
@@ -189,14 +189,19 @@ fn check_return(conn: &mut PgConnection, origin: &Sale, items: &mut [NewItem], t
         let rest = left.entry(item.product_id).or_default();
         *rest -= item.qty;
         if *rest < Decimal::ZERO {
-            return op(format!("«{}»: по чеку №{} можно вернуть меньше, чем {}.", item.name, origin.number, num::fmt(item.qty)));
+            return op(format!(
+                "«{name}»: по чеку №{number} можно вернуть меньше, чем {qty}.",
+                name = item.name,
+                number = origin.number,
+                qty = num::fmt(item.qty)
+            ));
         }
         if let Some(cost) = costs.get(&item.product_id) {
             item.cost = *cost;
         }
     }
     if total > paid_left {
-        return op(format!("Сумма возврата больше остатка по чеку №{}.", origin.number));
+        return op(format!("Сумма возврата больше остатка по чеку №{number}.", number = origin.number));
     }
     Ok(())
 }

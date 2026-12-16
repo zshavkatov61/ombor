@@ -1,7 +1,7 @@
-{% extends "cabinet/base.html" %}{% block title %}{{ doc.kind }} №{{ doc.number }}{% endblock %}
+{% extends "cabinet/base.html" %}{% block title %}{{ doc.kind|t }} №{{ doc.number }}{% endblock %}
 {% block content %}
-<div class="head"><h1>{{ doc.kind }} №{{ doc.number }}</h1></div>
-<dl class="facts"><dt>Где</dt><dd>{{ doc.location }}</dd><dt>Когда</dt><dd>{{ doc.created_at|date("j E Y, H:i") }}, {{ doc.created_by }}</dd>{% if doc.approved_by %}<dt>Подтвердил менеджер</dt><dd>{{ doc.approved_by }}</dd>{% endif %}{% if doc.reason %}<dt>Причина</dt><dd>{{ doc.reason }}</dd>{% endif %}</dl>
-<div class="scroll"><table><thead><tr><th>Товар</th><th class="num">Числилось</th><th class="num">Изменение</th><th class="num">Стало</th></tr></thead>
-<tbody>{% for i in items %}<tr><td>{{ i.product }}<span class="sub">{{ i.unit }}</span></td><td class="num">{{ i.before|cab_qty }}</td><td class="num">{% if i.positive %}+{% endif %}{{ i.delta|cab_qty }}</td><td class="num">{{ i.after|cab_qty }}</td></tr>{% endfor %}</tbody></table></div>
+<div class="head"><h1>{{ doc.kind|t }} №{{ doc.number }}</h1></div>
+<dl class="facts"><dt>{{ _("Где") }}</dt><dd>{{ doc.location }}</dd><dt>{{ _("Когда") }}</dt><dd>{{ doc.created_at|date("j E Y, H:i") }}, {{ doc.created_by }}</dd>{% if doc.approved_by %}<dt>{{ _("Подтвердил менеджер") }}</dt><dd>{{ doc.approved_by }}</dd>{% endif %}{% if doc.reason %}<dt>{{ _("Причина") }}</dt><dd>{{ doc.reason }}</dd>{% endif %}</dl>
+<div class="scroll"><table><thead><tr><th>{{ _("Товар") }}</th><th class="num">{{ _("Числилось") }}</th><th class="num">{{ _("Изменение") }}</th><th class="num">{{ _("Стало") }}</th></tr></thead>
+<tbody>{% for i in items %}<tr><td>{{ i.product }}<span class="sub">{{ i.unit|t }}</span></td><td class="num">{{ i.before|cab_qty }}</td><td class="num">{% if i.positive %}+{% endif %}{{ i.delta|cab_qty }}</td><td class="num">{{ i.after|cab_qty }}</td></tr>{% endfor %}</tbody></table></div>
 {% endblock %}

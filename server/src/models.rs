@@ -115,6 +115,8 @@ pub struct User {
     pub role: String,
     /// Менеджер склада или магазина: добавляет и списывает товар в программе своего места.
     pub is_manager: bool,
+    /// Язык кабинета (код из i18n::Locale); пусто — по cookie и языку браузера.
+    pub language: String,
 }
 
 impl User {

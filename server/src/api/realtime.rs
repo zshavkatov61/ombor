@@ -212,16 +212,20 @@ async fn answer(state: AppState, headers: HeaderMap, peer: Option<SocketAddr>, t
     }
     // id и тело забираются из сообщения, а не копируются: в теле бывают мегабайты чеков.
     let id = message.remove("id").unwrap_or(Value::Null);
+    // Ответы до dispatch переводятся здесь, остальные — в dispatch, по тем же заголовкам.
+    let locale = crate::i18n::from_api(&headers);
     let mut call = match call_of(message, &headers, peer) {
         Ok(call) => call,
-        Err(reply) => return Outcome::Answer(id, reply),
+        Err(reply) => return Outcome::Answer(id, reply.localize(locale, false)),
     };
     call.budget = ticket;
     // Своя задача: паника в обработчике не теряет id ответа.
     match tokio::spawn(async move { dispatch(&state, call).await }).await {
         Ok(reply) => Outcome::Answer(id, reply),
         // Как исключение в dispatch() Django.
-        Err(_) => Outcome::Answer(id, Reply::error(StatusCode::INTERNAL_SERVER_ERROR, "Ошибка на сервере.")),
+        Err(_) => {
+            Outcome::Answer(id, Reply::error(StatusCode::INTERNAL_SERVER_ERROR, "Ошибка на сервере.").localize(locale, false))
+        }
     }
 }
 

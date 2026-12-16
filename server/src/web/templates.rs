@@ -88,7 +88,15 @@ fn date_filter(value: Value, format: Option<String>) -> Result<String, Error> {
         return Ok(String::new());
     }
     let text = value.to_string();
-    let format = format.unwrap_or_else(|| "d.m.Y H:i".into());
+    let mut format = format.unwrap_or_else(|| "d.m.Y H:i".into());
+    // По-узбекски число и месяц пишутся через дефис: «14-dekabr». По-английски в списках без
+    // года месяц короткий («17 Dec, 02:31»): полное название не влезает в узкие столбцы дат.
+    let locale = crate::i18n::current();
+    if locale.is_uzbek() {
+        format = format.replace("j E", "j-E");
+    } else if locale == crate::i18n::Locale::En && !format.contains(['Y', 'y']) {
+        format = format.replace('E', "N");
+    }
     if let Some(moment) = time::parse_aware(&text) {
         return Ok(django_format(&time::local(moment).naive_local(), &format));
     }
@@ -99,6 +107,7 @@ fn date_filter(value: Value, format: Option<String>) -> Result<String, Error> {
 }
 
 /// Подмножество форматов Django: d, j, m, n, Y, y, H, G, i, s, E (месяц в родительном падеже), N.
+/// Названия месяцев на языке запроса (кабинет); у админки язык не выбран, она остаётся русской.
 pub fn django_format(moment: &chrono::NaiveDateTime, format: &str) -> String {
     use chrono::{Datelike, Timelike};
     const GENITIVE: [&str; 12] =
@@ -124,8 +133,8 @@ pub fn django_format(moment: &chrono::NaiveDateTime, format: &str) -> String {
             'G' => out.push_str(&moment.hour().to_string()),
             'i' => out.push_str(&format!("{:02}", moment.minute())),
             's' => out.push_str(&format!("{:02}", moment.second())),
-            'E' => out.push_str(GENITIVE[moment.month0() as usize]),
-            'N' => out.push_str(SHORT[moment.month0() as usize]),
+            'E' => out.push_str(crate::i18n::tr(GENITIVE[moment.month0() as usize])),
+            'N' => out.push_str(crate::i18n::tr(SHORT[moment.month0() as usize])),
             other => out.push(other),
         }
     }

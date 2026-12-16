@@ -1,8 +1,8 @@
 
 <figure class="chart" style="margin:0">
-  <figcaption class="peak">{{ caption }}. Верхняя граница: {{ chart|peak|rounded }} сум</figcaption>
+  <figcaption class="peak">{{ caption }}. {{ _("Верхняя граница: {amount} сум", amount=chart|peak|rounded) }}</figcaption>
   <div class="plot">
-    {% for d in chart %}<div class="day" tabindex="0" aria-label="{{ d.day|date('j E') }}: {{ d.revenue|rounded }} сум"><i style="height:{{ d.percent }}%"></i><span class="tip">{{ d.day|date("j E") }}: {{ d.revenue|rounded }} сум</span></div>{% endfor %}
+    {% for d in chart %}<div class="day" tabindex="0" aria-label="{{ d.day|date('j E') }}: {{ _("{amount} сум", amount=d.revenue|rounded) }}"><i style="height:{{ d.percent }}%"></i><span class="tip">{{ d.day|date("j E") }}: {{ _("{amount} сум", amount=d.revenue|rounded) }}</span></div>{% endfor %}
   </div>
   <div class="ends"><span>{{ chart[0].day|date("j E") }}</span><span>{% with last=chart|last %}{{ last.day|date("j E") }}{% endwith %}</span></div>
 </figure>

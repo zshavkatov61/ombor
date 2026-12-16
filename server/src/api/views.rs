@@ -200,7 +200,10 @@ fn issue(conn: &mut PgConnection, headers: &HeaderMap, peer: Option<SocketAddr>,
         .select((Location::as_select(), Company::as_select()))
         .first(conn)?;
     if !place.is_active || !company.is_active {
-        return Ok(Reply::error(StatusCode::FORBIDDEN, format!("{} закрыт.", display(place.kind_label(), &place.kind))));
+        return Ok(Reply::error(
+            StatusCode::FORBIDDEN,
+            format!("{kind} закрыт.", kind = display(place.kind_label(), &place.kind)),
+        ));
     }
     let uuid = entry.uuid?;
     let name = if !entry.device_name.is_empty() {
@@ -895,7 +898,7 @@ fn add_product(conn: &mut PgConnection, call: &Call, session: &Session) -> AppRe
             let codes = barcodes(conn, &[taken.id])?.remove(&taken.id).unwrap_or_default();
             return Ok(Reply::json(
                 StatusCode::CONFLICT,
-                json!({"error": format!("Штрихкод уже у товара «{}».", taken.name), "product": product_json(&taken, codes)}),
+                json!({"error": format!("Штрихкод уже у товара «{name}».", name = taken.name), "product": product_json(&taken, codes)}),
             ));
         }
     }
@@ -1092,7 +1095,10 @@ async fn adjust_confirmed(state: &AppState, context: &Context, call: Call) -> Ap
     context.limits.reset(&ip, &username);
     let place = &session.location;
     if !stock::is_manager_of(&approver, place) {
-        return Ok(Reply::error(StatusCode::FORBIDDEN, format!("{} не менеджер «{}».", approver.display_name(), place.name)));
+        return Ok(Reply::error(
+            StatusCode::FORBIDDEN,
+            format!("{user} не менеджер «{place}».", user = approver.display_name(), place = place.name),
+        ));
     }
     state.db.run(move |conn| make_adjustment(conn, &session, &order, Some(&approver))).await
 }
@@ -1128,8 +1134,8 @@ fn prepare_adjustment(conn: &mut PgConnection, call: &Call) -> AppResult<Step> {
     }
     if !stock::has_manager(conn, place)? {
         let text = format!(
-            "Добавлять и списывать товар может только менеджер. У «{}» менеджера нет: обратитесь к администраторам.",
-            place.name
+            "Добавлять и списывать товар может только менеджер. У «{place}» менеджера нет: обратитесь к администраторам.",
+            place = place.name
         );
         return Ok(Step::Done(Reply::error(StatusCode::FORBIDDEN, text)));
     }
@@ -1243,7 +1249,7 @@ fn new_password_problems(password: &str, username: &str) -> Vec<String> {
         return vec!["Введите новый пароль.".into()];
     }
     if password.chars().count() > profile::MAX_PASSWORD {
-        return vec![format!("Новый пароль слишком длинный: не больше {} символов.", profile::MAX_PASSWORD)];
+        return vec![format!("Новый пароль слишком длинный: не больше {limit} символов.", limit = profile::MAX_PASSWORD)];
     }
     let mut problems = Vec::new();
     if password.contains('\0') {

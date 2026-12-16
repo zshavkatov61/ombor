@@ -75,7 +75,7 @@ pub struct Web {
 
 /// Значение cookie. Из повторов берётся последнее, как parse_cookie в Django: cookie,
 /// подброшенная с поддомена с длинным Path, приходит первой и не побеждает.
-fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+pub fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -244,6 +244,10 @@ impl Web {
             })
             .await?;
         if let Some((data, user)) = found {
+            // Выбранный пользователем язык важнее cookie и браузера (вне кабинета ничего не меняет).
+            if let Some(user) = &user {
+                crate::i18n::adopt(&user.language);
+            }
             self.session_key = Some(key);
             self.session = data;
             self.user = user;
@@ -361,6 +365,7 @@ impl Web {
         self.session_key = Some(key);
         self.session = data;
         self.user = Some(user.clone());
+        crate::i18n::adopt(&user.language);
         Ok(())
     }
 

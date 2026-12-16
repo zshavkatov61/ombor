@@ -8,6 +8,10 @@
 //! Порядок проверок как у DRF: сначала вход по токену (401), потом метод (405), потом сам
 //! обработчик (там проверка «только магазин / только склад» и разбор тела). Раньше всех
 //! только слишком большое тело (413): его не читают и не разбирают (см. [`budget`]).
+//!
+//! Язык: касса шлёт Accept-Language (ru, en, uz, uz-Cyrl, uz-new) с каждым запросом и при
+//! рукопожатии сокета. Тексты ответа (error, detail, подписи *_label, ошибки записей обмена)
+//! переводятся в [`dispatch`] для обоих каналов; без заголовка — по-русски, как раньше.
 
 pub mod auth;
 pub mod budget;
@@ -30,6 +34,7 @@ use crate::app::{AppState, BODY_LIMIT};
 use crate::auth::limits::Limits;
 use crate::config::Config;
 use crate::error::AppError;
+use crate::i18n::{self, Locale};
 use budget::Ticket;
 
 pub const PREFIX: &str = "/api/v1/";
@@ -239,8 +244,17 @@ impl Reply {
         Reply { status, body: Some(body), challenge }
     }
 
+    /// Тексты ответа на языке кассы (i18n::localize_json); у русского ничего не меняется.
+    /// sync: ответ обмена чеками, где ошибки записей лежат по их uuid.
+    pub fn localize(mut self, locale: Locale, sync: bool) -> Reply {
+        if let Some(body) = &mut self.body {
+            i18n::localize_json(locale, body, sync);
+        }
+        self
+    }
+
     /// Ответ HTTP с заголовками, которые ставили DRF и middleware Django.
-    fn into_http(self, route: &Route) -> Response {
+    fn into_http(self, route: &Route, locale: Locale) -> Response {
         let mut response = match &self.body {
             Some(body) => {
                 let mut response = (self.status, drf::render(body)).into_response();
@@ -256,7 +270,7 @@ impl Reply {
         }
         headers.insert(header::VARY, HeaderValue::from_static("Accept, Accept-Language, Cookie, origin"));
         headers.insert(header::ALLOW, HeaderValue::from_static(route.allow()));
-        headers.insert(header::CONTENT_LANGUAGE, HeaderValue::from_static("ru"));
+        headers.insert(header::CONTENT_LANGUAGE, HeaderValue::from_static(locale.code()));
         response
     }
 }
@@ -272,6 +286,11 @@ pub struct Context {
 /// одном соединении без общей транзакции: каждая запись фиксируется сама, как autocommit
 /// Django, а транзакции открывают те места, где в Django был transaction.atomic.
 pub async fn dispatch(state: &AppState, call: Call) -> Reply {
+    let (locale, sync) = (i18n::from_api(&call.headers), call.route == Route::Sync);
+    answer(state, call).await.localize(locale, sync)
+}
+
+async fn answer(state: &AppState, call: Call) -> Reply {
     let context = Context { config: state.config.clone(), limits: state.limits.clone() };
     // Вход считает пароль (PBKDF2) без соединения с базой: иначе поток входов с выдуманными
     // логинами занял бы весь пул, и кассы не смогли бы ни отправить чеки, ни взять остатки.
@@ -334,7 +353,8 @@ async fn http(State(state): State<AppState>, request: Request) -> Response {
         }
     }
     call.budget = ticket;
-    dispatch(&state, call).await.into_http(&route)
+    let locale = i18n::from_api(&call.headers);
+    dispatch(&state, call).await.into_http(&route, locale)
 }
 
 /// Нет такого адреса API: тот же ответ, что у общего fallback в app.rs.

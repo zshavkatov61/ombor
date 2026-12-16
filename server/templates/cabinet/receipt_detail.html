@@ -1,9 +1,9 @@
-{% extends "cabinet/base.html" %}{% block title %}Приход №{{ receipt.number }}{% endblock %}
+{% extends "cabinet/base.html" %}{% block title %}{{ _("Приход №{number}", number=receipt.number) }}{% endblock %}
 {% block content %}
-<div class="head"><h1>Приход №{{ receipt.number }}{% if receipt.canceled %} <span class="tag off">Отменён</span>{% endif %}</h1></div>
-<dl class="facts"><dt>Склад</dt><dd>{{ receipt.warehouse }}</dd>{% if receipt.supplier %}<dt>Поставщик</dt><dd>{{ receipt.supplier }}</dd>{% endif %}<dt>Оформлен</dt><dd>{{ receipt.created_at|date("j E Y, H:i") }}, {{ receipt.created_by }}</dd>{% if receipt.comment %}<dt>Комментарий</dt><dd>{{ receipt.comment }}</dd>{% endif %}</dl>
-<div class="scroll"><table><thead><tr><th>Товар</th><th class="num">Количество</th><th class="num">Цена</th><th class="num">Сумма</th></tr></thead>
-<tbody>{% for i in items %}<tr><td>{{ i.product }}</td><td class="num">{{ i.qty|cab_qty }} {{ i.unit }}</td><td class="num">{{ i.cost|cab_money }}</td><td class="num">{{ i.total|cab_money }}</td></tr>{% endfor %}</tbody>
-<tfoot><tr><td colspan="3">Итого</td><td class="num">{{ total|cab_money }}</td></tr></tfoot></table></div>
-{% if not receipt.canceled %}<details class="section danger"><summary>Отменить приход</summary><form method="post" action="{{ url('receipts_cancel', receipt.id) }}"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}"><p style="margin-bottom:var(--space-sm)">Весь товар из этого прихода спишется со склада. Если часть уже отгрузили, отменить не получится.</p><button class="btn" type="submit">Да, отменить приход</button></form></details>{% endif %}
+<div class="head"><h1>{{ _("Приход №{number}", number=receipt.number) }}{% if receipt.canceled %} <span class="tag off">{{ _("Отменён") }}</span>{% endif %}</h1></div>
+<dl class="facts"><dt>{{ _("Склад") }}</dt><dd>{{ receipt.warehouse }}</dd>{% if receipt.supplier %}<dt>{{ _("Поставщик") }}</dt><dd>{{ receipt.supplier }}</dd>{% endif %}<dt>{{ _("Оформлен") }}</dt><dd>{{ receipt.created_at|date("j E Y, H:i") }}, {{ receipt.created_by }}</dd>{% if receipt.comment %}<dt>{{ _("Комментарий") }}</dt><dd>{{ receipt.comment }}</dd>{% endif %}</dl>
+<div class="scroll"><table><thead><tr><th>{{ _("Товар") }}</th><th class="num">{{ _("Количество") }}</th><th class="num">{{ _("Цена") }}</th><th class="num">{{ _("Сумма") }}</th></tr></thead>
+<tbody>{% for i in items %}<tr><td>{{ i.product }}</td><td class="num">{{ i.qty|cab_qty }} {{ i.unit|t }}</td><td class="num">{{ i.cost|cab_money }}</td><td class="num">{{ i.total|cab_money }}</td></tr>{% endfor %}</tbody>
+<tfoot><tr><td colspan="3">{{ _("Итого") }}</td><td class="num">{{ total|cab_money }}</td></tr></tfoot></table></div>
+{% if not receipt.canceled %}<details class="section danger"><summary>{{ _("Отменить приход") }}</summary><form method="post" action="{{ url('receipts_cancel', receipt.id) }}"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}"><p style="margin-bottom:var(--space-sm)">{{ _("Весь товар из этого прихода спишется со склада. Если часть уже отгрузили, отменить не получится.") }}</p><button class="btn" type="submit">{{ _("Да, отменить приход") }}</button></form></details>{% endif %}
 {% endblock %}

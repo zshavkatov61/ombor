@@ -1,9 +1,10 @@
-{% extends "cabinet/base.html" %}{% block title %}Регистрация{% endblock %}
+{% extends "cabinet/base.html" %}{% block title %}{{ _("Регистрация") }}{% endblock %}
 {% block page %}<main class="entry">
-  <div><h1>Новая компания</h1><p class="muted">Склады, магазины и их входы вы создадите сами после регистрации.</p></div>
+  <div><h1>{{ _("Новая компания") }}</h1><p class="muted">{{ _("Склады, магазины и их входы вы создадите сами после регистрации.") }}</p></div>
   <form class="form" method="post"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}">
     {% for field in form.fields %}{% include "cabinet/_field.html" %}{% endfor %}
-    <button class="btn primary" type="submit">Зарегистрировать</button>
+    <button class="btn primary" type="submit">{{ _("Зарегистрировать") }}</button>
   </form>
-  <p class="muted">Уже есть аккаунт? <a href="{{ url('login') }}">Войти</a></p>
-</main>{% endblock %}
+  <p class="muted">{{ _("Уже есть аккаунт?") }} <a href="{{ url('login') }}">{{ _("Войти") }}</a></p>
+</main>
+{% with lang_class="entry-lang" %}{% include "cabinet/_language.html" %}{% endwith %}{% endblock %}

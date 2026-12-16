@@ -92,16 +92,18 @@ impl Db {
         Ok(self.pool.get()?)
     }
 
-    /// Выполняет работу с базой в потоке spawn_blocking.
+    /// Выполняет работу с базой в потоке spawn_blocking. Язык запроса (i18n::current) едет
+    /// с работой: формы и подписи, собранные внутри, выходят на языке кабинета.
     pub async fn run<T, F>(&self, work: F) -> Result<T, AppError>
     where
         F: FnOnce(&mut PgConnection) -> Result<T, AppError> + Send + 'static,
         T: Send + 'static,
     {
         let pool = self.pool.clone();
+        let locale = crate::i18n::current();
         tokio::task::spawn_blocking(move || {
             let mut conn = pool.get()?;
-            work(&mut conn)
+            crate::i18n::with(locale, || work(&mut conn))
         })
         .await
         .map_err(|e| AppError::Internal(anyhow::anyhow!("задача базы прервалась: {e}")))?
@@ -162,8 +164,11 @@ fn migrate_locked(conn: &mut PgConnection) -> Result<Vec<String>, AppError> {
 
 /// Миграции сервера после BASELINE и по одному столбцу, который каждая добавляет. Новой
 /// миграции нужна строка здесь, а её DDL — с IF NOT EXISTS.
-const SERVER_MIGRATIONS: &[(&str, &str, &str)] =
-    &[("20261216000000", "users_user", "is_manager"), ("20261216100000", "releases_kassarelease", "app")];
+const SERVER_MIGRATIONS: &[(&str, &str, &str)] = &[
+    ("20261216000000", "users_user", "is_manager"),
+    ("20261216100000", "releases_kassarelease", "app"),
+    ("20261217000000", "users_user", "language"),
+];
 
 /// Копия старой базы, восстановленная поверх нашей, приносит таблицы без новых столбцов, а отметки
 /// в __diesel_schema_migrations (её в копии нет) остаются: сервер запустился бы «здоровым» и падал

@@ -180,7 +180,7 @@ pub async fn places(mut web: Web, body: Bytes) -> Response {
             {
                 return Ok(Outcome::Done {
                     level: "success",
-                    message: format!("Вход «{}» создан.", user.username),
+                    message: format!("Вход «{login}» создан.", login = user.username),
                     to: path("places", &[]),
                 });
             }
@@ -276,7 +276,7 @@ fn candidates(conn: &mut PgConnection, company_id: i64, kind: &str, linked: &[i6
 
 /// Название места в списках связей: закрытое помечено, чтобы было видно, почему связь не работает.
 fn link_label(place: &Location) -> String {
-    if place.is_active { place.name.clone() } else { format!("{} (закрыт)", place.name) }
+    if place.is_active { place.name.clone() } else { format!("{name} (закрыт)", name = place.name) }
 }
 
 /// Связанные места: у магазина его склады, у склада его магазины.
@@ -485,7 +485,7 @@ pub async fn place_new(mut web: Web, Path(kind): Path<String>, body: Bytes) -> R
             {
                 return Ok(Outcome::Done {
                     level: "success",
-                    message: format!("«{}» создан. Теперь добавьте вход для сотрудника.", place.name),
+                    message: format!("«{name}» создан. Теперь добавьте вход для сотрудника.", name = place.name),
                     to: path("places_detail", &[&place.id]),
                 });
             }
@@ -548,7 +548,7 @@ pub async fn place_detail(mut web: Web, Path(pk): Path<String>, body: Bytes) -> 
                 {
                     return Ok(Outcome::Done {
                         level: "success",
-                        message: format!("Вход «{}» создан.", user.username),
+                        message: format!("Вход «{login}» создан.", login = user.username),
                         to: back,
                     });
                 }
@@ -633,7 +633,8 @@ pub async fn user_password(mut web: Web, Path(pk): Path<String>, body: Bytes) ->
                     sessions::end_everywhere(conn, &target)?;
                     Ok(())
                 })?;
-                let message = format!("Пароль «{}» изменён. Все его сессии завершены, войти нужно заново.", target.username);
+                let message =
+                    format!("Пароль «{login}» изменён. Все его сессии завершены, войти нужно заново.", login = target.username);
                 if target.id == me {
                     return Ok(Outcome::Relogin { message });
                 }
@@ -679,7 +680,11 @@ pub async fn user_toggle(mut web: Web, Path(pk): Path<String>, body: Bytes) -> R
             })?;
             Ok(Outcome::Done {
                 level: "success",
-                message: format!("Вход «{}» {}.", target.username, if active { "включён" } else { "отключён" }),
+                message: if active {
+                    format!("Вход «{login}» включён.", login = target.username)
+                } else {
+                    format!("Вход «{login}» отключён.", login = target.username)
+                },
                 to: back_to(&target),
             })
         })
@@ -715,9 +720,9 @@ pub async fn user_manager(mut web: Web, Path(pk): Path<String>, body: Bytes) -> 
             // Права проверяются при каждом запросе программы, поэтому сессии не трогаем.
             diesel::update(users_user::table.find(target.id)).set(users_user::is_manager.eq(manager)).execute(conn)?;
             let message = if manager {
-                format!("«{}» теперь менеджер: добавляет и списывает товар в программе.", target.display_name())
+                format!("«{name}» теперь менеджер: добавляет и списывает товар в программе.", name = target.display_name())
             } else {
-                format!("«{}» больше не менеджер.", target.display_name())
+                format!("«{name}» больше не менеджер.", name = target.display_name())
             };
             Ok(Outcome::Done { level: "success", message, to: back_to(&target) })
         })
@@ -760,7 +765,11 @@ pub async fn device_toggle(mut web: Web, Path(pk): Path<String>, body: Bytes) ->
             })?;
             Ok(Outcome::Done {
                 level: "success",
-                message: format!("{} {}.", device.name, if active { "подключена" } else { "отключена" }),
+                message: if active {
+                    format!("{name} подключена.", name = device.name)
+                } else {
+                    format!("{name} отключена.", name = device.name)
+                },
                 to: path("places_detail", &[&device.location_id]),
             })
         })

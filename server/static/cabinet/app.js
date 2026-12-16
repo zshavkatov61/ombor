@@ -1,3 +1,7 @@
+// Тексты для скрипта на языке страницы (base.html); без перевода — русский ключ.
+const texts = JSON.parse(document.getElementById("cabinet-i18n")?.textContent || "{}");
+const tr = (text) => texts[text] ?? text;
+
 // Меню на узких экранах
 const side = document.querySelector(".side");
 document.querySelector(".menu-toggle")?.addEventListener("click", (e) => {
@@ -112,13 +116,13 @@ if (editor) {
       showStock(row, product);
       const initial = values.qty ?? (zero ? "" : "1");
       const qty = cell(row, "num");
-      qty.append(input("qty", initial, `Количество: ${product.name}`, product.whole ? "1" : "0.001"), ` ${product.unit}`);
+      qty.append(input("qty", initial, `${tr("Количество")}: ${product.name}`, product.whole ? "1" : "0.001"), ` ${product.unit}`);
       if (cost) {
-        cell(row, "num").append(input("cost", values.cost ?? product.cost, `Цена: ${product.name}`, "0.01"));
+        cell(row, "num").append(input("cost", values.cost ?? product.cost, `${tr("Цена")}: ${product.name}`, "0.01"));
         cell(row, "num").dataset.sum = "";
       }
       const remove = document.createElement("button");
-      Object.assign(remove, { type: "button", className: "link", textContent: "Убрать" });
+      Object.assign(remove, { type: "button", className: "link", textContent: tr("Убрать") });
       remove.addEventListener("click", () => { row.remove(); refresh(); search.focus(); });
       cell(row, "num").append(remove);
     }
@@ -145,7 +149,7 @@ if (editor) {
     if (!hits.length) {
       const li = document.createElement("li");
       li.className = "empty-hit";
-      li.textContent = "Ничего не нашлось";
+      li.textContent = tr("Ничего не нашлось");
       list.append(li);
     }
     list.hidden = false;
@@ -172,7 +176,7 @@ if (editor) {
       return true;
     } catch {
       hits = [];
-      list.replaceChildren(Object.assign(document.createElement("li"), { className: "empty-hit", textContent: "Нет связи с сервером, попробуйте ещё раз" }));
+      list.replaceChildren(Object.assign(document.createElement("li"), { className: "empty-hit", textContent: tr("Нет связи с сервером, попробуйте ещё раз") }));
       list.hidden = false;
       return false;
     }

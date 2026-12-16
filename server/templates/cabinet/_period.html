@@ -1,8 +1,8 @@
-<div class="tabs" role="group" aria-label="Период">
-  <a href="{{ query(days=1, from='', to='', page='') }}"{% if days == 1 %} aria-current="true"{% endif %}>Сегодня</a>
-  <a href="{{ query(days=7, from='', to='', page='') }}"{% if days == 7 %} aria-current="true"{% endif %}>7 дней</a>
-  <a href="{{ query(days=30, from='', to='', page='') }}"{% if days == 30 %} aria-current="true"{% endif %}>30 дней</a>
+<div class="tabs" role="group" aria-label="{{ _("Период") }}">
+  <a href="{{ query(days=1, from='', to='', page='') }}"{% if days == 1 %} aria-current="true"{% endif %}>{{ _("Сегодня") }}</a>
+  <a href="{{ query(days=7, from='', to='', page='') }}"{% if days == 7 %} aria-current="true"{% endif %}>{{ _("7 дней") }}</a>
+  <a href="{{ query(days=30, from='', to='', page='') }}"{% if days == 30 %} aria-current="true"{% endif %}>{{ _("30 дней") }}</a>
 </div>
-<input type="date" name="from" value="{{ period.first|date('Y-m-d') }}" aria-label="С даты">
-<input type="date" name="to" value="{{ period.last|date('Y-m-d') }}" aria-label="По дату">
+<input type="date" name="from" value="{{ period.first|date('Y-m-d') }}" aria-label="{{ _("С даты") }}">
+<input type="date" name="to" value="{{ period.last|date('Y-m-d') }}" aria-label="{{ _("По дату") }}">
 

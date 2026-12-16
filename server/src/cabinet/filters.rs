@@ -13,6 +13,7 @@ use rust_decimal::{Decimal, RoundingStrategy};
 
 use super::pyfmt::{escape, urlencode};
 use super::urls;
+use crate::i18n::{self, Locale};
 use crate::time::{self, Moment};
 
 pub fn register(env: &mut Environment<'static>) {
@@ -152,18 +153,6 @@ fn naturaltime(value: Value) -> String {
     }
 }
 
-/// Форма слова по числу (правило множественного числа русского перевода Django).
-fn plural(n: i64, forms: [&str; 3]) -> &str {
-    let (n10, n100) = (n % 10, n % 100);
-    if n10 == 1 && n100 != 11 {
-        forms[0]
-    } else if (2..=4).contains(&n10) && !(12..=14).contains(&n100) {
-        forms[1]
-    } else {
-        forms[2]
-    }
-}
-
 const YEAR: [&str; 3] = ["год", "года", "лет"];
 const MONTH: [&str; 3] = ["месяц", "месяца", "месяцев"];
 const WEEK: [&str; 3] = ["неделю", "недели", "недель"];
@@ -172,20 +161,21 @@ const HOUR: [&str; 3] = ["час", "часа", "часов"];
 const MINUTE: [&str; 3] = ["минуту", "минуты", "минут"];
 const SECOND: [&str; 3] = ["секунду", "секунды", "секунд"];
 
-/// «5 минут»: число и слово через неразрывный пробел (avoid_wrapping).
-fn amount(n: i64, forms: [&str; 3]) -> String {
-    format!("{n}\u{a0}{}", plural(n, forms))
+/// «5 минут»: число и слово через неразрывный пробел (avoid_wrapping). Форма слова по
+/// правилам языка: у русского три, у английского две, у узбекского одна (i18n::plural).
+fn amount(locale: Locale, n: i64, forms: [&'static str; 3]) -> String {
+    format!("{n}\u{a0}{}", i18n::plural(locale, n, forms))
 }
 
 /// MONTHS_DAYS из django.utils.timesince: февраль всегда 28.
 const MONTHS_DAYS: [u32; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
 /// django.utils.timesince.timesince(d, now) с глубиной 2: «1 год, 2 месяца».
-fn timesince(d: Moment, now: Moment) -> String {
+fn timesince(locale: Locale, d: Moment, now: Moment) -> String {
     // since = delta.days * 86400 + delta.seconds: целые секунды с округлением вниз.
     let since = (now - d).num_microseconds().map_or(i64::MAX, |micros| micros.div_euclid(1_000_000));
     if since <= 0 {
-        return amount(0, MINUTE);
+        return amount(locale, 0, MINUTE);
     }
     let mut total_months = (now.year() - d.year()) as i64 * 12 + (now.month() as i64 - d.month() as i64);
     if d.day() > now.day() || (d.day() == now.day() && d.time() > now.time()) {
@@ -217,41 +207,44 @@ fn timesince(d: Moment, now: Moment) -> String {
     }
     let names = [YEAR, MONTH, WEEK, DAY, HOUR, MINUTE];
     let Some(first) = partials.iter().position(|v| *v != 0) else {
-        return amount(0, MINUTE);
+        return amount(locale, 0, MINUTE);
     };
     let mut parts = Vec::new();
     for i in first..(first + 2).min(partials.len()) {
         if partials[i] == 0 {
             break;
         }
-        parts.push(amount(partials[i], names[i]));
+        parts.push(amount(locale, partials[i], names[i]));
     }
     parts.join(", ")
 }
 
-/// NaturalTimeFormatter.string_for(value) при текущем времени now (оба в UTC, как из базы).
+/// NaturalTimeFormatter.string_for(value) при текущем времени now (оба в UTC, как из базы),
+/// на языке запроса.
 pub fn natural_time(value: Moment, now: Moment) -> String {
+    natural_time_in(i18n::current(), value, now)
+}
+
+pub fn natural_time_in(locale: Locale, value: Moment, now: Moment) -> String {
+    let ago = |text: String| i18n::tf(locale, "{time} назад", &[("time", &text)]);
+    let later = |text: String| i18n::tf(locale, "через {time}", &[("time", &text)]);
     let past = value < now;
     let delta = if past { now - value } else { value - now };
     let micros = delta.num_microseconds().unwrap_or(i64::MAX);
     let (days, seconds) = (micros.div_euclid(86_400_000_000), micros.rem_euclid(86_400_000_000) / 1_000_000);
     if days != 0 {
-        return if past {
-            format!("{} назад", timesince(value, now))
-        } else {
-            format!("через {}", timesince(now, value))
-        };
+        return if past { ago(timesince(locale, value, now)) } else { later(timesince(locale, now, value)) };
     }
     let text = if seconds == 0 {
-        return "сейчас".into();
+        return i18n::t(locale, "сейчас").to_string();
     } else if seconds < 60 {
-        amount(seconds, SECOND)
+        amount(locale, seconds, SECOND)
     } else if seconds / 60 < 60 {
-        amount(seconds / 60, MINUTE)
+        amount(locale, seconds / 60, MINUTE)
     } else {
-        amount(seconds / 3600, HOUR)
+        amount(locale, seconds / 3600, HOUR)
     };
-    if past { format!("{text} назад") } else { format!("через {text}") }
+    if past { ago(text) } else { later(text) }
 }
 
 #[cfg(test)]

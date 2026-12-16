@@ -1,16 +1,16 @@
 {# Редактор строк. cost: показать цену. stock: показать остаток. zero: количество пустое. #}
 <div data-lines data-lookup="{{ url('lookup') }}"{% if cost %} data-cost="1"{% endif %}{% if zero %} data-zero="1"{% endif %}>
   <div class="field finder">
-    <label for="search">Добавить товар</label>
-    <input id="search" data-search type="search" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits" placeholder="Название, артикул или штрихкод">
+    <label for="search">{{ _("Добавить товар") }}</label>
+    <input id="search" data-search type="search" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits" placeholder="{{ _("Название, артикул или штрихкод") }}">
     <ul id="hits" data-hits role="listbox" hidden></ul>
   </div>
-  <p class="muted lines" data-blank>Найдите товар или отсканируйте штрихкод, он появится в списке.</p>
+  <p class="muted lines" data-blank>{{ _("Найдите товар или отсканируйте штрихкод, он появится в списке.") }}</p>
   <div class="scroll lines">
     <table hidden>
-      <thead><tr><th>Товар</th>{% if stock %}<th class="num" data-stock-head>{{ stock }}</th>{% endif %}<th class="num">{{ qty_label|default("Количество", true) }}</th>{% if cost %}<th class="num">Закупочная цена</th><th class="num">Сумма</th>{% endif %}<th><span class="visually-hidden">Действия</span></th></tr></thead>
+      <thead><tr><th>{{ _("Товар") }}</th>{% if stock %}<th class="num" data-stock-head>{{ stock }}</th>{% endif %}<th class="num">{{ qty_label|default(_("Количество"), true) }}</th>{% if cost %}<th class="num">{{ _("Закупочная цена") }}</th><th class="num">{{ _("Сумма") }}</th>{% endif %}<th><span class="visually-hidden">{{ _("Действия") }}</span></th></tr></thead>
       <tbody></tbody>
-      {% if cost %}<tfoot><tr><td colspan="3">Итого</td><td class="num" data-total></td><td></td></tr></tfoot>{% endif %}
+      {% if cost %}<tfoot><tr><td colspan="3">{{ _("Итого") }}</td><td class="num" data-total></td><td></td></tr></tfoot>{% endif %}
     </table>
   </div>
   {{ lines_script }}
