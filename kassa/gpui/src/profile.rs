@@ -4,6 +4,7 @@
 //! и стираются из окна после каждой попытки; нигде не хранятся.
 
 use crate::bridge;
+use crate::look;
 use crate::{num, shell, toast, ui};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
@@ -106,7 +107,7 @@ fn open(profile: Profile, window: &mut Window, cx: &mut App) {
         window,
         cx,
         form,
-        ui::Modal { width: 520., focus: Some(focus) },
+        ui::Modal { width: 480., focus: Some(focus) },
         move |cx| locked.upgrade().is_some_and(|f| f.read(cx).leaving),
         |_, _| true,
         shell::focus_scan,
@@ -152,12 +153,19 @@ impl Render for ProfileForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = &self.profile;
         let online = p.online;
-        let paper = if crate::look::Look::get(cx).glass { hsla(0., 0., 0., 0.04) } else { cx.theme().secondary };
+        let paper = look::colors(cx).notes;
+        // Тот же кружок, что вверху, крупнее; рядом заголовок и логин (.who-head).
+        let name = if p.name.is_empty() { bridge::Status::get(cx).cashier.clone() } else { p.name.clone() };
+        let head = h_flex().gap_3().items_center().child(ui::avatar(&name, 44.)).child(
+            v_flex().min_w_0().child(ui::title("Профиль")).when(!p.username.is_empty(), |el| {
+                el.child(div().text_sm().text_color(cx.theme().muted_foreground).truncate().child(p.username.clone()))
+            }),
+        );
         v_flex()
             .gap_4()
-            .child(ui::title("Профиль"))
-            .when(!p.note.is_empty(), |el| el.child(div().px_4().py_2().rounded(px(14.)).bg(paper).child(p.note.clone())))
-            .child(ui::facts(p.facts(), cx))
+            .child(head)
+            .when(!p.note.is_empty(), |el| el.child(div().px_4().py_2().rounded(px(8.)).bg(paper).child(p.note.clone())))
+            .child(ui::facts_column(p.facts(), 212., cx))
             .when(!online, |el| el.child(ui::muted("Пароль меняется только на связи с сервером.", cx)))
             .child(ui::problem(&self.problem, cx))
             .child(
@@ -165,6 +173,8 @@ impl Render for ProfileForm {
                     .gap_2()
                     .child(
                         Button::new("profile-password")
+                            .h(px(40.))
+                            .px_4()
                             .primary()
                             .label("Сменить пароль")
                             .disabled(!online || self.leaving)
@@ -176,18 +186,24 @@ impl Render for ProfileForm {
                     )
                     .child(
                         Button::new("profile-logout")
+                            .h(px(40.))
+                            .px_4()
                             .label("Выйти")
                             .loading(self.leaving)
                             .disabled(self.leaving)
                             .on_click(cx.listener(|this, _, window, cx| this.log_out(window, cx))),
                     )
                     .child(
-                        Button::new("profile-close").label("Закрыть").disabled(self.leaving).track_focus(&self.close).on_click(
-                            |_, window, cx| {
+                        Button::new("profile-close")
+                            .h(px(40.))
+                            .px_4()
+                            .label("Закрыть")
+                            .disabled(self.leaving)
+                            .track_focus(&self.close)
+                            .on_click(|_, window, cx| {
                                 window.close_dialog(cx);
                                 shell::focus_scan(window, cx);
-                            },
-                        ),
+                            }),
                     ),
             )
     }
@@ -292,19 +308,19 @@ impl Render for PasswordForm {
             .child(ui::title("Сменить пароль"))
             .child(ui::field(
                 "Старый пароль",
-                Input::new(&self.old).large().id("password-old").aria_label("Старый пароль"),
+                look::input(Input::new(&self.old), cx).large().id("password-old").aria_label("Старый пароль"),
                 None,
                 cx,
             ))
             .child(ui::field(
                 "Новый пароль",
-                Input::new(&self.fresh).large().id("password-new").aria_label("Новый пароль"),
+                look::input(Input::new(&self.fresh), cx).large().id("password-new").aria_label("Новый пароль"),
                 Some("Не короче 8 символов, не только цифры"),
                 cx,
             ))
             .child(ui::field(
                 "Новый пароль ещё раз",
-                Input::new(&self.again).large().id("password-again").aria_label("Новый пароль ещё раз"),
+                look::input(Input::new(&self.again), cx).large().id("password-again").aria_label("Новый пароль ещё раз"),
                 None,
                 cx,
             ))
@@ -315,16 +331,20 @@ impl Render for PasswordForm {
                     .gap_2()
                     .child(
                         Button::new("password-submit")
+                            .h(px(40.))
+                            .px_4()
                             .primary()
                             .label("Сменить пароль")
                             .loading(busy)
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     )
-                    .child(Button::new("password-cancel").label("Отмена").disabled(busy).on_click(|_, window, cx| {
-                        window.close_dialog(cx);
-                        shell::focus_scan(window, cx);
-                    })),
+                    .child(Button::new("password-cancel").h(px(40.)).px_4().label("Отмена").disabled(busy).on_click(
+                        |_, window, cx| {
+                            window.close_dialog(cx);
+                            shell::focus_scan(window, cx);
+                        },
+                    )),
             )
     }
 }

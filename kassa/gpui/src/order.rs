@@ -3,6 +3,7 @@
 //! отправили: повтор после обрыва связи сервер второй раз не создаст.
 
 use crate::bridge::{self};
+use crate::look;
 use crate::{num, shell, toast, ui};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
@@ -267,7 +268,7 @@ impl OrderView {
                 .child(ui::muted("Нажмите на товар слева, чтобы добавить его в заявку.", cx))
                 .into_any_element();
         }
-        let border = cx.theme().border.opacity(0.6);
+        let border = ui::row_rule(cx);
         v_flex()
             .gap_3()
             .child(ui::title("Заявка"))
@@ -286,7 +287,7 @@ impl OrderView {
                             .gap_2()
                             .child(
                                 div().w(px(96.)).child(
-                                    Input::new(&item.field)
+                                    look::input(Input::new(&item.field), cx)
                                         .id(("order-qty", id as u64))
                                         .aria_label(format!("Заказать: {}", item.good.name)),
                                 ),
@@ -301,7 +302,7 @@ impl OrderView {
                             .on_click(cx.listener(move |this, _, _, cx| this.remove(id, cx))),
                     )
             })))
-            .child(Input::new(&self.comment).id("order-comment").aria_label("Комментарий для склада"))
+            .child(look::input(Input::new(&self.comment), cx).id("order-comment").aria_label("Комментарий для склада"))
             .child(
                 h_flex().child(
                     Button::new("order-send")
@@ -349,13 +350,13 @@ impl Render for OrderView {
         h_flex()
             .id("order")
             .size_full()
-            .p_4()
-            .gap_4()
+            .p(px(12.))
+            .gap(px(12.))
             .items_start()
             .child(
                 ui::panel(v_flex().w(relative(0.5)).h_full().p_4().gap_2(), cx)
                     .child(pick)
-                    .child(crate::look::field(Input::new(&self.search).large().id("order-search").aria_label("Поиск на складе"), cx))
+                    .child(look::field(Input::new(&self.search).large().id("order-search").aria_label("Поиск на складе"), cx))
                     .child(head)
                     .child(div().id("order-goods").flex_1().min_h_0().overflow_y_scroll().child(goods)),
             )

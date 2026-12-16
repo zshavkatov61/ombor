@@ -4,10 +4,13 @@
 //! поставки и их проверка перед приёмкой.
 //! Часть 3: обновления (подпись minisign, замена exe), экраны склада (приход, приходы), замок
 //! папки данных от второй копии.
+//! Часть 4: тема (светлая, тёмная, как в системе), верхняя строка справа как в окне на Tauri,
+//! кодовая страница принтера выпадающим списком.
 //!
 //! Переменные окружения:
 //!   KASSA_DATA_DIR=путь      папка с базой вместо «Ombor Kassa GPUI» в папке данных пользователя
 //!   KASSA_GLASS=0 / KASSA_MOTION=0 / KASSA_WINDOW_BLUR=1  вид (сильнее сохранённого в настройках)
+//!   KASSA_THEME=light|dark|system  тема (сильнее сохранённой в настройках)
 //!   KASSA_TIMING=1           печатать время до первого кадра (мс от старта процесса)
 //!   KASSA_EXIT_AFTER_FIRST_FRAME=1  выйти сразу после первого кадра (замер холодного старта)
 //!   KASSA_LOG_TOASTS=1 / KASSA_LOG_EVENTS=1  печатать в stderr тосты и события кассы (проверки)
@@ -51,6 +54,37 @@ const FONTS: [&[u8]; 4] = [
     include_bytes!("../assets/fonts/Onest-SemiBold.ttf"),
     include_bytes!("../assets/fonts/Onest-Bold.ttf"),
 ];
+
+/// Значки места в верхней строке, линии 24×24 (PLACE_ICONS в app.js): магазин с навесом и склад с
+/// воротами. Как значки Lucide: без заливки, линия цвета текста.
+const STORE_SVG: &str = concat!(
+    r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" "#,
+    r#"stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 10.8V20h15v-9.2"/>"#,
+    r#"<path d="M3 9.5 5 4.5h14l2 5"/><path d="M3 9.5a3 3 0 0 0 6 0a3 3 0 0 0 6 0a3 3 0 0 0 6 0"/>"#,
+    r#"<path d="M10 20v-4.5h4V20"/></svg>"#
+);
+const WAREHOUSE_SVG: &str = concat!(
+    r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" "#,
+    r#"stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20V9.3L12 4l9 5.3V20"/>"#,
+    r#"<path d="M7 20v-7.5h10V20"/><path d="M7 15.5h10"/><path d="M7 18h10"/></svg>"#
+);
+
+/// Значки Lucide из gpui-kit и два своих (место вверху).
+struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        match path {
+            shell::STORE_ICON => Ok(Some(Cow::Borrowed(STORE_SVG.as_bytes()))),
+            shell::WAREHOUSE_ICON => Ok(Some(Cow::Borrowed(WAREHOUSE_SVG.as_bytes()))),
+            _ => gpui_kit::assets::Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        gpui_kit::assets::Assets.list(path)
+    }
+}
 
 struct Timing {
     start: Instant,
@@ -124,9 +158,9 @@ impl Render for AlreadyOpen {
             window.on_next_frame(|_, cx| cx.quit());
         }
         let muted = cx.theme().muted_foreground;
-        div().size_full().relative().text_color(cx.theme().foreground).child(look::backdrop(cx)).child(
+        div().size_full().relative().text_color(cx.theme().foreground).child(look::backdrop(window, cx)).child(
             div().size_full().flex().items_center().justify_center().child(
-                look::glass(v_flex().w(px(420.)).gap_3().p_6(), look::Glass::Thick, px(24.), cx)
+                look::glass(v_flex().w(px(420.)).gap_3().p_6(), look::Glass::Thick, px(20.), cx)
                     .child(ui::title("Касса уже открыта"))
                     .child(
                         div().text_color(muted).child(
@@ -140,7 +174,7 @@ impl Render for AlreadyOpen {
 }
 
 fn show_already_open(timing: Rc<Timing>) {
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+    gpui_kit::application().with_assets(Assets).run(move |cx| {
         init_app(cx);
         cx.on_action(|_: &shell::Quit, cx| cx.quit());
         shell::bind_keys(cx);
@@ -224,7 +258,7 @@ fn main() {
     let events = std::cell::Cell::new(Some(events));
     let restarted = std::cell::Cell::new(Some(restarted));
 
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+    gpui_kit::application().with_assets(Assets).run(move |cx| {
         let look = init_app(cx);
         cx.set_global(bridge::Core(kassa.clone()));
         cx.set_global(bridge::Status::default());

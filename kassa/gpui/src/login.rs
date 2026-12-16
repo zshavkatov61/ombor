@@ -118,15 +118,25 @@ impl Render for LoginView {
             .when(status.server.is_empty(), |form| {
                 form.child(ui::field(
                     "Адрес сервера",
-                    Input::new(&self.server).large().id("login-server"),
+                    look::input(Input::new(&self.server), cx).large().id("login-server"),
                     Some("Его выдают вместе с логином"),
                     cx,
                 ))
             })
-            .child(ui::field("Логин магазина или склада", Input::new(&self.username).large().id("login-username"), None, cx))
-            .child(ui::field("Пароль", Input::new(&self.password).large().id("login-password"), None, cx))
+            .child(ui::field(
+                "Логин магазина или склада",
+                look::input(Input::new(&self.username), cx).large().id("login-username"),
+                None,
+                cx,
+            ))
+            .child(ui::field("Пароль", look::input(Input::new(&self.password), cx).large().id("login-password"), None, cx))
             .when(status.device.is_empty(), |form| {
-                form.child(ui::field("Название этого компьютера", Input::new(&self.device).large().id("login-device"), None, cx))
+                form.child(ui::field(
+                    "Название этого компьютера",
+                    look::input(Input::new(&self.device), cx).large().id("login-device"),
+                    None,
+                    cx,
+                ))
             })
             .when(!status.server.is_empty(), |form| {
                 let typed = String::new();
@@ -141,13 +151,44 @@ impl Render for LoginView {
             })
             .child(ui::problem(&self.problem, cx))
             .child(
-                ui::huge("login-submit", "Войти", self.busy).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                ui::huge("login-submit", "Войти", self.busy, false, cx)
+                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
             );
 
+        // Как .center в app.js: заголовок над панелью, панель шириной 428.
         div().size_full().flex().items_center().justify_center().child(
-            look::glass(v_flex().w(px(460.)).gap_5().p_8(), Glass::Thick, px(28.), cx)
-                .child(div().text_size(px(28.)).line_height(px(34.)).font_semibold().child(title))
-                .child(form),
+            v_flex()
+                .w(px(428.))
+                .gap_6()
+                .child(
+                    title_lines(&title)
+                        .into_iter()
+                        .fold(v_flex().px_6().text_size(px(23.)).line_height(px(25.)).font_semibold(), |el, line| el.child(line)),
+                )
+                .child(look::glass(v_flex().p_6(), Glass::Thick, px(20.), cx).child(form)),
         )
+    }
+}
+
+/// Заголовок входа в одну или две строки. В app.js у h1 text-wrap: balance: длинное «Касса магазина
+/// «Магазин Чиланзар»» переносится перед названием, а не посреди него. В GPUI балансировки нет:
+/// если заголовок не помещается в строку (~30 знаков при 23 px в 380 px), он делится перед «.
+fn title_lines(title: &str) -> Vec<String> {
+    match title.find(" «") {
+        Some(at) if title.chars().count() > 30 => vec![title[..at].to_string(), title[at + 1..].to_string()],
+        _ => vec![title.to_string()],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Не `use super::*`: вместе с gpui_kit::* пришёл бы его макрос `test` вместо обычного #[test].
+    use super::title_lines;
+
+    #[test]
+    fn long_titles_break_before_the_name() {
+        assert_eq!(title_lines("Касса магазина «Магазин Чиланзар»"), ["Касса магазина", "«Магазин Чиланзар»"]);
+        assert_eq!(title_lines("Склад «Главный склад»"), ["Склад «Главный склад»"]);
+        assert_eq!(title_lines("Вход в Ombor"), ["Вход в Ombor"]);
     }
 }

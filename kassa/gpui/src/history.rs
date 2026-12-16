@@ -3,6 +3,7 @@
 //! решает kassa/core (refund); здесь только то, что видит кассир.
 
 use crate::bridge::{self};
+use crate::look;
 use crate::sale::{self, Sold};
 use crate::{num, shell, toast, ui};
 use gpui_kit::component::{
@@ -263,8 +264,8 @@ impl HistoryView {
                             .flex_1()
                             .min_w_0()
                             .gap_1()
-                            .when(ret, |el| el.child(ui::tag("Возврат", ui::Tint::Plain)))
-                            .when(r.error.is_some(), |el| el.child(ui::tag("Не принят", ui::Tint::Bad))),
+                            .when(ret, |el| el.child(ui::tag("Возврат", ui::Tint::Plain, cx)))
+                            .when(r.error.is_some(), |el| el.child(ui::tag("Не принят", ui::Tint::Bad, cx))),
                     )
                     .child(div().flex_none().text_right().child(format!("{}{}", if ret { "−" } else { "" }, num::money(r.total))))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -310,7 +311,7 @@ impl HistoryView {
                 .gap_3()
                 .items_center()
                 .border_t_1()
-                .border_color(theme.border.opacity(0.6))
+                .border_color(ui::row_rule(cx))
                 .child(v_flex().flex_1().min_w_0().child(item.name.clone()).when(refund && item.returnable < item.qty, |el| {
                     el.child(div().text_xs().text_color(muted).child(format!("Осталось вернуть {}", num::qty(item.returnable))))
                 }))
@@ -319,7 +320,7 @@ impl HistoryView {
                 .when_some(field.filter(|_| refund), |el, field| {
                     el.child(
                         div().w(px(100.)).child(
-                            Input::new(&field)
+                            look::input(Input::new(&field), cx)
                                 .id(("return", item.pos as u64))
                                 .aria_label(format!("Вернуть: {}", item.name))
                                 .disabled(item.returnable <= 0),
@@ -332,7 +333,7 @@ impl HistoryView {
             .py_1p5()
             .gap_3()
             .border_t_1()
-            .border_color(theme.border.opacity(0.6))
+            .border_color(ui::row_rule(cx))
             .font_semibold()
             .child(div().flex_1().child("Итого"))
             .child(div().w(px(110.)).text_right().child(num::money(r.total)))
@@ -390,12 +391,12 @@ impl Render for HistoryView {
         h_flex()
             .id("history")
             .size_full()
-            .p_4()
-            .gap_4()
+            .p(px(12.))
+            .gap(px(12.))
             .items_start()
             .child(
                 ui::panel(v_flex().w(relative(0.42)).h_full().p_4().gap_3(), cx)
-                    .child(crate::look::field(Input::new(&self.search).large().id("receipt-number").aria_label("Номер чека"), cx))
+                    .child(look::field(Input::new(&self.search).large().id("receipt-number").aria_label("Номер чека"), cx))
                     .child(
                         div()
                             .id("receipts")

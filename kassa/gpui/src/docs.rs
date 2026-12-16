@@ -131,7 +131,9 @@ impl Render for DocsView {
                     }
                 }))
                 .child(div().w(px(70.)).flex_none().text_right().child(doc.lines.to_string()))
-                .child(div().w(px(380.)).flex_none().min_w_0().child(h_flex().min_w_0().child(ui::tag(text, tint).truncate())))
+                .child(
+                    div().w(px(380.)).flex_none().min_w_0().child(h_flex().min_w_0().child(ui::tag(text, tint, cx).truncate())),
+                )
                 .child(div().w(px(100.)).flex_none().flex().justify_end().when(doc.state == "refused", |el| {
                     el.child(
                         Button::new(("doc-fix", ix))
@@ -144,7 +146,7 @@ impl Render for DocsView {
         div()
             .id("docs")
             .size_full()
-            .p_4()
+            .p(px(12.))
             .child(
                 ui::panel(v_flex().size_full().p_4().gap_1(), cx)
                     .child(ui::title("Приходы").pb_2())

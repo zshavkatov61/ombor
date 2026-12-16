@@ -36,7 +36,7 @@ fn notes(text: &str, cx: &App) -> Option<Div> {
     if text.is_empty() {
         return None;
     }
-    let fill = if Look::get(cx).glass { hsla(0., 0., 1., 0.5) } else { cx.theme().secondary };
+    let fill = look::colors(cx).notes;
     Some(
         v_flex()
             .px_4()
@@ -147,11 +147,22 @@ pub fn ask(offer: Offer, window: &mut Window, cx: &mut App) {
 }
 
 /// Кнопка вверху «Обновить до …» (видна, пока обновление не обязательное).
-pub fn top_button(offer: &Offer) -> impl IntoElement {
+pub fn top_button(offer: &Offer, cx: &App) -> Button {
     let offer = offer.clone();
-    Button::new("upd").label(format!("Обновить до {}", offer.version)).flex_none().on_click(move |_, window, cx| {
-        ask(offer.clone(), window, cx);
-    })
+    // Мелкое стекло, как кассир и связь рядом (.top .btn в glass.css).
+    let p = look::colors(cx);
+    Button::new("upd")
+        .label(format!("Обновить до {}", offer.version))
+        .flex_none()
+        .h(px(36.))
+        .text_size(px(15.))
+        .rounded_full()
+        .bg(p.regular)
+        .border_color(hsla(0., 0., 0., 0.))
+        .shadow(look::glass_shadows(Glass::Regular, p))
+        .on_click(move |_, window, cx| {
+            ask(offer.clone(), window, cx);
+        })
 }
 
 // ---------------------------------------------------------------------- экран «Обновите кассу»
@@ -160,8 +171,8 @@ pub fn top_button(offer: &Offer) -> impl IntoElement {
 fn bar(percent: Option<u64>, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let target = percent.unwrap_or(0) as f32 / 100.;
-    let track = if Look::get(cx).glass { hsla(0., 0., 1., 0.45) } else { theme.secondary };
-    let fill = theme.primary;
+    let track = if Look::get(cx).glass { look::colors(cx).choice_track } else { theme.secondary };
+    let fill = look::colors(cx).accent;
     div()
         .id("update-bar")
         .role(Role::ProgressIndicator)
@@ -180,7 +191,7 @@ fn bar(percent: Option<u64>, cx: &App) -> impl IntoElement {
 
 /// Экран поверх всего окна: обязательное обновление или ход установки (div.update в app.js).
 /// focus: на кнопке «Обновить» (Enter нажимает её); installing: кнопку уже нажали.
-pub fn screen(status: &Status, focus: &FocusHandle, installing: bool, cx: &App) -> Option<AnyElement> {
+pub fn screen(status: &Status, focus: &FocusHandle, installing: bool, window: &Window, cx: &App) -> Option<AnyElement> {
     let offer = status.update.as_ref()?;
     let progress = status.updating;
     let muted = cx.theme().muted_foreground;
@@ -191,7 +202,7 @@ pub fn screen(status: &Status, focus: &FocusHandle, installing: bool, cx: &App) 
             offer.version
         ),
     };
-    let card = look::glass(v_flex().w(px(560.)).gap_4().p_8(), Glass::Thick, px(28.), cx)
+    let card = look::glass(v_flex().w(px(560.)).gap_4().p_8(), Glass::Thick, px(20.), cx)
         .child(div().text_size(px(28.)).line_height(px(34.)).font_semibold().child(if progress.is_some() {
             "Обновление кассы"
         } else {
@@ -205,7 +216,7 @@ pub fn screen(status: &Status, focus: &FocusHandle, installing: bool, cx: &App) 
         .when(!status.update_error.is_empty(), |el| el.child(ui::problem(&status.update_error, cx)))
         .when(progress.is_none(), |el| {
             el.child(
-                ui::huge("update-install", "Обновить", installing)
+                ui::huge("update-install", "Обновить", installing, false, cx)
                     .track_focus(focus)
                     .on_click(|_, window, cx| shell::install_update(window, cx)),
             )
@@ -219,7 +230,7 @@ pub fn screen(status: &Status, focus: &FocusHandle, installing: bool, cx: &App) 
             .inset_0()
             // Работа под экраном недоступна: ни щелчков, ни прокрутки.
             .occlude()
-            .child(look::backdrop(cx))
+            .child(look::backdrop(window, cx))
             .child(div().size_full().flex().items_center().justify_center().p_6().child(card))
             .into_any_element(),
     )

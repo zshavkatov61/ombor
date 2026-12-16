@@ -516,8 +516,8 @@ impl SupplyView {
                             h_flex()
                                 .gap_1()
                                 .flex_wrap()
-                                .child(ui::tag(t.status_label.clone(), ui::Tint::of_status(&t.status)))
-                                .when(t.unsettled > 0, |el| el.child(ui::tag("Есть расхождения", ui::Tint::Bad))),
+                                .child(ui::tag(t.status_label.clone(), ui::Tint::of_status(&t.status), cx))
+                                .when(t.unsettled > 0, |el| el.child(ui::tag("Есть расхождения", ui::Tint::Bad, cx))),
                         ),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -531,7 +531,7 @@ impl SupplyView {
     /// Поставка, которую уже не проверяют: заявка, принятая (с расхождениями), отменённая.
     fn render_transfer(&self, t: &Transfer, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border.opacity(0.6));
+        let (muted, border) = (theme.muted_foreground, ui::row_rule(cx));
         let (minus, more) = (ui::minus(cx), ui::more(cx));
         let done = t.status == "received";
         let mut facts: Vec<(SharedString, AnyElement)> = vec![
@@ -580,7 +580,7 @@ impl SupplyView {
                 div()
                     .px_2()
                     .rounded(px(10.))
-                    .bg(ui::Tint::Warn.color())
+                    .bg(ui::Tint::Warn.color(cx))
                     .text_sm()
                     .child(if t.incoming {
                         "ждёт решения склада"
@@ -608,8 +608,8 @@ impl SupplyView {
                     .items_center()
                     .flex_wrap()
                     .child(ui::title(format!("№{}", t.number)))
-                    .child(ui::tag(t.status_label.clone(), ui::Tint::of_status(&t.status)))
-                    .when(t.unsettled > 0, |el| el.child(ui::tag("Есть расхождения", ui::Tint::Bad))),
+                    .child(ui::tag(t.status_label.clone(), ui::Tint::of_status(&t.status), cx))
+                    .when(t.unsettled > 0, |el| el.child(ui::tag("Есть расхождения", ui::Tint::Bad, cx))),
             )
             .child(ui::dl(facts, 190., cx))
             .child(v_flex().child(head).children(rows))
@@ -637,7 +637,7 @@ impl SupplyView {
 impl Render for SupplyView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = |body: AnyElement, cx: &App| {
-            div().size_full().p_4().child(ui::panel(v_flex().w(px(620.)), cx).child(body)).into_any_element()
+            div().size_full().p(px(12.)).child(ui::panel(v_flex().w(px(620.)), cx).child(body)).into_any_element()
         };
         match &self.screen {
             Screen::Check(check) => return check.clone().into_any_element(),
@@ -683,8 +683,8 @@ impl Render for SupplyView {
         h_flex()
             .id("supply")
             .size_full()
-            .p_4()
-            .gap_4()
+            .p(px(12.))
+            .gap(px(12.))
             .items_start()
             .child(
                 ui::panel(v_flex().w(relative(0.36)).h_full().p_3(), cx).child(
@@ -1229,13 +1229,14 @@ impl CheckView {
 
     fn render_lines(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme();
-        let (muted, danger, border, primary) = (theme.muted_foreground, theme.danger, theme.border.opacity(0.6), theme.primary);
-        let tint_bad = ui::Tint::Bad.color();
+        let (muted, danger, border, primary) =
+            (theme.muted_foreground, theme.danger, ui::row_rule(cx), look::colors(cx).row_flash);
+        let tint_bad = ui::Tint::Bad.color(cx);
         let mut rows = Vec::new();
         for (ix, line) in self.lines.iter().enumerate() {
             let problem = self.render_problem(ix, line, cx);
             let item = &line.item;
-            let field = Input::new(&line.field)
+            let field = look::input(Input::new(&line.field), cx)
                 .id(("take", ix))
                 .aria_label(format!("Принять: {}", item.name))
                 .when(line.count.bad, |el| el.border_color(danger).bg(tint_bad));
@@ -1287,14 +1288,18 @@ impl CheckView {
                             this.focus_scan(window, cx);
                             cx.stop_propagation();
                         }))
-                        .child(Input::new(&line.comment).id(("memo", ix)).aria_label(format!("Комментарий: {}", item.name))),
+                        .child(
+                            look::input(Input::new(&line.comment), cx)
+                                .id(("memo", ix))
+                                .aria_label(format!("Комментарий: {}", item.name)),
+                        ),
                 );
             let row = match self.pulse {
                 // Посчитанная строка вспыхивает и гаснет (tr.hit в style.css).
                 Some((pulse, n, at)) if pulse == ix && at.elapsed() < Duration::from_millis(1500) => {
                     let (duration, ease) = look::spring_easing(look::SMOOTH);
                     row.with_animation(("hit", n), Animation::new(duration * 2).with_easing(ease), move |row, t| {
-                        row.bg(primary.opacity(0.24 * (1.0 - t).clamp(0., 1.)))
+                        row.bg(primary.opacity((1.0 - t).clamp(0., 1.)))
                     })
                     .into_any_element()
                 }
@@ -1325,11 +1330,8 @@ impl Render for CheckView {
             .child(div().w(px(186.)).child("Принять"))
             .child(div().w(px(224.)).child("Расхождение"))
             .child(div().w(px(140.)).child("Комментарий"));
-        let left = v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .gap_3()
+        // Как в app.js: заголовок, сканер, пояснение и строки — на одной панели.
+        let left = ui::panel(v_flex().flex_1().min_w_0().h_full().p_4().gap_3(), cx)
             .child(
                 h_flex()
                     .gap_3()
@@ -1345,32 +1347,27 @@ impl Render for CheckView {
                 cx,
             ))
             .child(
-                ui::panel(v_flex().flex_1().min_h_0().p_2(), cx)
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
                     .child(head)
                     .child(div().id("check-lines").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).children(rows)),
             );
-        let accept = Button::new("check-accept")
-            .primary()
-            .large()
-            .w_full()
-            .h(px(60.))
-            .text_lg()
-            .label("Принять товар")
-            .loading(self.sending)
-            .disabled(!ready || self.sending)
+        let accept = ui::huge("check-accept", "Принять товар", self.sending, !ready, cx)
             .track_focus(&self.accept_focus)
             .on_click(cx.listener(|this, _, window, cx| this.accept(window, cx)));
-        let right = ui::panel(v_flex().w(px(300.)).flex_none().h_full().p_5().gap_3(), cx)
+        let right = ui::panel(v_flex().w(px(300.)).flex_none().h_full().p_6().gap_4(), cx)
             .child(ui::dl(facts, 112., cx))
             .child(div().font_medium().child(text))
             .child(
                 Button::new("check-rest")
+                    .h(px(40.))
                     .label("Остальное сходится")
                     .w_full()
                     .disabled(!rest || self.sending)
                     .on_click(cx.listener(|this, _, window, cx| this.ask_rest(window, cx))),
             )
-            .child(ui::field("Комментарий к приёмке", Input::new(&self.note).id("check-note"), None, cx))
+            .child(ui::field("Комментарий к приёмке", look::input(Input::new(&self.note), cx).id("check-note"), None, cx))
             .child(ui::muted("Посчитанное сохраняется на этом компьютере: можно прерваться и вернуться позже.", cx))
             .child(div().flex_1())
             .child(accept)
@@ -1384,7 +1381,7 @@ impl Render for CheckView {
                         .on_click(cx.listener(|this, _, window, cx| this.ask_restart(window, cx))),
                 ),
             );
-        h_flex().id("check").size_full().p_4().gap_4().items_start().child(left).child(right)
+        h_flex().id("check").size_full().p(px(12.)).gap(px(12.)).items_start().child(left).child(right)
     }
 }
 

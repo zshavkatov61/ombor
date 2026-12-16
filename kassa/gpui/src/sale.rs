@@ -3,12 +3,12 @@
 //! Всё считает и хранит kassa/core; здесь только то, что видит кассир.
 
 use crate::bridge::{self, Status};
-use crate::look::{self, Glass, Look};
+use crate::look::{self, Glass};
 use crate::num::{self, QTY, Way};
 use crate::{shell, toast, ui};
 use gpui_kit::base::input::{Escape, MoveDown, MoveUp};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _,
+    ActiveTheme as _, Colorize as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -583,7 +583,7 @@ impl SaleView {
             window,
             cx,
             form,
-            ui::Modal { width: 540., focus: Some(focus) },
+            ui::Modal { width: 480., focus: Some(focus) },
             move |cx| locked.upgrade().is_some_and(|f| f.read(cx).busy),
             move |window, cx| {
                 ok.update(cx, |form, cx| form.submit(window, cx)).ok();
@@ -621,11 +621,11 @@ impl SaleView {
 
     fn render_rows(&mut self, range: Range<usize>, _: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme();
-        let (danger, muted, primary) = (theme.danger, theme.muted_foreground, theme.primary);
-        let stripe = if Look::get(cx).glass { hsla(0., 0., 1., 0.22) } else { theme.table_even };
+        let (danger, muted) = (theme.danger, theme.muted_foreground);
+        let (rule, flash) = (look::colors(cx).row_rule, look::colors(cx).row_flash);
         range
             .filter_map(|ix| self.lines.get(ix).map(|line| (ix, line)))
-            .map(|(ix, line)| {
+            .map(|(_, line)| {
                 let p = &line.product;
                 let id = line.id;
                 let short = p.stock < line.qty;
@@ -650,7 +650,8 @@ impl SaleView {
                     .px_3()
                     .gap_3()
                     .items_center()
-                    .when(ix % 2 == 1, |el| el.bg(stripe))
+                    .border_b_1()
+                    .border_color(rule)
                     .child(name)
                     .child(div().w(px(110.)).text_right().child(num::money(p.price)))
                     .child(
@@ -666,11 +667,15 @@ impl SaleView {
                                         this.focus_scan(window, cx);
                                         cx.stop_propagation();
                                     }))
-                                    .child(Input::new(&line.input).id(("qty", id)).aria_label(format!("Количество: {}", p.name))),
+                                    .child(
+                                        look::input(Input::new(&line.input), cx)
+                                            .id(("qty", id))
+                                            .aria_label(format!("Количество: {}", p.name)),
+                                    ),
                             )
                             .child(div().w(px(44.)).text_color(muted).child(p.unit.clone())),
                     )
-                    .child(div().w(px(130.)).text_right().font_semibold().child(num::money(num::line_total(p.price, line.qty))))
+                    .child(div().w(px(130.)).text_right().child(num::money(num::line_total(p.price, line.qty))))
                     .child(
                         div().w(px(86.)).flex().justify_end().child(
                             Button::new(("remove", id))
@@ -685,7 +690,7 @@ impl SaleView {
                     Some((pulse, n, at)) if pulse == id && at.elapsed() < Duration::from_millis(1500) => {
                         let (duration, ease) = look::spring_easing(look::SMOOTH);
                         row.with_animation(("pulse", n), Animation::new(duration * 2).with_easing(ease), move |row, t| {
-                            row.bg(primary.opacity(0.26 * (1.0 - t).clamp(0., 1.)))
+                            row.bg(flash.opacity((1.0 - t).clamp(0., 1.)))
                         })
                         .into_any_element()
                     }
@@ -707,13 +712,8 @@ impl SaleView {
                 .child("Чтобы пробить несколько штук, введите 3* и отсканируйте.")
                 .into_any_element();
         }
-        let header = h_flex()
-            .h(px(40.))
-            .px_3()
-            .gap_3()
-            .items_center()
-            .text_sm()
-            .text_color(muted)
+        let header = ui::head(cx)
+            .h(px(37.))
             .child(div().flex_1().child("Товар"))
             .child(div().w(px(110.)).text_right().child("Цена"))
             .child(div().w(px(170.)).text_right().child("Количество"))
@@ -733,7 +733,7 @@ impl SaleView {
 
     fn render_hits(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (danger, muted, active_bg) = (theme.danger, theme.muted_foreground, theme.accent);
+        let (danger, muted, active_bg) = (theme.danger, theme.muted_foreground, look::colors(cx).hits_on);
         let items: Vec<AnyElement> = if self.hits.is_empty() {
             vec![div().p_3().text_color(muted).child("Такого товара нет").into_any_element()]
         } else {
@@ -770,10 +770,10 @@ impl SaleView {
                 })
                 .collect()
         };
-        // Список поверх чека: почти непрозрачный, иначе сквозь него читаются строки чека.
-        let solid = if Look::get(cx).glass { hsla(0.62, 0.2, 0.985, 0.985) } else { theme.popover };
+        // Список поверх чека: непрозрачный (--color-surface), иначе сквозь него читаются строки чека.
+        let solid = look::colors(cx).surface;
         deferred(
-            look::glass(div().absolute().top(px(66.)).left_0().right_0(), Glass::Overlay, px(18.), cx)
+            look::glass(div().absolute().top(px(58.)).left_0().right_0(), Glass::Overlay, px(14.), cx)
                 .bg(solid)
                 .p_1()
                 .child(div().id("hits").max_h(px(420.)).overflow_y_scroll().track_scroll(&self.hits_scroll).children(items)),
@@ -781,39 +781,27 @@ impl SaleView {
         .with_priority(1)
     }
 
-    /// Большая кнопка «Оплата F9»: стеклянная капля акцентного цвета, нажатие на пружине PRESS.
+    /// Большая кнопка «Оплата F9» (.btn.primary.huge): коралловый акцент с тёмным текстом в обеих
+    /// темах, нажатие на пружине PRESS.
     fn pay_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let glassy = Look::get(cx).glass;
+        let p = *look::colors(cx);
         let enabled = !self.lines.is_empty();
-        let theme = cx.theme();
         let face = div()
             .size_full()
-            .rounded(px(if glassy { 24. } else { 8. }))
+            .rounded(px(10.))
             .flex()
             .items_center()
             .justify_center()
-            .gap_3()
-            .text_color(white())
-            .map(|el| {
-                if glassy {
-                    el.bg(linear_gradient(
-                        160.,
-                        linear_color_stop(hsla(0.68, 0.62, 0.52, 0.92), 0.),
-                        linear_color_stop(hsla(0.74, 0.58, 0.42, 0.92), 1.),
-                    ))
-                    .border_1()
-                    .border_color(hsla(0., 0., 1., 0.35))
-                    .shadow(look::glass_shadows(Glass::Regular))
-                } else {
-                    el.bg(theme.primary)
-                }
-            })
-            .when(!enabled, |el| el.opacity(0.45))
-            .child(div().text_size(px(26.)).font_bold().child("Оплата"))
-            .child(div().text_size(px(18.)).opacity(0.7).child("F9"));
+            .gap_2()
+            .bg(p.accent)
+            .text_color(p.accent_ink)
+            .when(enabled, |el| el.shadow(look::primary_shadow(&p)).hover(|el| el.bg(p.accent.mix_oklab(p.accent_ink, 0.88))))
+            .when(!enabled, |el| el.opacity(0.55))
+            .child(div().text_size(px(19.2)).font_medium().child("Оплата"))
+            .child(div().text_size(px(19.2)).opacity(0.7).child("F9"));
         div()
             .id("pay")
-            .h(px(72.))
+            .h(px(64.))
             .w_full()
             .when(enabled, |el| {
                 el.cursor_pointer()
@@ -853,16 +841,16 @@ impl SaleView {
             .items_center()
             .justify_center()
             .child(
-                look::glass(v_flex().w(px(440.)).gap_5().p_8(), Glass::Thick, px(28.), cx)
+                look::glass(v_flex().w(px(440.)).gap_5().p_8(), Glass::Thick, px(20.), cx)
                     .child(div().text_size(px(28.)).line_height(px(34.)).font_semibold().child("Смена закрыта"))
                     .child(ui::field(
                         "Наличных в кассе сейчас, сум",
-                        Input::new(&self.opening).large().id("shift-cash"),
+                        look::input(Input::new(&self.opening), cx).large().id("shift-cash"),
                         None,
                         cx,
                     ))
                     .child(
-                        ui::huge("shift-open", "Открыть смену", self.opening_busy)
+                        ui::huge("shift-open", "Открыть смену", self.opening_busy, false, cx)
                             .on_click(cx.listener(|this, _, window, cx| this.open_shift(window, cx))),
                     ),
             )
@@ -882,7 +870,8 @@ impl Render for SaleView {
         let pay = self.pay_button(cx).into_any_element();
         let hits = self.hits_shown.then(|| self.render_hits(cx).into_any_element());
 
-        let finder = div().relative()
+        let finder = div()
+            .relative()
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
                 if this.move_hit(true, cx) {
                     cx.stop_propagation();
@@ -900,20 +889,20 @@ impl Render for SaleView {
             .child(look::field(Input::new(&self.scan).large().id("scan").aria_label("Товар"), cx))
             .children(hits);
 
+        // Как .till в app.js: слева панель со сканером и чеком, справа итоги и оплата.
         h_flex()
             .id("sale")
             .size_full()
-            .p_4()
-            .gap_4()
+            .p(px(12.))
+            .gap(px(12.))
             .items_start()
             .child(
-                v_flex().flex_1().h_full().min_w_0().gap_3().child(finder).child(
-                    look::glass(div().flex_1().min_h_0().p(px(4.)), Glass::Thick, px(22.), cx)
-                        .child(div().size_full().rounded(px(18.)).overflow_hidden().child(cart)),
-                ),
+                look::glass(v_flex().flex_1().h_full().min_w_0().p_4().gap_3(), Glass::Thick, px(20.), cx)
+                    .child(finder)
+                    .child(div().flex_1().min_h_0().child(cart)),
             )
             .child(
-                look::glass(v_flex().w(px(360.)).h_full().gap_3().p_5(), Glass::Thick, px(28.), cx)
+                look::glass(v_flex().w(px(360.)).h_full().gap_4().p_6(), Glass::Thick, px(20.), cx)
                     .child(ui::facts(
                         vec![
                             ("Позиций", self.lines.len().to_string()),
@@ -927,15 +916,17 @@ impl Render for SaleView {
                             .gap_2()
                             .child(
                                 Button::new("discount")
+                                    .h(px(40.))
+                                    .px_4()
                                     .label("Скидка")
-                                    .flex_1()
                                     .disabled(empty)
                                     .on_click(cx.listener(|this, _, window, cx| this.ask_discount(window, cx))),
                             )
                             .child(
                                 Button::new("clear")
+                                    .h(px(40.))
+                                    .px_4()
                                     .label("Очистить чек")
-                                    .flex_1()
                                     .disabled(empty)
                                     .on_click(cx.listener(|this, _, window, cx| this.clear_cart(window, cx))),
                             ),
@@ -945,6 +936,8 @@ impl Render for SaleView {
                     .child(pay)
                     .child(
                         Button::new("shift-close")
+                            .h(px(40.))
+                            .px_4()
                             .label(format!("Закрыть смену №{}", shift.number))
                             .w_full()
                             .on_click(cx.listener(|this, _, window, cx| this.ask_shift_close(window, cx))),
@@ -1010,8 +1003,9 @@ impl Render for DiscountForm {
                     })
                     .ok();
                 },
+                cx,
             ))
-            .child(Input::new(&self.field).large().id("discount-value").aria_label("Размер скидки"))
+            .child(look::input(Input::new(&self.field), cx).large().id("discount-value").aria_label("Размер скидки"))
             .child(Button::new("discount-apply").primary().large().label("Применить").on_click(move |_, window, cx| {
                 let done = this.update(cx, |form, cx| form.submit(window, cx)).unwrap_or(true);
                 if done {
@@ -1150,26 +1144,34 @@ impl Render for PaymentForm {
                 move |way, window, cx| {
                     pick.update(cx, |form, cx| form.set_way(way, window, cx)).ok();
                 },
+                cx,
             ))
             .when(self.way == Way::Mixed, |el| {
-                el.child(ui::field("Картой", Input::new(&self.card).large().id("pay-card"), None, cx))
+                el.child(ui::field("Картой", look::input(Input::new(&self.card), cx).large().id("pay-card"), None, cx))
             })
             .when(self.way != Way::Card, |el| {
-                el.child(ui::field("Получено наличными", Input::new(&self.cash).large().id("pay-cash"), None, cx))
+                el.child(ui::field(
+                    "Получено наличными",
+                    look::input(Input::new(&self.cash), cx).large().id("pay-cash"),
+                    None,
+                    cx,
+                ))
             })
             .when(self.way == Way::Cash, |el| {
                 el.child(h_flex().gap_2().flex_wrap().children(num::quick_amounts(self.due).into_iter().map(|value| {
                     let quick = quick.clone();
-                    Button::new(("pay-quick", value as u64)).label(num::money(value)).on_click(move |_, window, cx| {
-                        quick
-                            .update(cx, |form, cx| {
-                                form.cash.update(cx, |f, cx| f.set_value(num::money(value), window, cx));
-                                // Как в app.js: курсор на «Пробить чек», Enter пробивает.
-                                form.submit_focus.focus(window, cx);
-                                cx.notify();
-                            })
-                            .ok();
-                    })
+                    Button::new(("pay-quick", value as u64)).h(px(40.)).px_4().label(num::money(value)).on_click(
+                        move |_, window, cx| {
+                            quick
+                                .update(cx, |form, cx| {
+                                    form.cash.update(cx, |f, cx| f.set_value(num::money(value), window, cx));
+                                    // Как в app.js: курсор на «Пробить чек», Enter пробивает.
+                                    form.submit_focus.focus(window, cx);
+                                    cx.notify();
+                                })
+                                .ok();
+                        },
+                    )
                 })))
             })
             .map(|el| {
@@ -1179,14 +1181,11 @@ impl Render for PaymentForm {
                     el.child(ui::due(label, value, cx))
                 }
             })
-            .child(
-                ui::huge("pay-submit", "Пробить чек", self.busy)
-                    .disabled(!ready || self.busy)
-                    .track_focus(&self.submit_focus)
-                    .on_click(move |_, window, cx| {
-                        submit.update(cx, |form, cx| form.submit(window, cx)).ok();
-                    }),
-            )
+            .child(ui::huge("pay-submit", "Пробить чек", self.busy, !ready, cx).track_focus(&self.submit_focus).on_click(
+                move |_, window, cx| {
+                    submit.update(cx, |form, cx| form.submit(window, cx)).ok();
+                },
+            ))
     }
 }
 
@@ -1257,7 +1256,7 @@ impl Render for DoneForm {
                 )
             })
             .child(
-                ui::huge("done-next", if sale { "Следующий покупатель" } else { "Готово" }, false)
+                ui::huge("done-next", if sale { "Следующий покупатель" } else { "Готово" }, false, false, cx)
                     .track_focus(&self.next)
                     .on_click(|_, window, cx| {
                         window.close_dialog(cx);
@@ -1340,9 +1339,14 @@ impl Render for ShiftClose {
                 ],
                 cx,
             ))
-            .child(ui::field("Пересчитайте наличные, сум", Input::new(&self.field).large().id("shift-counted"), None, cx))
+            .child(ui::field(
+                "Пересчитайте наличные, сум",
+                look::input(Input::new(&self.field), cx).large().id("shift-counted"),
+                None,
+                cx,
+            ))
             .child(
-                ui::huge("shift-close-submit", "Закрыть смену", self.busy)
+                ui::huge("shift-close-submit", "Закрыть смену", self.busy, false, cx)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
             )
     }

@@ -243,6 +243,14 @@ pub fn net(status: &Status) -> (Net, String) {
     (Net::Off, text)
 }
 
+/// Связь есть, сервер ничего не отклонил, а чеки (у склада — приходы) уходят на сервер: точка
+/// связи пульсирует (.link-state.busy в app.js).
+pub fn sending(status: &Status) -> bool {
+    let (errors, unsent) =
+        if status.warehouse() { (status.refused_docs, status.queued_docs) } else { (status.errors, status.unsent) };
+    errors == 0 && status.online && unsent > 0
+}
+
 /// Подсказка к кнопке связи.
 pub fn net_hint(status: &Status) -> &'static str {
     if status.channel == "ws" {
@@ -255,8 +263,21 @@ pub fn net_hint(status: &Status) -> &'static str {
 #[cfg(test)]
 mod tests {
     // Не `use super::*`: вместе с gpui_kit::* пришёл бы его макрос `test` вместо обычного #[test].
-    use super::{Net, Progress, Status, data_dir, net};
+    use super::{Net, Progress, Status, data_dir, net, sending};
     use serde_json::json;
+
+    #[test]
+    fn the_dot_pulses_only_while_receipts_are_going_out() {
+        let status = |online, unsent, errors| Status { online, unsent, errors, ..Status::default() };
+        assert!(sending(&status(true, 2, 0)));
+        assert!(!sending(&status(true, 0, 0)));
+        // Без связи точка жёлтая и спокойная, с ошибкой — красная.
+        assert!(!sending(&status(false, 2, 0)));
+        assert!(!sending(&status(true, 2, 1)));
+        // У склада — приходы в очереди.
+        let warehouse = Status { online: true, role: "warehouse".into(), queued_docs: 1, ..Status::default() };
+        assert!(sending(&warehouse));
+    }
 
     #[test]
     fn status_from_the_kassa() {

@@ -4,6 +4,7 @@
 //! окна после каждой попытки. Проверки количества и причины — в kassa/core (goods::change).
 
 use crate::bridge::{self, Status};
+use crate::look;
 use crate::{num, shell, toast, ui};
 use gpui_kit::base::input::{Escape, MoveDown, MoveUp};
 use gpui_kit::component::{
@@ -478,7 +479,7 @@ impl Render for GoodsView {
                     this.load(false, window, cx);
                 }
             }))
-            .child(crate::look::field(Input::new(&self.search).large().id("goods-search").aria_label("Поиск товара"), cx));
+            .child(look::field(Input::new(&self.search).large().id("goods-search").aria_label("Поиск товара"), cx));
         let head = ui::head(cx)
             .child(div().flex_1().child("Товар"))
             .when(shop, |el| el.child(div().w(px(110.)).text_right().child("Цена")))
@@ -486,8 +487,8 @@ impl Render for GoodsView {
         h_flex()
             .id("goods")
             .size_full()
-            .p_4()
-            .gap_4()
+            .p(px(12.))
+            .gap(px(12.))
             .items_start()
             .child(
                 ui::panel(v_flex().w(relative(0.46)).h_full().p_4().gap_2(), cx).child(finder).child(head).child(
@@ -696,10 +697,15 @@ impl Render for AdjustForm {
             .child(ui::title(title))
             .child(div().child(p.name.clone()))
             .child(ui::muted(format!("Сейчас: {} {}", num::qty(p.stock), p.unit), cx))
-            .child(ui::field(format!("Количество, {}", p.unit), Input::new(&self.amount).large().id("adjust-qty"), None, cx))
+            .child(ui::field(
+                format!("Количество, {}", p.unit),
+                look::input(Input::new(&self.amount), cx).large().id("adjust-qty"),
+                None,
+                cx,
+            ))
             .child(ui::field(
                 "Причина",
-                v_flex().gap_1p5().child(Input::new(&self.reason).id("adjust-reason")).child(chips),
+                v_flex().gap_1p5().child(look::input(Input::new(&self.reason), cx).id("adjust-reason")).child(chips),
                 None,
                 cx,
             ))
@@ -713,8 +719,8 @@ impl Render for AdjustForm {
                         .border_color(border)
                         .child(div().font_semibold().child("Подтверждение менеджера"))
                         .child(ui::muted("Остатки меняет менеджер: попросите его ввести логин и пароль.", cx))
-                        .child(ui::field("Логин", Input::new(&self.login).id("adjust-login"), None, cx))
-                        .child(ui::field("Пароль", Input::new(&self.password).id("adjust-password"), None, cx)),
+                        .child(ui::field("Логин", look::input(Input::new(&self.login), cx).id("adjust-login"), None, cx))
+                        .child(ui::field("Пароль", look::input(Input::new(&self.password), cx).id("adjust-password"), None, cx)),
                 )
             })
             .child(ui::problem(&self.problem, cx))

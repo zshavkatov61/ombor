@@ -6,7 +6,7 @@
 //! связи второй приход не создаст. Все вызовы кассы — через bridge::Queue, по порядку.
 
 use crate::bridge::{self, Status};
-use crate::look::{self, Glass, Look};
+use crate::look::{self, Glass};
 use crate::shell::{self, Tab};
 use crate::{goods, num, toast, ui};
 use gpui_kit::base::input::{Escape, MoveDown, MoveUp};
@@ -585,11 +585,11 @@ impl ReceiveView {
 
     fn render_rows(&mut self, range: Range<usize>, _: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme();
-        let (muted, primary, danger) = (theme.muted_foreground, theme.primary, theme.danger);
-        let stripe = if Look::get(cx).glass { hsla(0., 0., 1., 0.22) } else { theme.table_even };
+        let (muted, danger) = (theme.muted_foreground, theme.danger);
+        let (rule, flash) = (look::colors(cx).row_rule, look::colors(cx).row_flash);
         range
             .filter_map(|ix| self.rows.get(ix).map(|row| (ix, row)))
-            .map(|(ix, row)| {
+            .map(|(_, row)| {
                 let product = row.product;
                 let line = h_flex()
                     .id(("receive-line", product as u64))
@@ -598,7 +598,8 @@ impl ReceiveView {
                     .px_3()
                     .gap_3()
                     .items_center()
-                    .when(ix % 2 == 1, |el| el.bg(stripe))
+                    .border_b_1()
+                    .border_color(rule)
                     .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
                     .child(div().w(px(130.)).text_right().text_color(if row.stock < 0 { danger } else { muted }).child(format!(
                         "{} {}",
@@ -619,7 +620,7 @@ impl ReceiveView {
                                         cx.stop_propagation();
                                     }))
                                     .child(
-                                        Input::new(&row.input)
+                                        look::input(Input::new(&row.input), cx)
                                             .id(("receive-qty", product as u64))
                                             .aria_label(format!("Пришло: {}", row.name)),
                                     ),
@@ -642,7 +643,7 @@ impl ReceiveView {
                         line.with_animation(
                             ("receive-pulse", n),
                             Animation::new(duration * 2).with_easing(ease),
-                            move |line, t| line.bg(primary.opacity(0.26 * (1.0 - t).clamp(0., 1.))),
+                            move |line, t| line.bg(flash.opacity((1.0 - t).clamp(0., 1.))),
                         )
                         .into_any_element()
                     }
@@ -663,13 +664,8 @@ impl ReceiveView {
                 .child("Повторный скан прибавляет к строке. «5*» перед кодом добавляет сразу 5.")
                 .into_any_element();
         }
-        let head = h_flex()
-            .h(px(40.))
-            .px_3()
-            .gap_3()
-            .items_center()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
+        let head = ui::head(cx)
+            .h(px(37.))
             .child(div().flex_1().child("Товар"))
             .child(div().w(px(130.)).text_right().child("Было"))
             .child(div().w(px(170.)).text_right().child("Пришло"))
@@ -688,7 +684,7 @@ impl ReceiveView {
 
     fn render_hits(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (danger, muted, active_bg) = (theme.danger, theme.muted_foreground, theme.accent);
+        let (danger, muted, active_bg) = (theme.danger, theme.muted_foreground, look::colors(cx).hits_on);
         let items = self.hits.iter().enumerate().map(|(ix, p)| {
             let product = p.clone();
             h_flex()
@@ -714,9 +710,9 @@ impl ReceiveView {
                 )
         });
         // Поверх строк прихода: почти непрозрачно, иначе сквозь список читаются строки.
-        let solid = if Look::get(cx).glass { hsla(0.62, 0.2, 0.985, 0.985) } else { theme.popover };
+        let solid = look::colors(cx).surface;
         deferred(
-            look::glass(div().absolute().top(px(66.)).left_0().right_0(), Glass::Overlay, px(18.), cx).bg(solid).p_1().child(
+            look::glass(div().absolute().top(px(58.)).left_0().right_0(), Glass::Overlay, px(14.), cx).bg(solid).p_1().child(
                 div().id("receive-hits").max_h(px(420.)).overflow_y_scroll().track_scroll(&self.hits_scroll).children(items),
             ),
         )
@@ -741,19 +737,26 @@ impl ReceiveView {
                 })
             },
         ));
-        look::glass(v_flex().w(px(380.)).h_full().gap_3().p_5(), Glass::Thick, px(28.), cx)
+        look::glass(v_flex().w(px(380.)).h_full().gap_4().p_6(), Glass::Thick, px(20.), cx)
             .child(ui::facts(vec![("Строк в приходе", self.rows.len().to_string())], cx))
             .child(ui::field(
                 "Поставщик",
-                v_flex().gap_1p5().child(Input::new(&self.supplier).id("receive-supplier").aria_label("Поставщик")).child(chips),
+                v_flex()
+                    .gap_1p5()
+                    .child(look::input(Input::new(&self.supplier), cx).id("receive-supplier").aria_label("Поставщик"))
+                    .child(chips),
                 None,
                 cx,
             ))
-            .child(ui::field("Комментарий", Input::new(&self.comment).id("receive-comment").aria_label("Комментарий"), None, cx))
+            .child(ui::field(
+                "Комментарий",
+                look::input(Input::new(&self.comment), cx).id("receive-comment").aria_label("Комментарий"),
+                None,
+                cx,
+            ))
             .child(div().flex_1())
             .child(
-                ui::huge("receive-post", "Провести приход", self.posting)
-                    .disabled(empty || self.posting)
+                ui::huge("receive-post", "Провести приход", self.posting, empty, cx)
                     .on_click(cx.listener(|this, _, window, cx| this.post(window, cx))),
             )
             .child(ui::muted("F9: провести, F2: к сканеру", cx))
@@ -777,7 +780,8 @@ impl Render for ReceiveView {
         }
         let lines = self.render_lines(cx);
         let hits = (self.hits_shown && !self.hits.is_empty()).then(|| self.render_hits(cx).into_any_element());
-        let finder = div().relative()
+        let finder = div()
+            .relative()
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
                 if this.move_hit(true, cx) {
                     cx.stop_propagation();
@@ -798,14 +802,13 @@ impl Render for ReceiveView {
         h_flex()
             .id("receive")
             .size_full()
-            .p_4()
-            .gap_4()
+            .p(px(12.))
+            .gap(px(12.))
             .items_start()
             .child(
-                v_flex().flex_1().h_full().min_w_0().gap_3().child(finder).child(
-                    look::glass(div().flex_1().min_h_0().p(px(4.)), Glass::Thick, px(22.), cx)
-                        .child(div().size_full().rounded(px(18.)).overflow_hidden().child(lines)),
-                ),
+                look::glass(v_flex().flex_1().h_full().min_w_0().p_4().gap_3(), Glass::Thick, px(20.), cx)
+                    .child(finder)
+                    .child(div().flex_1().min_h_0().child(lines)),
             )
             .child(side)
             .into_any_element()
@@ -879,7 +882,7 @@ impl Render for AmountForm {
             .child(ui::muted(format!("Сейчас на складе: {} {}", num::qty(p.stock), p.unit), cx))
             .child(ui::field(
                 format!("Пришло, {}", p.unit),
-                Input::new(&self.field).large().id("amount-qty").aria_label(format!("Количество, {}", p.unit)),
+                look::input(Input::new(&self.field), cx).large().id("amount-qty").aria_label(format!("Количество, {}", p.unit)),
                 None,
                 cx,
             ))
@@ -994,21 +997,27 @@ impl Render for NewProductForm {
             .gap_3()
             .child(ui::title("Такого товара ещё нет"))
             .child(ui::muted("Заведите его, остальное можно дополнить в кабинете. Нужна связь с сервером.", cx))
-            .child(ui::field("Название", Input::new(&self.name).id("new-name"), None, cx))
+            .child(ui::field("Название", look::input(Input::new(&self.name), cx).id("new-name"), None, cx))
             .child(ui::field(
                 "Единица",
-                ui::choice("new-unit", &UNITS, self.unit, move |unit, _, cx| {
-                    this.update(cx, |form, cx| {
-                        form.unit = unit;
-                        cx.notify();
-                    })
-                    .ok();
-                }),
+                ui::choice(
+                    "new-unit",
+                    &UNITS,
+                    self.unit,
+                    move |unit, _, cx| {
+                        this.update(cx, |form, cx| {
+                            form.unit = unit;
+                            cx.notify();
+                        })
+                        .ok();
+                    },
+                    cx,
+                ),
                 None,
                 cx,
             ))
-            .child(ui::field("Цена продажи, сум", Input::new(&self.price).id("new-price"), None, cx))
-            .child(ui::field("Штрихкод", Input::new(&self.barcode).id("new-barcode"), None, cx))
+            .child(ui::field("Цена продажи, сум", look::input(Input::new(&self.price), cx).id("new-price"), None, cx))
+            .child(ui::field("Штрихкод", look::input(Input::new(&self.barcode), cx).id("new-barcode"), None, cx))
             .child(ui::problem(&self.problem, cx))
             .child(
                 h_flex()

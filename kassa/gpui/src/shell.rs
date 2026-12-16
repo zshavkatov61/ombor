@@ -183,8 +183,10 @@ pub struct GlassTabs {
     placed: bool,
 }
 
-const TAB_PAD: f32 = 5.;
-const TAB_GAP: f32 = 4.;
+/// Полоса вкладок как .tabbar в glass.css: поля 4, между вкладками 2, вкладка 40 в высоту и
+/// по 16 слева и справа от текста.
+const TAB_PAD: f32 = 4.;
+const TAB_GAP: f32 = 2.;
 const TAB_H: f32 = 40.;
 
 impl EventEmitter<TabSelected> for GlassTabs {}
@@ -243,7 +245,7 @@ impl Render for GlassTabs {
                 .map(|(_, label)| {
                     let runs = [style.to_run(label.len())];
                     let line = window.text_system().shape_line(SharedString::from(*label), size, &runs, None);
-                    (f32::from(line.width) + 40.).max(96.)
+                    (f32::from(line.width) + 32.).ceil()
                 })
                 .collect();
         }
@@ -264,9 +266,27 @@ impl Render for GlassTabs {
         let stretch = (velocity.abs() * 0.045).min(width * 0.55);
         let pill_w = width + stretch;
         let pill_h = TAB_H - (stretch * 0.05).min(6.);
-        let glassy = Look::get(cx).glass;
-        let theme = cx.theme();
+        let p = *look::colors(cx);
 
+        // Капля под выбранной вкладкой (.tab-knob): в покое плотная, с ободком и тенью. В простом
+        // виде — тёмная плашка со светлым текстом (--plain-tab-on).
+        let knob = if !p.glass {
+            vec![]
+        } else if p.dark {
+            vec![
+                look::shadow(hsla(0., 0., 1., 0.3), 0.6, 0.6, 0.4, 0., true),
+                look::shadow(hsla(0., 0., 1., 0.08), 0., 0., 0.4, 0.6, true),
+                look::shadow(hsla(0., 0., 0., 0.45), 0., 0., 0., 0.5, false),
+                look::shadow(p.shadow_regular.opacity(0.35), 0., 2.5, 9., 0., false),
+            ]
+        } else {
+            vec![
+                look::shadow(hsla(0., 0., 1., 1.), 0.6, 0.6, 0.4, 0., true),
+                look::shadow(hsla(0., 0., 1., 0.3), 0., 0., 0.4, 0.6, true),
+                look::shadow(hsla(20. / 360., 0.6, 0.1, 0.12), 0., 0., 0., 0.5, false),
+                look::shadow(p.shadow_regular.opacity(0.15), 0., 2.5, 9., 0., false),
+            ]
+        };
         let pill = div()
             .absolute()
             .left(px(center - pill_w / 2.))
@@ -274,18 +294,7 @@ impl Render for GlassTabs {
             .w(px(pill_w))
             .h(px(pill_h))
             .rounded_full()
-            .map(|el| {
-                if glassy {
-                    el.bg(linear_gradient(
-                        160.,
-                        linear_color_stop(hsla(0., 0., 1., 0.92), 0.),
-                        linear_color_stop(hsla(0.62, 0.4, 0.96, 0.70), 1.),
-                    ))
-                    .shadow(look::glass_shadows(Glass::Regular))
-                } else {
-                    el.bg(theme.primary)
-                }
-            });
+            .map(|el| if p.glass { el.child(look::glass_layer(p.knob, knob, px(TAB_H / 2.))) } else { el.bg(p.tab_on) });
 
         let items = tabs.iter().enumerate().map(|(ix, (tab, label))| {
             let active = ix == self.selected;
@@ -302,12 +311,20 @@ impl Render for GlassTabs {
                 .justify_center()
                 .rounded_full()
                 .cursor_pointer()
-                .when(active && !glassy, |el| el.text_color(theme.primary_foreground))
-                .child(div().when(active, |el| el.font_semibold()).child(*label))
+                .whitespace_nowrap()
+                .text_color(if !active {
+                    p.ink_2
+                } else if p.glass {
+                    p.ink
+                } else {
+                    p.tab_on_ink
+                })
+                .when(!active, |el| el.hover(|el| el.bg(p.glass_hover)))
+                .child(*label)
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(TabSelected(tab))))
         });
 
-        look::glass(h_flex().relative().flex_none().p(px(TAB_PAD)).gap(px(TAB_GAP)), Glass::Regular, px(26.), cx)
+        look::glass(h_flex().relative().flex_none().p(px(TAB_PAD)).gap(px(TAB_GAP)), Glass::Regular, px(24.), cx)
             .child(pill)
             .children(items)
     }
@@ -329,6 +346,11 @@ pub struct KassaApp {
     docs: Entity<DocsView>,
     toasts: Entity<Toasts>,
     focus: FocusHandle,
+    /// Кассир вверху: кнопка «Профиль», до неё доходят клавишей Tab.
+    who_focus: FocusHandle,
+    /// Мышь над кассиром и над связью: стекло светлеет, у связи проступает рамка.
+    who_hovered: bool,
+    net_hovered: bool,
     /// Окно «Вышла новая версия» уже показывали для этой версии (askedAbout в app.js).
     asked_about: String,
     /// Кнопка «Обновить» на экране обновления.
@@ -367,6 +389,8 @@ impl KassaApp {
                 this.save_on_quit(cx);
                 async {}
             }),
+            // Тема «как в системе» меняется вместе с системой, сразу.
+            cx.observe_window_appearance(window, |_, window, cx| Look::follow_system(window, cx)),
         ];
         // События кассы: после каждого состояние перечитывается (listen(...) → refresh в app.js).
         cx.spawn_in(window, async move |this, cx| {
@@ -418,6 +442,9 @@ impl KassaApp {
             docs,
             toasts,
             focus: cx.focus_handle(),
+            who_focus: cx.focus_handle().tab_stop(true),
+            who_hovered: false,
+            net_hovered: false,
             asked_about: String::new(),
             update_focus: cx.focus_handle(),
             blocked: false,
@@ -750,86 +777,193 @@ impl KassaApp {
         );
     }
 
-    fn top_bar(&self, status: &Status, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Правый край верхней строки, как в окне на Tauri: [значок] магазин / касса · [кружок] кассир ·
+    /// ● связь. Всё в одну строку: длинные названия сжимаются с многоточием (первым место, до одного
+    /// значка, потом имя кассира), связь не сжимается никогда.
+    fn top_bar(&self, status: &Status, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *look::colors(cx);
+        let look = Look::get(cx);
+        // «Обновить до …», пока обновление не обязательное (обязательное закрывает экран само).
+        let upd = status.update.as_ref().filter(|offer| offer.stage != "must").map(|offer| update::top_button(offer, cx));
+        h_flex()
+            .px(px(12.))
+            .pt(px(10.))
+            .gap(px(12.))
+            .items_center()
+            .child(self.tabs.clone())
+            .child(place(status, &p))
+            .child(self.who(status, window, &p, cx))
+            .children(upd)
+            .child(self.net(status, &p, look, cx))
+    }
+
+    /// Кто вошёл: кружок с буквами имени и имя (.who). Щелчок, Enter или пробел открывают профиль.
+    fn who(&self, status: &Status, window: &Window, p: &look::Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let asking = cx.try_global::<profile::Asking>().is_some_and(|a| a.0);
+        let name = status.cashier.clone();
+        let label = if name.is_empty() { "Профиль".to_string() } else { format!("{name}: профиль") };
+        // Рамка фокуса только с клавиатуры (:focus-visible), снаружи на 2 px.
+        let mut shadows = look::glass_shadows(Glass::Regular, p);
+        if self.who_focus.is_focused(window) && window.last_input_was_keyboard() {
+            shadows.push(look::shadow(p.focus, 0., 0., 0., 2., false));
+        }
+        let fill = if self.who_hovered { p.top_hover } else { p.regular };
+        h_flex()
+            .id("who")
+            .track_focus(&self.who_focus)
+            .tab_stop(true)
+            .role(Role::Button)
+            .aria_label(label)
+            .flex_shrink(1.)
+            .min_w(px(36.))
+            .max_w(px(240.))
+            .h(px(36.))
+            .pl(px(2.))
+            .pr(px(16.))
+            .gap_2()
+            .rounded_full()
+            .map(|el| if p.glass { el.child(look::glass_layer(fill, shadows, px(18.))) } else { el.bg(fill).shadow(shadows) })
+            .cursor_pointer()
+            .text_size(px(15.))
+            .font_medium()
+            .text_color(p.ink)
+            .when(asking, |el| el.opacity(0.6))
+            .child(crate::ui::avatar(&name, 30.))
+            .child(div().min_w_0().truncate().child(name))
+            .tooltip(|window, cx| Tooltip::new("Профиль: пароль и выход").build(window, cx))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.who_hovered = *hovered;
+                cx.notify();
+            }))
+            .on_click(|_, window, cx| profile::ask(window, cx))
+            .on_key_down(|event: &KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") && !event.keystroke.modifiers.modified() {
+                    cx.stop_propagation();
+                    profile::ask(window, cx);
+                }
+            })
+    }
+
+    /// Связь (.link-state): точка цвета состояния с ореолом; пока всё хорошо — спокойная плашка,
+    /// без связи и с ошибкой — подкрашенная. Пока чеки уходят на сервер, ореол точки пульсирует.
+    /// Щелчок — обмен сейчас.
+    fn net(&self, status: &Status, p: &look::Palette, look: Look, cx: &mut Context<Self>) -> impl IntoElement {
         let (net, text) = bridge::net(status);
-        let theme = cx.theme();
-        let glassy = Look::get(cx).glass;
-        let tint = match net {
-            Net::Good => theme.success,
-            Net::Off => theme.warning,
-            Net::Bad => theme.danger,
-        };
-        // Светлые подложки, как --tint-success / --tint-warn / --tint-error в kassa/ui.
-        let pale = match net {
-            Net::Good => hsla(140. / 360., 0.45, 0.92, 1.),
-            Net::Off => hsla(45. / 360., 0.80, 0.89, 1.),
-            Net::Bad => hsla(5. / 360., 0.80, 0.93, 1.),
+        let sending = bridge::sending(status) && look.motion;
+        let (dot, fill) = match net {
+            Net::Good => (p.dot_ok, p.regular),
+            Net::Off => (p.dot_warn, if p.glass { p.tint_warn.opacity(0.86) } else { p.tint_warn }),
+            Net::Bad => (p.dot_bad, if p.glass { p.tint_error.opacity(0.9) } else { p.tint_error }),
         };
         let hint = bridge::net_hint(status);
-        let muted = theme.muted_foreground;
-        let indicator = div()
+        let mut shadows = look::glass_shadows(Glass::Regular, p);
+        if self.net_hovered {
+            shadows.push(look::shadow(p.rule_2, 0., 0., 0., 1., false));
+        }
+        // Ореол точки — круг под ней (box-shadow 0 0 0 3px у Tauri; тень GPUI с разлётом не
+        // круглая, а со скруглением точки).
+        let halo = move |spread: f32, alpha: f32, el: Div| {
+            el.absolute().left(px(-spread)).top(px(-spread)).size(px(8. + 2. * spread)).rounded_full().bg(dot.opacity(alpha))
+        };
+        let ring = if sending {
+            // @keyframes sending: ореол 3 → 5 px и обратно за 1,4 с, ease-in-out.
+            div()
+                .with_animation("net-sending", Animation::new(Duration::from_millis(1400)).repeat(), move |el, t| {
+                    let half = if t < 0.5 { t * 2. } else { (1. - t) * 2. };
+                    let e = gpui_kit::ease_in_out(half);
+                    halo(3. + 2. * e, 0.24 - 0.14 * e, el)
+                })
+                .into_any_element()
+        } else {
+            halo(3., 0.24, div()).into_any_element()
+        };
+        let point = div()
+            .flex_none()
+            .relative()
+            .size(px(8.))
+            .child(ring)
+            .child(div().absolute().top_0().left_0().size(px(8.)).rounded_full().bg(dot));
+        h_flex()
             .id("net")
             .role(Role::Button)
             .aria_label(text.clone())
             .flex_none()
             .h(px(36.))
-            .px_4()
-            .flex()
-            .items_center()
+            .pl(px(12.))
+            .pr(px(16.))
             .gap_2()
             .rounded_full()
+            .map(|el| if p.glass { el.child(look::glass_layer(fill, shadows, px(18.))) } else { el.bg(fill).shadow(shadows) })
             .cursor_pointer()
-            .map(|el| {
-                if glassy {
-                    el.bg(pale.opacity(0.88))
-                        .border_1()
-                        .border_color(hsla(0., 0., 1., 0.6))
-                        .shadow(look::glass_shadows(Glass::Regular))
-                } else {
-                    el.bg(pale)
-                }
-            })
-            .hover(|el| el.border_1().border_color(tint.opacity(0.6)))
+            .whitespace_nowrap()
+            .text_size(px(15.))
+            .font_medium()
+            .text_color(p.ink)
             .when(self.syncing, |el| el.opacity(0.6))
-            .child(div().size(px(9.)).rounded_full().bg(tint))
-            .child(div().text_sm().child(text))
+            .child(point)
+            .child(text)
             .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
-            .on_click(cx.listener(|this, _, window, cx| this.sync_now(window, cx)));
-        let asking = cx.try_global::<profile::Asking>().is_some_and(|a| a.0);
-        let who = div()
-            .id("who")
-            .role(Role::Button)
-            .aria_label("Профиль")
-            .min_w_0()
-            .truncate()
-            .text_color(muted)
-            .cursor_pointer()
-            .hover(|el| el.underline())
-            .when(asking, |el| el.opacity(0.6))
-            .child(format!("{}, {}", status.device, status.cashier))
-            .tooltip(|window, cx| Tooltip::new("Профиль: пароль и выход").build(window, cx))
-            .on_click(|_, window, cx| profile::ask(window, cx));
-        // «Обновить до …», пока обновление не обязательное (обязательное закрывает экран само).
-        let upd = status.update.as_ref().filter(|offer| offer.stage != "must").map(update::top_button);
-        h_flex()
-            .px_4()
-            .pt_3()
-            .gap_4()
-            .items_center()
-            .child(self.tabs.clone())
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .justify_end()
-                    .gap_2()
-                    .overflow_hidden()
-                    .child(div().flex_none().font_semibold().child(status.store.clone()))
-                    .child(who),
-            )
-            .children(upd)
-            .child(indicator)
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.net_hovered = *hovered;
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _, window, cx| this.sync_now(window, cx)))
     }
+}
+
+/// Значки места, линии 24×24, как PLACE_ICONS в app.js: магазин с навесом и склад с воротами.
+pub const STORE_ICON: &str = "kassa/store.svg";
+pub const WAREHOUSE_ICON: &str = "kassa/warehouse.svg";
+
+/// Где работает касса (.place): значок магазина или склада, название и касса под ним. Сжимается
+/// первым, до одного значка.
+fn place(status: &Status, p: &look::Palette) -> impl IntoElement {
+    let warehouse = status.warehouse();
+    let hint = [
+        if warehouse { format!("Склад «{}»", status.store) } else { format!("Магазин «{}»", status.store) },
+        status.device.clone(),
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join(", ");
+    let icon = div()
+        .flex_none()
+        .size(px(32.))
+        .rounded(px(10.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(p.place_icon)
+        .shadow(vec![look::shadow(p.hairline, 0., 0., 0., 0.6, true)])
+        .child(svg().path(if warehouse { WAREHOUSE_ICON } else { STORE_ICON }).size(px(18.)).text_color(p.ink_2));
+    let text = v_flex()
+        .min_w_0()
+        .overflow_hidden()
+        .child(
+            div()
+                .truncate()
+                .text_size(px(15.))
+                .line_height(px(18.75))
+                .font_semibold()
+                .text_color(p.ink)
+                .child(status.store.clone()),
+        )
+        .when(!status.device.is_empty(), |el| {
+            el.child(div().truncate().text_size(px(12.)).line_height(px(15.)).text_color(p.muted).child(status.device.clone()))
+        });
+    h_flex()
+        .id("place")
+        .ml_auto()
+        .flex_shrink(4.)
+        .min_w(px(32.))
+        .max_w(px(300.))
+        .gap_2()
+        .items_center()
+        .overflow_hidden()
+        .child(icon)
+        .child(text)
+        .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
 }
 
 impl Render for KassaApp {
@@ -852,10 +986,10 @@ impl Render for KassaApp {
                 Tab::Docs => self.docs.clone().into_any_element(),
             }
         };
-        let top = (known && status.logged_in).then(|| self.top_bar(&status, cx).into_any_element());
+        let top = (known && status.logged_in).then(|| self.top_bar(&status, window, cx).into_any_element());
         // Обязательное обновление или ход установки: поверх всего, кроме тостов (и на входе тоже).
         let blocked = known && self.blocking(window, cx);
-        let update = blocked.then(|| update::screen(&status, &self.update_focus, self.installing, cx)).flatten();
+        let update = blocked.then(|| update::screen(&status, &self.update_focus, self.installing, window, cx)).flatten();
         div()
             .id("kassa")
             .key_context("Kassa")
@@ -868,7 +1002,7 @@ impl Render for KassaApp {
             .relative()
             .size_full()
             .text_color(cx.theme().foreground)
-            .child(look::backdrop(cx))
+            .child(look::backdrop(window, cx))
             .child(v_flex().size_full().children(top).child(div().flex_1().min_h_0().child(body)))
             .children(update)
             // Тосты рисуются поверх всего, включая окна.

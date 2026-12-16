@@ -3,6 +3,7 @@
 //! неотправленного нужно отметить. Правила проверяет kassa/core (change_server).
 
 use crate::bridge::{self, Status};
+use crate::look;
 use crate::{shell, toast, ui};
 use gpui_kit::component::{
     Disableable as _, Sizable as _, WindowExt as _,
@@ -141,7 +142,7 @@ impl Render for ServerForm {
             .child(format!("Сейчас: {}", if current.is_empty() { "не задан" } else { &current }))
             .child(ui::field(
                 "Новый адрес сервера",
-                Input::new(&self.field).large().id("server-address"),
+                look::input(Input::new(&self.field), cx).large().id("server-address"),
                 Some("Например, https://ombor.mintora.uz"),
                 cx,
             ))

@@ -1,10 +1,9 @@
 //! Сообщения кассиру, как toast() в app.js: обычное держится 3 с, ошибка 7 с.
-//! Свои стеклянные тосты с пружиной (въезд BOUNCY, уход SNAP), а не Notification из
-//! gpui-component: у того своя анимация и непрозрачная поверхность.
+//! Свои тосты с пружиной (въезд BOUNCY, уход SNAP), а не Notification из gpui-component: у того своя
+//! анимация и поверхность. Цвет обратный теме, как #toast в glass.css: в светлой тёмный, в тёмной
+//! светлый; ошибка красная с белым текстом.
 
-use crate::look::{self, Glass, Look};
-use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex};
-use gpui_kit::prelude::FluentBuilder as _;
+use crate::look::{self, Glass};
 use gpui_kit::*;
 use std::time::Duration;
 
@@ -24,7 +23,8 @@ pub struct Toasts {
 pub struct ToastHost(pub Entity<Toasts>);
 impl Global for ToastHost {}
 
-const WIDTH: f32 = 440.;
+/// Не шире 70 знаков, как max-width: 70ch у #toast.
+const MAX_WIDTH: f32 = 620.;
 /// Сколько тостов видно сразу: новый не ждёт, пока уйдёт старый.
 const AT_ONCE: usize = 3;
 
@@ -84,26 +84,22 @@ pub fn fail(text: impl Into<SharedString>, cx: &mut App) {
 
 impl Render for Toasts {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let glassy = Look::get(cx).glass;
+        let p = *look::colors(cx);
         let items = self.items.iter().map(|t| {
-            let (icon, color) = if t.bad { ("!", theme.danger) } else { ("✓", theme.success) };
-            let card = look::glass(h_flex().w(px(WIDTH)).gap_3().items_center().px_4().py_3(), Glass::Overlay, px(20.), cx)
-                .when(!glassy, |el| el.bg(if t.bad { theme.danger } else { theme.foreground }).text_color(white()).shadow_md())
-                .child(
-                    div()
-                        .size(px(26.))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(if glassy { color } else { white().opacity(0.25) })
-                        .text_color(white())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .font_bold()
-                        .child(icon),
-                )
-                .child(div().flex_1().child(t.text.clone()));
+            let (fill, ink) = if t.bad {
+                (if p.glass { p.toast_error_bg.opacity(0.95) } else { p.toast_error_bg }, white())
+            } else {
+                (p.toast, p.toast_ink)
+            };
+            let card = div()
+                .max_w(px(MAX_WIDTH))
+                .px_6()
+                .py_3()
+                .rounded(px(16.))
+                .bg(fill)
+                .text_color(ink)
+                .shadow(look::glass_shadows(Glass::Regular, &p))
+                .child(t.text.clone());
             // Въезд снизу на BOUNCY, уход на SNAP; позиция и скорость хранятся по id.
             let spec = if t.leaving { look::SNAP } else { look::BOUNCY };
             card.with_spring(("toast", t.id), look::spring_animation(spec).to(!t.leaving).from(false), |el, phase| {
