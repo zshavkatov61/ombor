@@ -24,7 +24,7 @@ jobs:
       run:
         working-directory: kassa/gpui
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -38,14 +38,20 @@ jobs:
       - name: Collect exe and compiled D3D11 shaders
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force dist, dist/shaders | Out-Null
-          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
-          Copy-Item target/release/ombor-kassa-gpui.exe "dist/Ombor Kassa GPUI_${version}_x64-portable.exe"
-          $out = Get-ChildItem target/release/build -Directory -Filter "gpui_renderer_d3d11-*" |
-            ForEach-Object { Join-Path $_.FullName out } |
-            Where-Object { Test-Path (Join-Path $_ quad_vs.cso) } |
-            Select-Object -First 1
-          Copy-Item (Join-Path $out *.cso) dist/shaders/
+          $version = (Get-Content Cargo.toml | Select-String -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          Write-Host "version: $version"
+          $exe = Get-ChildItem target/release -File -Filter ombor-kassa-gpui.exe | Select-Object -First 1
+          if (-not $exe) { Get-ChildItem target/release -File | Format-Table Name, Length; throw "ombor-kassa-gpui.exe не найден в target/release" }
+          Copy-Item $exe.FullName "dist/Ombor Kassa GPUI_${version}_x64-portable.exe"
+          # Шейдеры ищутся по всей папке сборки: каталог OUT_DIR рендерера зависит от хэша.
+          $vs = Get-ChildItem target -Recurse -File -Filter quad_vs.cso | Select-Object -First 1
+          if (-not $vs) { Get-ChildItem target/release/build -Directory | Format-Table Name; throw "quad_vs.cso не найден в target" }
+          Write-Host "shaders: $($vs.DirectoryName)"
+          Copy-Item (Join-Path $vs.DirectoryName "*.cso") dist/shaders/
+          $count = (Get-ChildItem dist/shaders -Filter *.cso).Count
+          if ($count -ne 16) { throw "ожидалось 16 файлов .cso, найдено $count" }
           Get-ChildItem -Recurse dist | Format-Table Length, FullName
 
       # Пробный запуск: у раннера нет GPU, DXGI отдаёт программный адаптер WARP
