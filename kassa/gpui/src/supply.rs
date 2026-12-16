@@ -8,7 +8,7 @@
 //! Сохранения, чтение и приёмка идут по очереди (bridge::Queue), как цепочка `saving` в app.js.
 
 use crate::bridge::{self, Queue};
-use crate::look::{self, Glass};
+use crate::look;
 use crate::{num, shell, toast, ui};
 use gpui_kit::base::input::Escape;
 use gpui_kit::component::{
@@ -1338,8 +1338,7 @@ impl Render for CheckView {
                     .child(ui::title(format!("Проверка поставки №{}", t.number))),
             )
             .child(
-                look::glass(div().p(px(6.)), Glass::Regular, px(18.), cx)
-                    .child(Input::new(&self.scan).large().id("check-scan").aria_label("Товар из поставки")),
+                div().child(look::field(Input::new(&self.scan).large().id("check-scan").aria_label("Товар из поставки"), cx)),
             )
             .child(ui::muted(
                 "«Принять» — сколько годного товара кладёте на остаток. Брак и чужой товар не считайте: если не сходится, выберите почему.",

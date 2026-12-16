@@ -355,7 +355,7 @@ impl Render for OrderView {
             .child(
                 ui::panel(v_flex().w(relative(0.5)).h_full().p_4().gap_2(), cx)
                     .child(pick)
-                    .child(Input::new(&self.search).large().id("order-search").aria_label("Поиск на складе"))
+                    .child(crate::look::field(Input::new(&self.search).large().id("order-search").aria_label("Поиск на складе"), cx))
                     .child(head)
                     .child(div().id("order-goods").flex_1().min_h_0().overflow_y_scroll().child(goods)),
             )

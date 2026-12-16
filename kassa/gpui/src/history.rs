@@ -395,7 +395,7 @@ impl Render for HistoryView {
             .items_start()
             .child(
                 ui::panel(v_flex().w(relative(0.42)).h_full().p_4().gap_3(), cx)
-                    .child(Input::new(&self.search).large().id("receipt-number").aria_label("Номер чека"))
+                    .child(crate::look::field(Input::new(&self.search).large().id("receipt-number").aria_label("Номер чека"), cx))
                     .child(
                         div()
                             .id("receipts")

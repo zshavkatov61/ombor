@@ -263,6 +263,17 @@ pub fn glass<E: Styled>(el: E, kind: Glass, radius: Pixels, cx: &App) -> E {
     }
 }
 
+/// Большое поле ввода (сканер, поиск). Со стеклом — одно светлое поле с тонкой рамкой поверх фона:
+/// без стеклянной обёртки и второй рамки, текст не прилипает к краю. Без стекла — как в теме.
+pub fn field(input: gpui_kit::component::input::Input, cx: &App) -> gpui_kit::component::input::Input {
+    if !Look::get(cx).glass {
+        return input;
+    }
+    input.bg(hsla(0., 0., 1., 0.86)).border_color(hsla(0.66, 0.12, 0.74, 0.9)).rounded(px(14.)).px(px(16.)).shadow(vec![
+        shadow(hsla(0.68, 0.35, 0.2, 0.10), 0., 2., 10., 0., false),
+    ])
+}
+
 /// Спокойный градиент индиго → персик за стеклом, с двумя мягкими пятнами (размытые тени).
 pub fn backdrop(cx: &App) -> Div {
     let look = Look::get(cx);

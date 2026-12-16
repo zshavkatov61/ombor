@@ -882,7 +882,7 @@ impl Render for SaleView {
         let pay = self.pay_button(cx).into_any_element();
         let hits = self.hits_shown.then(|| self.render_hits(cx).into_any_element());
 
-        let finder = look::glass(div().relative().p(px(6.)), Glass::Regular, px(18.), cx)
+        let finder = div().relative()
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
                 if this.move_hit(true, cx) {
                     cx.stop_propagation();
@@ -897,7 +897,7 @@ impl Render for SaleView {
                 this.hits_shown = false;
                 cx.notify();
             }))
-            .child(Input::new(&self.scan).large().id("scan").aria_label("Товар"))
+            .child(look::field(Input::new(&self.scan).large().id("scan").aria_label("Товар"), cx))
             .children(hits);
 
         h_flex()

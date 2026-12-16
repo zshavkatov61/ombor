@@ -478,7 +478,7 @@ impl Render for GoodsView {
                     this.load(false, window, cx);
                 }
             }))
-            .child(Input::new(&self.search).large().id("goods-search").aria_label("Поиск товара"));
+            .child(crate::look::field(Input::new(&self.search).large().id("goods-search").aria_label("Поиск товара"), cx));
         let head = ui::head(cx)
             .child(div().flex_1().child("Товар"))
             .when(shop, |el| el.child(div().w(px(110.)).text_right().child("Цена")))
