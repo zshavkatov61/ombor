@@ -124,7 +124,8 @@ OMBOR_TEST_SERVER=http://localhost:8010 cargo test --test live   # касса п
 На Mac: `brew install llvm lld makensis`, `cargo install cargo-xwin`, `rustup target add x86_64-pc-windows-msvc`.
 
 1. Поднимите версию в `kassa/src-tauri/tauri.conf.json` и `kassa/src-tauri/Cargo.toml`.
-2. `./kassa/build-windows.sh`. В `dist/` появятся `Ombor Kassa_<версия>_x64-setup.exe` и `.exe.sig`.
+2. `./kassa/build-windows.sh`. В `dist/` появятся `Ombor Kassa_<версия>_x64-setup.exe`, `.exe.sig` и
+   `Ombor Kassa_<версия>_x64-portable.exe` (та же программа без установщика).
    Подпись делается ключом `~/.tauri/ombor-kassa.key`. Без него уже установленные кассы не примут ни одного
    обновления, поэтому держите копию ключа в надёжном месте и никогда не кладите его в репозиторий.
 3. В админке «Обновления кассы» → «Версии кассы» → «Добавить»: версия, установщик и файл `.sig`.
