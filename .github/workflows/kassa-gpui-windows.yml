@@ -1,5 +1,5 @@
-# Сборка GPUI-кассы для Windows на windows-latest.
-# Файл пока лежит в kassa/gpui; чтобы включить, перенесите его в .github/workflows/.
+# Сборка GPUI-кассы для Windows на windows-latest. Запуск: вкладка Actions → kassa-gpui-windows →
+# Run workflow, или сам при пуше в master изменений kassa/gpui или kassa/core.
 #
 # Зачем Windows-раннер: gpui_renderer_d3d11 компилирует HLSL-шейдеры через fxc.exe,
 # а fxc есть только на Windows. Кроме exe workflow выкладывает готовые .cso: положите их
@@ -11,8 +11,11 @@ name: kassa-gpui-windows
 on:
   workflow_dispatch:
   push:
+    branches: [master]
     paths:
       - "kassa/gpui/**"
+      - "kassa/core/**"
+      - ".github/workflows/kassa-gpui-windows.yml"
 
 jobs:
   build:
