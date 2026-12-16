@@ -355,7 +355,8 @@ impl Render for SettingsView {
                 },
             ),
             ("Канал", if status.channel == "ws" { "WebSocket" } else { "HTTP, запасной" }.to_string()),
-            ("Версия", status.version.clone()),
+            // Версия этой программы (её сравнивает обновление) и ядра kassa/core.
+            ("Версия", format!("{} (ядро {})", crate::updater::VERSION, status.version)),
         ];
         let kassa = look::glass(v_flex().w(px(520.)).gap_4().p_6(), Glass::Thick, px(24.), cx)
             .child(ui::title(if shop { "Касса" } else { "Программа склада" }))

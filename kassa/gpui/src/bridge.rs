@@ -32,14 +32,16 @@ pub struct Core(pub Arc<Kassa>);
 impl Global for Core {}
 
 /// Запускает кассу. События (обмен прошёл, связь, поставки, обновление) приходят в канал
-/// из потоков кассы; окно читает его в своём цикле и перечитывает состояние.
-pub fn start() -> Result<(Arc<Kassa>, futures::channel::mpsc::UnboundedReceiver<Event>), String> {
+/// из потоков кассы; окно читает его в своём цикле и перечитывает состояние. updater: проверка и
+/// установка обновлений (updater::SelfUpdate), None — без обновлений.
+pub fn start(
+    updater: Option<Box<dyn kassa::app::Updater>>,
+) -> Result<(Arc<Kassa>, futures::channel::mpsc::UnboundedReceiver<Event>), String> {
     let (tell, told) = futures::channel::mpsc::unbounded();
     let screen = move |event: Event| {
         let _ = tell.unbounded_send(event);
     };
-    // Обновления ставит только окно на Tauri (плагин updater проверяет подпись).
-    let kassa = Kassa::start(&data_dir(), screen, None).map_err(|e| e.to_string())?;
+    let kassa = Kassa::start(&data_dir(), screen, updater).map_err(|e| e.to_string())?;
     Ok((Arc::new(kassa), told))
 }
 
@@ -160,9 +162,41 @@ pub struct Status {
     pub role: String,
     pub queued_docs: i64,
     pub refused_docs: i64,
+    /// Найденная новая версия (kassa::update::Offer), ход её установки и ошибка установки.
+    pub update: Option<Offer>,
+    pub updating: Option<Progress>,
+    pub update_error: String,
 }
 
 impl Global for Status {}
+
+/// Новая версия: что предлагать (ask), отложено до remind_at (later) или обязательно (must).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Offer {
+    #[serde(deserialize_with = "text")]
+    pub version: String,
+    #[serde(deserialize_with = "text")]
+    pub notes: String,
+    #[serde(deserialize_with = "text")]
+    pub stage: String,
+    pub remind_at: Option<String>,
+}
+
+/// Скачано байт и сколько всего (если сервер сказал).
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Progress {
+    pub done: u64,
+    pub total: Option<u64>,
+}
+
+impl Progress {
+    /// Процент скачанного или None, если размер неизвестен.
+    pub fn percent(self) -> Option<u64> {
+        self.total.filter(|t| *t > 0).map(|t| (self.done * 100 / t).min(100))
+    }
+}
 
 impl Status {
     pub fn read(value: Value) -> Result<Status, String> {
@@ -221,7 +255,7 @@ pub fn net_hint(status: &Status) -> &'static str {
 #[cfg(test)]
 mod tests {
     // Не `use super::*`: вместе с gpui_kit::* пришёл бы его макрос `test` вместо обычного #[test].
-    use super::{Net, Status, data_dir, net};
+    use super::{Net, Progress, Status, data_dir, net};
     use serde_json::json;
 
     #[test]
@@ -246,6 +280,20 @@ mod tests {
         let store = Status { role: "warehouse".into(), online: false, ..Status::default() };
         assert_eq!(net(&store), (Net::Off, "Нет связи, приход можно вести".into()));
         assert_eq!(Status::read(json!({"logged_in": false, "shift": null})).unwrap().shift, None);
+    }
+
+    #[test]
+    fn update_state_from_the_kassa() {
+        let status = Status::read(json!({
+            "logged_in": true, "update": {"version": "0.0.5", "notes": "Быстрее", "stage": "later",
+            "remind_at": "2026-12-16T12:00:00+05:00"}, "updating": {"done": 512, "total": 2048}, "update_error": ""
+        }))
+        .unwrap();
+        let offer = status.update.unwrap();
+        assert_eq!((offer.version.as_str(), offer.stage.as_str()), ("0.0.5", "later"));
+        assert_eq!(status.updating.and_then(Progress::percent), Some(25));
+        assert_eq!(Progress { done: 10, total: None }.percent(), None);
+        assert_eq!(Status::read(json!({"update": null, "updating": null})).unwrap().update, None);
     }
 
     #[test]

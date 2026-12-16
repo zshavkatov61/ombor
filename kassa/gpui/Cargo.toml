@@ -1,6 +1,6 @@
 [package]
 name = "ombor-kassa-gpui"
-version = "0.0.3"
+version = "0.0.4"
 edition = "2024"
 publish = false
 description = "Ombor Kassa on GPUI: the same kassa/core as the Tauri window"
@@ -19,6 +19,15 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 uuid = { version = "1", features = ["v4"] }
 # Логи GPUI (выбранный GPU, ошибки рендера): RUST_LOG=info
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+# Обновления: тот же HTTP-клиент, что у core (системный TLS), проверка подписи minisign тем же
+# ключом, что у окна на Tauri (pubkey в src-tauri/tauri.conf.json: base64 текста ключа).
+ureq = { version = "3", default-features = false, features = ["json", "native-tls"] }
+minisign-verify = "0.3"
+base64 = "0.22"
+
+[dev-dependencies]
+# Только в проверках: одноразовый ключ подписывает файл, который отдаёт заглушка сервера.
+minisign = "0.11"
 
 [features]
 driver = ["gpui-kit/driver"]

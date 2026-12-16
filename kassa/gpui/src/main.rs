@@ -2,6 +2,8 @@
 //! Часть 1: вход, верхняя строка, смена, продажа с оплатой и печатью, настройки.
 //! Часть 2: профиль и пароль, чеки и возвраты, товары и изменение остатка, заказ со склада,
 //! поставки и их проверка перед приёмкой.
+//! Часть 3: обновления (подпись minisign, замена exe), экраны склада (приход, приходы), замок
+//! папки данных от второй копии.
 //!
 //! Переменные окружения:
 //!   KASSA_DATA_DIR=путь      папка с базой вместо «Ombor Kassa GPUI» в папке данных пользователя
@@ -9,19 +11,24 @@
 //!   KASSA_TIMING=1           печатать время до первого кадра (мс от старта процесса)
 //!   KASSA_EXIT_AFTER_FIRST_FRAME=1  выйти сразу после первого кадра (замер холодного старта)
 //!   KASSA_LOG_TOASTS=1 / KASSA_LOG_EVENTS=1  печатать в stderr тосты и события кассы (проверки)
+//!   KASSA_UPDATE_SIGNAL=путь  ставит само обновление: новая версия отвечает прежней (updater.rs)
+//!   только debug: KASSA_UPDATE_SERVER, KASSA_UPDATE_PUBKEY, KASSA_UPDATE_ANY_OS=1 (updater.rs)
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 extern crate gpui_kit as gpui;
 
 mod bridge;
+mod docs;
 mod goods;
 mod history;
+mod lock;
 mod login;
 mod look;
 mod num;
 mod order;
 mod profile;
+mod receive;
 mod sale;
 mod server;
 mod settings;
@@ -29,6 +36,8 @@ mod shell;
 mod supply;
 mod toast;
 mod ui;
+mod update;
+mod updater;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
@@ -74,6 +83,15 @@ impl Render for Root {
                 if timing.print {
                     println!("first_frame_ms={:.1}", timing.ms());
                 }
+                // Первый кадр нарисован: эта версия работает, прежняя после обновления (<exe>.old)
+                // больше не нужна. Её процесс мог ещё не закрыться до конца.
+                std::thread::spawn(|| {
+                    if let Ok(exe) = std::env::current_exe()
+                        && let Err(problem) = updater::confirm(&exe)
+                    {
+                        eprintln!("Прежняя версия кассы не удалена: {problem}");
+                    }
+                });
                 if timing.exit_after_first_frame {
                     cx.quit();
                 }
@@ -83,29 +101,131 @@ impl Render for Root {
     }
 }
 
+/// Шрифты, компоненты и тема: одинаково для кассы и окна «Касса уже открыта».
+fn init_app(cx: &mut App) -> Look {
+    cx.text_system().add_fonts(FONTS.iter().map(|f| Cow::Borrowed(*f)).collect()).expect("Onest fonts");
+    gpui_kit::init(cx);
+    Theme::change(ThemeMode::Light, None, cx);
+    let look = Look::load(&bridge::data_dir());
+    look.apply(None, cx);
+    look
+}
+
+/// Вторая копия на той же папке данных: кроме этого окна ничего не открывается, база не трогается.
+struct AlreadyOpen {
+    timing: Rc<Timing>,
+    first: bool,
+}
+
+impl Render for AlreadyOpen {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::component::{ActiveTheme as _, button::Button, button::ButtonVariants as _, h_flex, v_flex};
+        if std::mem::take(&mut self.first) && self.timing.exit_after_first_frame {
+            window.on_next_frame(|_, cx| cx.quit());
+        }
+        let muted = cx.theme().muted_foreground;
+        div().size_full().relative().text_color(cx.theme().foreground).child(look::backdrop(cx)).child(
+            div().size_full().flex().items_center().justify_center().child(
+                look::glass(v_flex().w(px(420.)).gap_3().p_6(), look::Glass::Thick, px(24.), cx)
+                    .child(ui::title("Касса уже открыта"))
+                    .child(
+                        div().text_color(muted).child(
+                            "Она работает в другом окне на этом компьютере. Вторую копию открыть нельзя: у них одна база.",
+                        ),
+                    )
+                    .child(h_flex().child(Button::new("close").primary().label("Закрыть").on_click(|_, _, cx| cx.quit()))),
+            ),
+        )
+    }
+}
+
+fn show_already_open(timing: Rc<Timing>) {
+    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        init_app(cx);
+        cx.on_action(|_: &shell::Quit, cx| cx.quit());
+        shell::bind_keys(cx);
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let bounds = Bounds::centered(None, size(px(520.), px(300.)), cx);
+        let timing = timing.clone();
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions { title: Some("Ombor Kassa (GPUI)".into()), ..Default::default() }),
+                ..Default::default()
+            },
+            cx,
+            move |_, cx| cx.new(|_| AlreadyOpen { timing, first: true }),
+        )
+        .detach_and_log_err(cx);
+        cx.activate(true);
+    });
+}
+
 fn main() {
+    // Запущены обновлением: прежняя версия ждёт этого отклика, чтобы закрыться (updater.rs).
+    let after_update = updater::signal_parent();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,gpui::text_system=error")).init();
     let timing = Rc::new(Timing {
         start: Instant::now(),
         print: std::env::var_os("KASSA_TIMING").is_some(),
         exit_after_first_frame: std::env::var_os("KASSA_EXIT_AFTER_FIRST_FRAME").is_some(),
     });
+    let dir = bridge::data_dir();
+    // Одна касса на папку данных. Новая версия ждёт, пока прежняя закроется и отпустит замок.
+    let wait = if after_update { std::time::Duration::from_secs(60) } else { std::time::Duration::ZERO };
+    let _lock = match lock::acquire(&dir, wait) {
+        Ok(lock) => lock,
+        Err(lock::Problem::Busy) => {
+            eprintln!("Касса уже открыта: папку {} держит другая копия", dir.display());
+            show_already_open(timing);
+            return;
+        }
+        Err(lock::Problem::Failed(problem)) => {
+            eprintln!("Не удалось открыть кассу: {problem}");
+            std::process::exit(1);
+        }
+    };
+    let _ = std::fs::remove_file(dir.join(updater::ROLLBACK_SIGNAL));
+    if let Ok(exe) = std::env::current_exe() {
+        if after_update {
+            updater::mark_pending(&exe);
+        } else {
+            // Прошлый запуск после обновления не дошёл до первого кадра: вернуть прежнюю версию.
+            let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+            match updater::roll_back(&exe, &args, &dir.join(updater::ROLLBACK_SIGNAL)) {
+                Ok(true) => {
+                    eprintln!("Новая версия не запустилась, возвращена прежняя");
+                    return;
+                }
+                Ok(false) => {}
+                Err(problem) => eprintln!("{problem}"),
+            }
+        }
+    }
+    // Новая версия запущена: окно закрывается (замок папки отпускает выход из программы).
+    let (restart, restarted) = futures::channel::mpsc::unbounded::<()>();
+    let updates = match updater::SelfUpdate::new(dir.clone(), move || {
+        let _ = restart.unbounded_send(());
+    }) {
+        Ok(updates) => Some(Box::new(updates) as Box<dyn kassa::app::Updater>),
+        Err(problem) => {
+            eprintln!("Обновления выключены: {problem}");
+            None
+        }
+    };
     // Касса запускается до окна: база, связь и фоновый обмен работают в своих потоках.
-    let (kassa, events) = match bridge::start() {
+    let (kassa, events) = match bridge::start(updates) {
         Ok(started) => started,
         Err(problem) => {
-            eprintln!("Не удалось открыть кассу в {}: {problem}", bridge::data_dir().display());
+            eprintln!("Не удалось открыть кассу в {}: {problem}", dir.display());
             std::process::exit(1);
         }
     };
     let events = std::cell::Cell::new(Some(events));
+    let restarted = std::cell::Cell::new(Some(restarted));
 
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
-        cx.text_system().add_fonts(FONTS.iter().map(|f| Cow::Borrowed(*f)).collect()).expect("Onest fonts");
-        gpui_kit::init(cx);
-        Theme::change(ThemeMode::Light, None, cx);
-        let look = Look::load(&bridge::data_dir());
-        look.apply(None, cx);
+        let look = init_app(cx);
         cx.set_global(bridge::Core(kassa.clone()));
         cx.set_global(bridge::Status::default());
         shell::bind_keys(cx);
@@ -116,6 +236,15 @@ fn main() {
             }
         })
         .detach();
+        if let Some(mut restarted) = restarted.take() {
+            cx.spawn(async move |cx| {
+                use futures::StreamExt as _;
+                if restarted.next().await.is_some() {
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
+        }
 
         let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
         let timing = timing.clone();

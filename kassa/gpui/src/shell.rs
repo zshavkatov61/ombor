@@ -1,22 +1,25 @@
-//! Окно кассы: вход или работа, верхняя строка (вкладки, место, кассир, связь), вкладки,
-//! клавиши F2 и F9, события кассы (refresh и show в app.js).
+//! Окно кассы: вход или работа, верхняя строка (вкладки, место, кассир, обновление, связь),
+//! вкладки, клавиши F2 и F9, события кассы (refresh и show в app.js), экран обновления поверх всего.
 
 use crate::bridge::{self, Net, Status};
+use crate::docs::DocsView;
 use crate::goods::GoodsView;
 use crate::history::HistoryView;
 use crate::login::{LoggedIn, LoginView};
 use crate::look::{self, Glass, Look, Spring1D};
 use crate::order::OrderView;
 use crate::profile;
+use crate::receive::ReceiveView;
 use crate::sale::SaleView;
 use crate::settings::SettingsView;
 use crate::supply::SupplyView;
 use crate::toast::{self, Toasts};
+use crate::update;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, WindowExt as _, h_flex, tooltip::Tooltip, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kassa::app::Event;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 actions!(kassa, [Home, Pay, Quit, ToggleFrameStats, PrintFrameStats]);
 
@@ -135,6 +138,13 @@ pub fn show_tab(tab: Tab, window: &mut Window, cx: &mut App) {
 pub fn show_supply(selected: i64, window: &mut Window, cx: &mut App) {
     if let Some(app) = get(cx) {
         app.update(cx, |app, cx| app.show_with(Tab::Supply, Some(selected), window, cx));
+    }
+}
+
+/// Поставить найденное обновление («Обновить», «Обновить сейчас»): update_install и перечитать.
+pub fn install_update(window: &mut Window, cx: &mut App) {
+    if let Some(app) = get(cx) {
+        app.update(cx, |app, cx| app.install_update(window, cx));
     }
 }
 
@@ -315,8 +325,20 @@ pub struct KassaApp {
     goods: Entity<GoodsView>,
     history: Entity<HistoryView>,
     settings: Entity<SettingsView>,
+    receive: Entity<ReceiveView>,
+    docs: Entity<DocsView>,
     toasts: Entity<Toasts>,
     focus: FocusHandle,
+    /// Окно «Вышла новая версия» уже показывали для этой версии (askedAbout в app.js).
+    asked_about: String,
+    /// Кнопка «Обновить» на экране обновления.
+    update_focus: FocusHandle,
+    /// Экран обновления закрывал окно при прошлой проверке (смена — перевести курсор).
+    blocked: bool,
+    /// Раз в секунду смотрит, не пора ли показать обновление (чек опустел, окно закрылось).
+    watching: bool,
+    /// «Обновить» нажата, ответ ещё не пришёл.
+    installing: bool,
     syncing: bool,
     refreshing: bool,
     /// Пока шло чтение состояния, его попросили ещё раз (и что сделать после).
@@ -336,11 +358,13 @@ impl KassaApp {
         let goods = cx.new(|cx| GoodsView::new(window, cx));
         let history = cx.new(|cx| HistoryView::new(window, cx));
         let settings = cx.new(|cx| SettingsView::new(window, cx));
+        let receive = cx.new(|cx| ReceiveView::new(window, cx));
+        let docs = cx.new(|_| DocsView::new());
         let subs = vec![
             cx.subscribe_in(&tabs, window, |this, _, event: &TabSelected, window, cx| this.show(event.0, window, cx)),
-            // Закрыли программу посреди проверки поставки: последние 500 мс ввода не теряются.
+            // Закрыли программу посреди проверки поставки или прихода: набранное не теряется.
             cx.on_app_quit(|this, cx| {
-                this.supply.update(cx, |supply, cx| supply.save_on_quit(cx));
+                this.save_on_quit(cx);
                 async {}
             }),
         ];
@@ -375,8 +399,7 @@ impl KassaApp {
         let closing = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {
             if let Some(app) = closing.upgrade() {
-                let supply = app.read(cx).supply.clone();
-                supply.update(cx, |supply, cx| supply.save_on_quit(cx));
+                app.update(cx, |app, cx| app.save_on_quit(cx));
             }
             true
         });
@@ -391,8 +414,15 @@ impl KassaApp {
             goods,
             history,
             settings,
+            receive,
+            docs,
             toasts,
             focus: cx.focus_handle(),
+            asked_about: String::new(),
+            update_focus: cx.focus_handle(),
+            blocked: false,
+            watching: false,
+            installing: false,
             syncing: false,
             refreshing: false,
             again: None,
@@ -404,6 +434,12 @@ impl KassaApp {
 
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_and(window, cx, None)
+    }
+
+    /// Последний шанс записать отложенное: ход проверки поставки, поставщик прихода.
+    fn save_on_quit(&self, cx: &mut App) {
+        self.supply.update(cx, |supply, cx| supply.save_on_quit(cx));
+        self.receive.update(cx, |receive, cx| receive.save_on_quit(cx));
     }
 
     fn refresh_and(&mut self, window: &mut Window, cx: &mut Context<Self>, then: Option<Then>) {
@@ -441,24 +477,132 @@ impl KassaApp {
     fn apply(&mut self, status: Status, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.status.replace(status.clone());
         cx.set_global(status.clone());
+        self.show_status(before.as_ref(), &status, window, cx);
+        // После экранов: экран обновления забирает курсор у поля, которое они только что выбрали.
+        self.draw_update(window, cx);
+        // Установка сорвалась, а экрана обновления нет (обновление ещё не обязательное): тостом.
+        if !status.update_error.is_empty()
+            && before.as_ref().is_none_or(|b| b.update_error != status.update_error)
+            && !self.blocking(window, cx)
+        {
+            toast::fail(status.update_error.clone(), cx);
+        }
+    }
+
+    /// Вход, вкладки и экраны по новому состоянию (refresh() в app.js).
+    fn show_status(&mut self, before: Option<&Status>, status: &Status, window: &mut Window, cx: &mut Context<Self>) {
         if !status.logged_in {
             // Вход рисуется заново, только если до этого его не было (иначе пропадёт набранное).
-            if before.as_ref().is_none_or(|b| b.logged_in) {
+            if before.is_none_or(|b| b.logged_in) {
                 self.draw_login(window, cx);
             }
             cx.notify();
             return;
         }
         self.login = None;
-        let first = before.as_ref().is_none_or(|b| !b.logged_in);
-        if first || before.as_ref().is_some_and(|b| b.role != status.role) {
+        let first = before.is_none_or(|b| !b.logged_in);
+        if first || before.is_some_and(|b| b.role != status.role) {
             self.tabs.update(cx, |tabs, cx| tabs.set_role(status.warehouse(), cx));
             self.show_home(window, cx);
-        } else if self.tab == Tab::Sale && before.as_ref().is_some_and(|b| b.shift.is_some() != status.shift.is_some()) {
+        } else if self.tab == Tab::Sale && before.is_some_and(|b| b.shift.is_some() != status.shift.is_some()) {
             // Смену открыли или закрыли: экран кассы меняется целиком.
             self.show(Tab::Sale, window, cx);
+        } else if self.tab == Tab::Docs
+            && before.is_some_and(|b| {
+                (b.queued_docs, b.refused_docs, &b.last_sync) != (status.queued_docs, status.refused_docs, &status.last_sync)
+            })
+        {
+            // Обмен отправил приход или сервер его не принял: список приходов видит это сразу.
+            self.docs.update(cx, |docs, cx| docs.load(window, cx));
         }
         cx.notify();
+    }
+
+    // ------------------------------------------------------------------ обновление
+
+    /// Чек пуст и окон нет: обновление может показаться (idle в drawUpdate).
+    fn idle(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.sale.read(cx).is_empty() && !window.has_active_dialog(cx)
+    }
+
+    /// Экран обновления закрывает окно: идёт установка или обновление обязательное и чек пуст.
+    fn blocking(&self, window: &mut Window, cx: &mut App) -> bool {
+        let status = Status::get(cx);
+        let Some(must) = status.update.as_ref().map(|offer| offer.stage == "must") else { return false };
+        status.updating.is_some() || (must && self.idle(window, cx))
+    }
+
+    /// drawUpdate: экран обновления, окно предложения (раз за запуск на версию), курсор.
+    fn draw_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let blocked = self.blocking(window, cx);
+        if blocked && !self.update_focus.is_focused(window) && !window.has_active_dialog(cx) {
+            // Поля под экраном недоступны: курсор на «Обновить», Enter нажимает её.
+            self.update_focus.focus(window, cx);
+        }
+        if blocked != self.blocked {
+            self.blocked = blocked;
+            if !blocked && self.status.as_ref().is_some_and(|s| s.logged_in) {
+                self.focus_current(window, cx);
+            }
+            cx.notify();
+        }
+        let status = Status::get(cx).clone();
+        if let Some(offer) = status.update.clone() {
+            if offer.stage == "ask" && status.updating.is_none() && self.idle(window, cx) && self.asked_about != offer.version {
+                self.asked_about = offer.version.clone();
+                window.defer(cx, move |window, cx| update::ask(offer, window, cx));
+            }
+            self.watch_update(window, cx);
+        }
+    }
+
+    /// Пока обновление известно: раз в секунду (без перерисовки) проверить, не опустел ли чек, не
+    /// закрылось ли окно и не прошёл ли час отсрочки.
+    fn watch_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.watching {
+            return;
+        }
+        self.watching = true;
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let more = this.update_in(cx, |this, window, cx| {
+                    let Some(offer) = Status::get(cx).update.clone() else {
+                        this.watching = false;
+                        return false;
+                    };
+                    if update::reminder_due(&offer, chrono::Local::now()) {
+                        this.refresh(window, cx);
+                    }
+                    this.draw_update(window, cx);
+                    true
+                });
+                if !matches!(more, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn install_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.installing {
+            return;
+        }
+        self.installing = true;
+        cx.notify();
+        bridge::run(
+            window,
+            cx,
+            |kassa| kassa.update_install(),
+            |this, result, window, cx| {
+                this.installing = false;
+                if let Err(problem) = result {
+                    toast::fail(problem, cx);
+                }
+                this.refresh(window, cx);
+            },
+        );
     }
 
     pub fn draw_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -489,6 +633,10 @@ impl KassaApp {
             // Уходим из проверки поставки: отложенное сохранение пишется сразу.
             self.supply.update(cx, |supply, cx| supply.flush(window, cx));
         }
+        if self.tab == Tab::Receive {
+            // Уходим из прихода: набранные количество, поставщик и комментарий записываются.
+            self.receive.update(cx, |receive, cx| receive.flush(window, cx));
+        }
         self.tab = tab;
         self.tabs.update(cx, |tabs, cx| tabs.select(tab, cx));
         self.focus.focus(window, cx);
@@ -499,7 +647,8 @@ impl KassaApp {
             Tab::Goods => self.goods.update(cx, |goods, cx| goods.shown(window, cx)),
             Tab::History => self.history.update(cx, |history, cx| history.shown(None, window, cx)),
             Tab::Settings => self.settings.update(cx, |settings, cx| settings.shown(window, cx)),
-            Tab::Receive | Tab::Docs => {}
+            Tab::Receive => self.receive.update(cx, |receive, cx| receive.shown(window, cx)),
+            Tab::Docs => self.docs.update(cx, |docs, cx| docs.load(window, cx)),
         }
         cx.notify();
     }
@@ -515,6 +664,7 @@ impl KassaApp {
             Tab::Sale => self.sale.update(cx, |sale, cx| sale.focus_scan(window, cx)),
             Tab::Goods => self.goods.update(cx, |goods, cx| goods.focus_scan(window, cx)),
             Tab::Supply => self.supply.update(cx, |supply, cx| supply.focus_scan(window, cx)),
+            Tab::Receive => self.receive.update(cx, |receive, cx| receive.focus_scan(window, cx)),
             _ => self.focus.focus(window, cx),
         }
     }
@@ -527,7 +677,7 @@ impl KassaApp {
     }
 
     fn on_home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
-        if !Status::get(cx).logged_in || window.has_active_dialog(cx) {
+        if !Status::get(cx).logged_in || window.has_active_dialog(cx) || self.blocking(window, cx) {
             return;
         }
         let home = self.home(cx);
@@ -540,11 +690,14 @@ impl KassaApp {
 
     fn on_pay(&mut self, _: &Pay, window: &mut Window, cx: &mut Context<Self>) {
         let (logged_in, shift) = (Status::get(cx).logged_in, Status::get(cx).shift.is_some());
-        if !logged_in || window.has_active_dialog(cx) {
+        if !logged_in || window.has_active_dialog(cx) || self.blocking(window, cx) {
             return;
         }
         if self.checking(cx) {
             return self.supply.update(cx, |supply, cx| supply.accept_key(window, cx));
+        }
+        if self.tab == Tab::Receive {
+            return self.receive.update(cx, |receive, cx| receive.post(window, cx));
         }
         if shift && self.tab == Tab::Sale {
             self.sale.update(cx, |sale, cx| sale.ask_payment(window, cx));
@@ -559,7 +712,7 @@ impl KassaApp {
         if !plain || text.chars().count() != 1 || text.chars().any(char::is_control) {
             return;
         }
-        if !Status::get(cx).logged_in || window.has_active_dialog(cx) {
+        if !Status::get(cx).logged_in || window.has_active_dialog(cx) || self.blocking(window, cx) {
             return;
         }
         let text = text.clone();
@@ -567,6 +720,7 @@ impl KassaApp {
             Tab::Sale => self.sale.update(cx, |sale, cx| sale.catch_key(&text, window, cx)),
             Tab::Goods => self.goods.update(cx, |goods, cx| goods.catch_key(&text, window, cx)),
             Tab::Supply => self.supply.update(cx, |supply, cx| supply.catch_key(&text, window, cx)),
+            Tab::Receive => self.receive.update(cx, |receive, cx| receive.catch_key(&text, window, cx)),
             _ => false,
         };
         if caught {
@@ -655,6 +809,8 @@ impl KassaApp {
             .child(format!("{}, {}", status.device, status.cashier))
             .tooltip(|window, cx| Tooltip::new("Профиль: пароль и выход").build(window, cx))
             .on_click(|_, window, cx| profile::ask(window, cx));
+        // «Обновить до …», пока обновление не обязательное (обязательное закрывает экран само).
+        let upd = status.update.as_ref().filter(|offer| offer.stage != "must").map(update::top_button);
         h_flex()
             .px_4()
             .pt_3()
@@ -671,33 +827,13 @@ impl KassaApp {
                     .child(div().flex_none().font_semibold().child(status.store.clone()))
                     .child(who),
             )
+            .children(upd)
             .child(indicator)
-    }
-
-    fn placeholder(&self, cx: &App) -> AnyElement {
-        let warehouse = Status::get(cx).warehouse();
-        let label = tabs_of(warehouse).iter().find(|(t, _)| *t == self.tab).map_or("", |(_, l)| *l);
-        let text = if warehouse {
-            "Приход со сканера и список приходов будут в следующей части. Сейчас работают остатки, настройки и выход."
-        } else {
-            "Будет в следующей части."
-        };
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                look::glass(v_flex().w(px(520.)).gap_3().p_8(), Glass::Thick, px(28.), cx)
-                    .child(div().text_size(px(26.)).line_height(px(32.)).font_semibold().child(label))
-                    .child(div().text_color(cx.theme().muted_foreground).child(text)),
-            )
-            .into_any_element()
     }
 }
 
 impl Render for KassaApp {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let status = Status::get(cx).clone();
         let known = self.status.is_some();
         let body: AnyElement = if !known {
@@ -712,10 +848,14 @@ impl Render for KassaApp {
                 Tab::Goods => self.goods.clone().into_any_element(),
                 Tab::History => self.history.clone().into_any_element(),
                 Tab::Settings => self.settings.clone().into_any_element(),
-                Tab::Receive | Tab::Docs => self.placeholder(cx),
+                Tab::Receive => self.receive.clone().into_any_element(),
+                Tab::Docs => self.docs.clone().into_any_element(),
             }
         };
         let top = (known && status.logged_in).then(|| self.top_bar(&status, cx).into_any_element());
+        // Обязательное обновление или ход установки: поверх всего, кроме тостов (и на входе тоже).
+        let blocked = known && self.blocking(window, cx);
+        let update = blocked.then(|| update::screen(&status, &self.update_focus, self.installing, cx)).flatten();
         div()
             .id("kassa")
             .key_context("Kassa")
@@ -730,6 +870,7 @@ impl Render for KassaApp {
             .text_color(cx.theme().foreground)
             .child(look::backdrop(cx))
             .child(v_flex().size_full().children(top).child(div().flex_1().min_h_0().child(body)))
+            .children(update)
             // Тосты рисуются поверх всего, включая окна.
             .child(deferred(self.toasts.clone()).with_priority(100))
     }

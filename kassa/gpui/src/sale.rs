@@ -210,6 +210,11 @@ impl SaleView {
         true
     }
 
+    /// Чек пуст: обновление может закрыть экран (начатый чек оно не прерывает).
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
     /// Чек пуст (сервер сменили или вышли): с прежнего каталога в новый он не переходит.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.lines.clear();
