@@ -1,5 +1,5 @@
 /* Hallmark · shape: app screen · genre: modern-minimal · theme: Coral (shared with the web cabinet)
- * nav: top bar, 5 tabs · signature: the open receipt with its total · states: empty, error, offline, full
+ * nav: top bar, 6 tabs · signature: the open receipt with its total · states: empty, error, offline, full
  * axes: light/grotesk-sans/warm · posture: restrained · contrast: pass · v2.0.0 */
 /* Hallmark · pre-emit critique: P4 H4 E4 S4 R4 V3 · weakest: V, the till is read at arm's length, so size beats ornament */
 @import url("./fonts.css");
@@ -65,6 +65,9 @@ td input.qty { width: 104px; text-align: end; }
 .tag { display: inline-block; padding: 1px var(--space-xs); border-radius: var(--radius-pill); background: var(--color-paper-3); font-size: var(--text-sm); white-space: nowrap; }
 .tag.requested { background: var(--tint-warn); } .tag.shipped { background: var(--tint-accent); }
 .tag.received { background: var(--tint-success); } .tag.rejected, .tag.error { background: var(--tint-error); }
+.tag + .tag { margin-inline-start: var(--space-2xs); }
+.nowrap { white-space: nowrap; }
+input[aria-invalid=true] { border-color: var(--color-error); background: var(--tint-error); }
 
 /* Касса */
 .till { display: grid; grid-template-columns: minmax(0, 1fr) 360px; height: 100%; }
@@ -111,3 +114,24 @@ dialog .due { margin: 0; }
 .page { height: 100%; overflow: auto; padding: var(--space-md); }
 .page .bar input { flex: 1; max-width: 420px; }
 
+/* Поставки: список поуже, проверка поставки во весь экран */
+.split.wide { grid-template-columns: minmax(0, 4fr) minmax(0, 7fr); }
+.till.inspect { grid-template-columns: minmax(0, 1fr) 300px; }
+.head { display: flex; align-items: baseline; gap: var(--space-sm); flex-wrap: wrap; }
+.take { display: inline-flex; align-items: center; gap: var(--space-2xs); }
+.btn.small { min-height: 32px; padding: 0 var(--space-xs); font-size: var(--text-sm); font-weight: 400; }
+.diff { display: inline-flex; align-items: center; gap: var(--space-xs); white-space: nowrap; }
+.diff select { width: auto; min-height: 32px; padding-block: 0; }
+td input.note { min-width: 120px; }
+.more { color: var(--color-warn); }
+tbody tr.hit { animation: hit 900ms var(--ease-out); }
+@keyframes hit { from { background: var(--tint-accent); } }
+.problems { margin: 0; padding-inline-start: 1.25em; display: grid; gap: var(--space-2xs); max-height: 50vh; overflow: auto; }
+
+/* Товары: карточка и подтверждение менеджера */
+.here { margin-top: var(--space-xs); font-size: var(--text-lg); }
+.here b { font-weight: 600; }
+.codes { overflow-wrap: anywhere; }
+.split h3 { margin-top: var(--space-md); }
+.manager { margin: 0; padding: var(--space-xs) var(--space-md) var(--space-md); border: 1px solid var(--color-rule-2); border-radius: var(--radius-card); display: grid; gap: var(--space-sm); }
+.manager legend { padding: 0 var(--space-2xs); font-weight: 600; }

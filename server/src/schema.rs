@@ -257,6 +257,8 @@ diesel::table! {
         company_id -> Int8,
         created_by_id -> Nullable<Int8>,
         location_id -> Int8,
+        uuid -> Nullable<Uuid>,
+        approved_by_id -> Nullable<Int8>,
     }
 }
 
@@ -364,6 +366,8 @@ diesel::table! {
         shipped_by_id -> Nullable<Int8>,
         source_id -> Int8,
         target_id -> Int8,
+        #[max_length = 300]
+        receive_note -> Varchar,
     }
 }
 
@@ -375,6 +379,14 @@ diesel::table! {
         received_qty -> Nullable<Numeric>,
         product_id -> Int8,
         transfer_id -> Int8,
+        #[max_length = 10]
+        problem -> Varchar,
+        #[max_length = 300]
+        note -> Varchar,
+        #[max_length = 10]
+        settled -> Varchar,
+        settled_at -> Nullable<Timestamptz>,
+        settled_by_id -> Nullable<Int8>,
     }
 }
 
@@ -415,6 +427,7 @@ diesel::table! {
         location_id -> Nullable<Int8>,
         #[max_length = 10]
         role -> Varchar,
+        is_manager -> Bool,
     }
 }
 
@@ -483,6 +496,8 @@ diesel::joinable!(sales_shift -> companies_location (store_id));
 diesel::joinable!(sales_shift -> users_user (cashier_id));
 diesel::joinable!(stock_adjustment -> companies_company (company_id));
 diesel::joinable!(stock_adjustment -> companies_location (location_id));
+// У stock_adjustment теперь два ключа на users_user (created_by_id, approved_by_id), и Diesel CLI
+// такую связь не выводит; прежняя связь по created_by_id оставлена, чтобы join не поменял смысл.
 diesel::joinable!(stock_adjustment -> users_user (created_by_id));
 diesel::joinable!(stock_adjustmentitem -> catalog_product (product_id));
 diesel::joinable!(stock_adjustmentitem -> stock_adjustment (adjustment_id));
@@ -502,6 +517,7 @@ diesel::joinable!(stock_supplier -> companies_company (company_id));
 diesel::joinable!(stock_transfer -> companies_company (company_id));
 diesel::joinable!(stock_transferitem -> catalog_product (product_id));
 diesel::joinable!(stock_transferitem -> stock_transfer (transfer_id));
+diesel::joinable!(stock_transferitem -> users_user (settled_by_id));
 diesel::joinable!(users_devicetoken -> companies_device (device_id));
 diesel::joinable!(users_devicetoken -> users_user (user_id));
 diesel::joinable!(users_user -> companies_company (company_id));

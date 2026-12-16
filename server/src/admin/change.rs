@@ -779,6 +779,15 @@ fn current_value(form: &Form, initial: Option<&Row>, name: &str) -> Option<Strin
     initial.map(|row| query::text_of(row.get(column))).filter(|s| !s.is_empty())
 }
 
+/// Отметка для правил модели: присланная без ошибки или, если флажка нет в форме, сохранённая.
+fn current_flag(form: &Form, initial: Option<&Row>, name: &str) -> bool {
+    if form.fields.iter().any(|f| f.name == name) && !form.errors.contains_key(name) {
+        return matches!(form.value(name), Some(Clean::Bool(true)));
+    }
+    let column = form.model.field(name).map(|f| f.column).unwrap_or(name);
+    initial.and_then(|row| row.get(column)).and_then(serde_json::Value::as_bool).unwrap_or(false)
+}
+
 /// Ключ связанного объекта числом: «07» и «7» — один и тот же объект.
 fn id_of(value: Option<String>) -> Option<i64> {
     value.and_then(|v| v.trim().parse().ok())
@@ -828,6 +837,12 @@ fn user_clean(conn: &mut PgConnection, form: &mut Form, initial: Option<&Row>, a
         } else {
             form.non_field.push("Выберите склад или магазин.".into());
         }
+    }
+    // Менеджер меняет остатки в программе своего места, а у аккаунта компании места нет. Роль
+    // с ошибкой поля проверяется сначала: с прежней ролью из базы ошибка была бы не про то.
+    if !form.errors.contains_key("role") && role == "company" && current_flag(form, initial, "is_manager") {
+        form.values.remove("is_manager");
+        form.add_error("is_manager", "Менеджер бывает только у склада или магазина.");
     }
     // Django показывал здесь ещё и «Нарушено ограничение "user_role_matches_location"»: те же
     // случаи, что выше, только техническим языком. Ограничение остаётся в базе.

@@ -18,6 +18,7 @@ use diesel::prelude::*;
 use futures_util::{SinkExt, StreamExt};
 use ombor::api::realtime::MAX_MESSAGE;
 use ombor::api::{OPEN_BODY_LIMIT, budget, drf};
+use ombor::models::User;
 use ombor::schema::users_user;
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -251,6 +252,110 @@ async fn costly_bodies_are_refused_before_parsing() {
     // Больше 10 МиБ не читается, как и раньше.
     assert!(refused(&kassa, "POST", "sync", json!({"note": "x".repeat(10 << 20)}).to_string().into_bytes()).await);
     assert_eq!(kassa.get("stock").await.status(), 200);
+}
+
+// --- Пароль менеджера при изменении остатка -------------------------------------------
+
+/// Менеджер магазина 1, проверка пароля которого идёт около `took`.
+fn slow_manager(w: &World, took: Duration) -> User {
+    let manager = make_manager(w, &w.shop1, "store", "mgr");
+    let slow = format!("pbkdf2_sha256${}$abcdefghijklmnopqrstuv${}=", slow_iterations(took), "A".repeat(43));
+    diesel::update(users_user::table.find(manager.id)).set(users_user::password.eq(&slow)).execute(&mut conn()).unwrap();
+    manager
+}
+
+/// Пароль менеджера при оприходовании считается, как при входе, без соединения из пула: поток
+/// неверных паролей (каждый со своего адреса, чтобы не сработал счётчик) не мешает кассе.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn manager_passwords_do_not_take_the_pool() {
+    let _alone = ONE_AT_A_TIME.lock().await;
+    let w = make_world();
+    let manager = slow_manager(&w, Duration::from_millis(400));
+    let kassa = Arc::new(Kassa::enter(&format!("{}_shop1", w.prefix), w.device.uuid).await);
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let started = Instant::now();
+    let guesses: Vec<_> = (0..(3 * cores).max(24))
+        .map(|i| {
+            let kassa = kassa.clone();
+            let body = with_manager(&adjustment("add", &w.tea, "1", "Нашёлся"), &manager.username, "не тот");
+            tokio::spawn(async move {
+                let request = kassa.request(Method::POST, "adjustments");
+                let answer = request.header("X-Forwarded-For", format!("198.51.{}.{}", i / 250, i % 250 + 1)).json(&body);
+                read(answer.send().await.unwrap()).await
+            })
+        })
+        .collect();
+    let done = Arc::new(AtomicBool::new(false));
+    let sampler = {
+        let done = done.clone();
+        tokio::spawn(async move {
+            // Сначала все запросы разом проверяют сессию и документ (короткие запросы), дальше только считают.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let mut busiest = 0;
+            while !done.load(Ordering::Relaxed) {
+                let state = server().db.pool().state();
+                busiest = busiest.max(state.connections - state.idle_connections);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            busiest
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let asked = Instant::now();
+    let (status, _) = kassa.get_json("stock").await;
+    let (waited, answered_at) = (asked.elapsed(), started.elapsed());
+    for guess in guesses {
+        assert_eq!(guess.await.unwrap(), (403, json!({"error": "Неверный логин или пароль менеджера."})));
+    }
+    let flood = started.elapsed();
+    done.store(true, Ordering::Relaxed);
+    let busiest = sampler.await.unwrap();
+    assert_eq!(status, 200);
+    assert!(answered_at < flood, "остатки пришли уже после проверок ({answered_at:?} из {flood:?})");
+    assert!(waited < Duration::from_secs(2), "остатки ждали {waited:?}");
+    assert!(busiest <= 2, "проверки паролей держат соединений: {busiest}");
+    assert_eq!(qty(&w.shop1, &w.tea), d("0"));
+}
+
+/// Пока считается пароль менеджера, тело запроса и его место в бюджете памяти уже отпущены:
+/// весь бюджет разбора можно занять, хотя запрос ещё не ответил.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn manager_password_is_checked_without_the_body() {
+    let _alone = ONE_AT_A_TIME.lock().await;
+    let w = make_world();
+    let manager = slow_manager(&w, Duration::from_secs(2));
+    let kassa = Kassa::enter(&format!("{}_shop1", w.prefix), w.device.uuid).await;
+    let mut body = with_manager(&adjustment("add", &w.tea, "1", "Нашёлся"), &manager.username, "не тот");
+    // Поле, которого программа не шлёт: его разбор занимает заметную часть бюджета.
+    body["pad"] = json!("x".repeat(8 << 20));
+    let text = body.to_string();
+    assert!(budget::cost(text.as_bytes()) > budget::PARSE_BUDGET / 8);
+    let request = kassa.request(Method::POST, "adjustments").header("Content-Type", "application/json").body(text);
+    let started = Instant::now();
+    let answer = tokio::spawn(async move { read(request.send().await.unwrap()).await });
+    // Тело дошло и разобрано, пароль считается.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let whole = tokio::time::timeout(Duration::from_millis(500), budget::parse(budget::PARSE_BUDGET)).await;
+    assert!(!answer.is_finished(), "запрос ответил раньше, чем его проверили ({:?})", started.elapsed());
+    assert!(whole.is_ok(), "место тела в бюджете занято, пока считается пароль");
+    drop(whole);
+    assert_eq!(answer.await.unwrap(), (403, json!({"error": "Неверный логин или пароль менеджера."})));
+    assert!(started.elapsed() > Duration::from_secs(1), "пароль проверился слишком быстро: {:?}", started.elapsed());
+}
+
+/// Тело оприходования в тех же пределах, что у остальных адресов со входом.
+#[tokio::test]
+async fn adjustment_bodies_have_the_usual_limits() {
+    let _alone = ONE_AT_A_TIME.lock().await;
+    let w = make_world();
+    let kassa = Kassa::enter(&format!("{}_shop1", w.prefix), w.device.uuid).await;
+    let costly = format!(r#"{{"uuid": "x", "items": {}}}"#, repeat("0", 768 * 1024));
+    assert!(budget::cost(costly.as_bytes()) > budget::PARSE_BUDGET);
+    for client in [&kassa, &Kassa::new()] {
+        assert_eq!(raw(client, "POST", "adjustments", costly.as_bytes(), Some("application/json")).await.status(), 413);
+    }
+    assert!(refused(&kassa, "POST", "adjustments", json!({"pad": "x".repeat(10 << 20)}).to_string().into_bytes()).await);
+    assert_eq!(kassa.get("adjustments").await.status(), 200);
 }
 
 // --- Сокет ----------------------------------------------------------------------------

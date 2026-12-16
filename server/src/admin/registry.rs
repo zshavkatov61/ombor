@@ -920,6 +920,9 @@ pub const ROLES: &[(&str, &str)] = &[("company", "Компания"), ("warehous
 
 pub const USERNAME_HELP: &str = "Обязательно. Не более 150 символов. Только буквы, цифры и @/./+/-/_.";
 
+pub const MANAGER_HELP: &str = "Может добавлять и списывать товар в программе своего склада или магазина. \
+                                Без этой отметки программа просит логин и пароль менеджера.";
+
 static USER: Model = Model {
     app: "users",
     name: "user",
@@ -956,6 +959,7 @@ static USER: Model = Model {
             .default("company")
             .help("Компания: вход для всей компании, склад или магазин не выбирается. Склад или Магазин: вход одного места, выберите его в поле ниже."),
         fk("location", "location_id", "склад или магазин", "companies.location", OnDelete::Cascade).optional(),
+        boolean("is_manager", "менеджер", false).help(MANAGER_HELP),
         m2m("groups", "группы", "auth.group", "users_user_groups", "user_id", "group_id")
             .log("Groups")
             .help("Группы, к которым принадлежит данный пользователь. Пользователь получит все права, указанные в каждой из его/её групп."),
@@ -987,6 +991,7 @@ static USER: Model = Model {
         ],
         list_filter: &[
             Filter::Field("role"),
+            Filter::Field("is_manager"),
             Filter::Field("is_active"),
             Filter::Field("is_staff"),
             Filter::Field("is_superuser"),
@@ -1007,7 +1012,7 @@ static USER: Model = Model {
                 title: "Права доступа",
                 rows: &[&["is_active"], &["is_staff"], &["is_superuser"], &["groups"], &["user_permissions"]],
             },
-            Fieldset { title: "Ombor", rows: &[&["company"], &["role"], &["location"]] },
+            Fieldset { title: "Ombor", rows: &[&["company"], &["role"], &["location"], &["is_manager"]] },
             Fieldset { title: "Важные даты", rows: &[&["last_login"], &["date_joined"]] },
         ],
         add_fieldsets: &[Fieldset { title: "", rows: &[&["username"], &["password1"], &["password2"]] }],
@@ -1228,17 +1233,9 @@ static BARCODE: Model = Model {
 
 // ---------------------------------------------------------------- stock
 
-pub const MOVEMENT_KINDS: &[(&str, &str)] = &[
-    ("receipt", "Приход"),
-    ("receipt_cancel", "Отмена прихода"),
-    ("ship", "Отгрузка"),
-    ("ship_cancel", "Отмена отгрузки"),
-    ("arrive", "Приёмка"),
-    ("sale", "Продажа"),
-    ("return", "Возврат покупателя"),
-    ("writeoff", "Списание"),
-    ("count", "Инвентаризация"),
-];
+// Виды движений и документов, расхождения и решения по ним берутся из models: подписи те же,
+// что в кабинете и программе, и новый вид сразу появляется в фильтрах админки.
+pub const MOVEMENT_KINDS: &[(&str, &str)] = crate::models::movement_kind::ALL;
 
 pub const TRANSFER_STATUSES: &[(&str, &str)] = &[
     ("requested", "Ждёт отгрузки"),
@@ -1248,7 +1245,11 @@ pub const TRANSFER_STATUSES: &[(&str, &str)] = &[
     ("canceled", "Отменено"),
 ];
 
-pub const ADJUSTMENT_KINDS: &[(&str, &str)] = &[("writeoff", "Списание"), ("count", "Инвентаризация")];
+pub const TRANSFER_PROBLEMS: &[(&str, &str)] = crate::models::transfer_problem::ALL;
+
+pub const TRANSFER_SETTLED: &[(&str, &str)] = crate::models::transfer_settled::ALL;
+
+pub const ADJUSTMENT_KINDS: &[(&str, &str)] = crate::models::adjustment_kind::ALL;
 
 pub const SALE_KINDS: &[(&str, &str)] = &[("sale", "Продажа"), ("return", "Возврат")];
 
@@ -1305,7 +1306,8 @@ static MOVEMENT: Model = Model {
         "CASE {t}.kind WHEN 'receipt' THEN 'Приход' WHEN 'receipt_cancel' THEN 'Отмена прихода' \
          WHEN 'ship' THEN 'Отгрузка' WHEN 'ship_cancel' THEN 'Отмена отгрузки' WHEN 'arrive' THEN 'Приёмка' \
          WHEN 'sale' THEN 'Продажа' WHEN 'return' THEN 'Возврат покупателя' WHEN 'writeoff' THEN 'Списание' \
-         WHEN 'count' THEN 'Инвентаризация' ELSE {t}.kind END || ', ' || \
+         WHEN 'count' THEN 'Инвентаризация' WHEN 'add' THEN 'Оприходование' \
+         WHEN 'back' THEN 'Возврат по расхождению' ELSE {t}.kind END || ', ' || \
          to_char({t}.happened_at AT TIME ZONE 'UTC', 'DD.MM.YYYY HH24:MI')",
     ),
     ordering: &["-id"],
@@ -1457,6 +1459,7 @@ static TRANSFER: Model = Model {
         fk("shipped_by", "shipped_by_id", "отгрузил", "users.user", OnDelete::SetNull).nullable(),
         fk("source", "source_id", "откуда", "companies.location", OnDelete::Protect),
         fk("target", "target_id", "куда", "companies.location", OnDelete::Protect),
+        char("receive_note", "комментарий к приёмке", 300).blank(),
     ],
     repr: Repr::Sql("'Перемещение №' || {t}.number"),
     ordering: &["-id"],
@@ -1473,6 +1476,7 @@ static TRANSFER: Model = Model {
             "status",
             "comment",
             "reject_reason",
+            "receive_note",
             "created_by",
             "shipped_by",
             "received_by",
@@ -1485,7 +1489,17 @@ static TRANSFER: Model = Model {
         inlines: &[Inline {
             model: "stock.transferitem",
             fk: "transfer",
-            fields: &["product", "requested_qty", "shipped_qty", "received_qty"],
+            fields: &[
+                "product",
+                "requested_qty",
+                "shipped_qty",
+                "received_qty",
+                "problem",
+                "note",
+                "settled",
+                "settled_by",
+                "settled_at",
+            ],
             readonly: true,
             extra: 0,
         }],
@@ -1509,6 +1523,12 @@ static TRANSFER_ITEM: Model = Model {
         decimal("received_qty", "принято", 14, 3).nullable(),
         fk("product", "product_id", "товар", "catalog.product", OnDelete::Protect),
         fk("transfer", "transfer_id", "перемещение", "stock.transfer", OnDelete::Cascade),
+        char("problem", "расхождение", 10).blank().choices(TRANSFER_PROBLEMS),
+        char("note", "комментарий", 300).blank(),
+        char("settled", "решение склада", 10).blank().choices(TRANSFER_SETTLED),
+        datetime("settled_at", "решено").optional(),
+        // Как у остальных «*_by»: удаление пользователя оставляет строку, решение остаётся без имени.
+        fk("settled_by", "settled_by_id", "решил", "users.user", OnDelete::SetNull).nullable(),
     ],
     repr: Repr::Sql(PRODUCT_NAME),
     ordering: &["id"],
@@ -1533,9 +1553,13 @@ static ADJUSTMENT: Model = Model {
         fk("company", "company_id", "компания", "companies.company", OnDelete::Cascade),
         fk("created_by", "created_by_id", "создал", "users.user", OnDelete::SetNull).nullable(),
         fk("location", "location_id", "место", "companies.location", OnDelete::Protect),
+        base("uuid", "uuid", "UUID", Kind::Uuid).optional(),
+        // Менеджер, который ввёл свой логин и пароль в программе продавца; удаление его не трогает документ.
+        fk("approved_by", "approved_by_id", "подтвердил менеджер", "users.user", OnDelete::SetNull).nullable(),
     ],
     repr: Repr::Sql(
-        "CASE {t}.kind WHEN 'writeoff' THEN 'Списание' WHEN 'count' THEN 'Инвентаризация' ELSE {t}.kind END || ' №' || {t}.number",
+        "CASE {t}.kind WHEN 'writeoff' THEN 'Списание' WHEN 'count' THEN 'Инвентаризация' \
+         WHEN 'add' THEN 'Оприходование' ELSE {t}.kind END || ' №' || {t}.number",
     ),
     ordering: &["-id"],
     admin: Some(Admin {
@@ -1543,7 +1567,7 @@ static ADJUSTMENT: Model = Model {
         list_display: &["number", "kind", "company", "location", "created_at"],
         list_filter: &[Filter::Field("kind"), Filter::Field("created_at")],
         search_fields: &["number", "company__name", "location__name"],
-        fields: &["company", "number", "kind", "location", "reason", "created_by", "created_at"],
+        fields: &["company", "number", "kind", "location", "reason", "created_by", "approved_by", "created_at", "uuid"],
         inlines: &[Inline {
             model: "stock.adjustmentitem",
             fk: "adjustment",

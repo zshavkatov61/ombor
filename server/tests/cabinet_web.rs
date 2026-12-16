@@ -211,7 +211,8 @@ async fn ship_and_receive_through_web() {
         stock_transfer::table.find(d.request_doc.id).select(Transfer::as_select()).first(&mut conn()).unwrap();
     assert_eq!(transfer.status, transfer_status::RECEIVED);
     assert_eq!(qty(&w.shop1, &w.tea), common::d("1")); // минус 2 проданных
-    assert!(shop.get(&path).await.contains("Не доехало"));
+    // Принятое меньше без отметки — недостача, по ней решает склад.
+    assert!(shop.get(&path).await.contains("Недостача −1 шт"));
 }
 
 #[tokio::test]

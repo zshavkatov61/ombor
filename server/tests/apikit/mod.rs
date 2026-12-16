@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use diesel::prelude::*;
 use futures_util::{SinkExt, StreamExt};
+use ombor::models::{Location, Product, User};
 use reqwest::{Method, Response};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
@@ -151,4 +152,32 @@ pub const QUIET: Duration = Duration::from_millis(800);
 pub fn tokens_of(user_id: i64) -> Vec<i64> {
     use ombor::schema::users_devicetoken as tokens;
     tokens::table.filter(tokens::user_id.eq(user_id)).select(tokens::id).load(&mut conn()).unwrap()
+}
+
+/// Отметка «менеджер» (её ставит админка).
+pub fn set_manager(user: &User, on: bool) -> User {
+    use ombor::schema::users_user;
+    diesel::update(users_user::table.find(user.id))
+        .set(users_user::is_manager.eq(on))
+        .returning(User::as_returning())
+        .get_result(&mut conn())
+        .unwrap()
+}
+
+/// Новый пользователь места с отметкой «менеджер» и паролем PASSWORD.
+pub fn make_manager(w: &World, place: &Location, role: &str, suffix: &str) -> User {
+    let user = create_user(&mut conn(), &format!("{}_{suffix}", w.prefix), &w.company, role, Some(place));
+    set_manager(&user, true)
+}
+
+/// Тело POST adjustments: один товар, свой uuid, без логина менеджера.
+pub fn adjustment(kind: &str, product: &Product, amount: &str, reason: &str) -> Value {
+    json!({"uuid": Uuid::new_v4().to_string(), "kind": kind, "reason": reason, "items": [line(product, amount, None)]})
+}
+
+/// То же тело с логином и паролем менеджера, как их шлёт программа.
+pub fn with_manager(body: &Value, username: &str, password: &str) -> Value {
+    let mut body = body.clone();
+    body["manager"] = json!({"username": username, "password": password});
+    body
 }

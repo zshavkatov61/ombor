@@ -282,3 +282,73 @@ async fn query_string_in_path_is_decoded() {
     assert_eq!(good["body"]["products"].as_array().unwrap().len(), 2);
     socket.close(None).await.unwrap();
 }
+
+// --- Проверка поставки и изменение остатка по сокету ----------------------------------
+
+/// Оприходование по сокету идёт тем же путём, что и по HTTP: пароль менеджера, повтор по uuid.
+#[tokio::test]
+async fn adjustments_go_over_the_socket() {
+    let (_alone, w, token) = setup().await;
+    let mgr = make_manager(&w, &w.shop1, "store", "mgr");
+    let mut socket = open(&token).await;
+    let info = ask(&mut socket, 1, "GET", "adjustments", None).await;
+    assert_eq!(
+        (info["status"].clone(), info["body"]["manager"].clone(), info["body"]["has_manager"].clone()),
+        (json!(200), json!(false), json!(true))
+    );
+    let add = adjustment("add", &w.tea, "2", "Нашёлся при пересчёте");
+    let need = ask(&mut socket, 2, "POST", "adjustments", Some(add.clone())).await;
+    assert_eq!((need["status"].clone(), need["body"].clone()), (json!(403), json!({"error": "Нужны логин и пароль менеджера."})));
+    let wrong = ask(&mut socket, 3, "POST", "adjustments", Some(with_manager(&add, &mgr.username, "не тот"))).await;
+    assert_eq!(
+        (wrong["status"].clone(), wrong["body"].clone()),
+        (json!(403), json!({"error": "Неверный логин или пароль менеджера."}))
+    );
+    let made = ask(&mut socket, 4, "POST", "adjustments", Some(with_manager(&add, &mgr.username, PASSWORD))).await;
+    assert_eq!(made["status"], 201, "{made}");
+    assert_eq!(
+        (made["body"]["user"].clone(), made["body"]["approved_by"].clone(), made["body"]["items"][0]["after"].clone()),
+        (json!(w.shop1_user.username), json!(mgr.username), json!("2.000"))
+    );
+    // Остаток изменился: касса узнаёт об этом, как после любого движения.
+    assert!(events(&mut socket, QUIET).await.contains("stock"));
+    let again = ask(&mut socket, 5, "POST", "adjustments", Some(add)).await;
+    assert_eq!((again["status"].clone(), again["body"].clone()), (json!(200), made["body"].clone()));
+    assert_eq!(qty(&w.shop1, &w.tea), d("2"));
+    // Других методов по сокету нет, а OPTIONS и PUT — только по HTTP.
+    let put = ask(&mut socket, 6, "PUT", "adjustments", None).await;
+    assert_eq!((put["status"].clone(), put["body"].clone()), (json!(400), json!({"error": "Неверный запрос."})));
+    socket.close(None).await.unwrap();
+}
+
+/// Приёмка с отметками по сокету: тело сообщения разбирается так же, как тело HTTP.
+#[tokio::test]
+async fn shipment_check_goes_over_the_socket() {
+    let (_alone, w, token) = setup().await;
+    let lines = json!([line(&w.tea, "3", None), line(&w.sugar, "2", None)]);
+    let t = stock::create_shipment(&mut conn(), &w.wh1_user, &w.wh1, &w.shop1, &lines, "").unwrap();
+    let mut socket = open(&token).await;
+    let list = ask(&mut socket, 1, "GET", "transfers", None).await;
+    let shipped = list["body"]["transfers"].as_array().unwrap().iter().find(|x| x["id"] == json!(t.id)).unwrap().clone();
+    let id = |n: usize| shipped["items"][n]["id"].as_i64().unwrap().to_string();
+    let body = json!({
+        "quantities": {id(0): "2", id(1): "2"},
+        "problems": {id(0): {"kind": "damaged", "note": "помята"}},
+        "note": "Принимал Иван",
+    });
+    let done = ask(&mut socket, 2, "POST", &format!("transfers/{}/receive", t.id), Some(body)).await;
+    assert_eq!(done["status"], 200, "{done}");
+    let done = &done["body"];
+    assert_eq!(
+        (&done["status"], &done["receive_note"], &done["problems"], &done["unsettled"]),
+        (&json!("received"), &json!("Принимал Иван"), &json!(1), &json!(1))
+    );
+    assert_eq!(
+        (&done["items"][0]["problem_label"], &done["items"][0]["note"], &done["items"][1]["problem"]),
+        (&json!("Брак"), &json!("помята"), &json!(""))
+    );
+    let refused = ask(&mut socket, 3, "POST", &format!("transfers/{}/receive", t.id), Some(json!({"problems": [1]}))).await;
+    assert_eq!((refused["status"].clone(), refused["body"].clone()), (json!(400), json!({"error": "Неверный формат данных."})));
+    assert_eq!(qty(&w.shop1, &w.tea), d("2"));
+    socket.close(None).await.unwrap();
+}

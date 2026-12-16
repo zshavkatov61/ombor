@@ -153,8 +153,33 @@ fn migrate_locked(conn: &mut PgConnection) -> Result<Vec<String>, AppError> {
     if table_exists(conn, "django_migrations")? {
         conn.transaction(adopt_django_schema)?;
     }
+    if table_exists(conn, "__diesel_schema_migrations")? {
+        conn.transaction(unmark_lost_migrations)?;
+    }
     let done = conn.run_pending_migrations(MIGRATIONS).map_err(|e| AppError::Internal(anyhow::anyhow!("миграции: {e}")))?;
     Ok(done.into_iter().map(|v| v.to_string()).collect())
+}
+
+/// Миграции сервера после BASELINE и по одному столбцу, который каждая добавляет. Новой
+/// миграции нужна строка здесь, а её DDL — с IF NOT EXISTS.
+const SERVER_MIGRATIONS: &[(&str, &str, &str)] = &[("20261216000000", "users_user", "is_manager")];
+
+/// Копия старой базы, восстановленная поверх нашей, приносит таблицы без новых столбцов, а отметки
+/// в __diesel_schema_migrations (её в копии нет) остаются: сервер запустился бы «здоровым» и падал
+/// с 500. Отметка без своего столбца снимается, и миграция выполняется снова.
+fn unmark_lost_migrations(conn: &mut PgConnection) -> Result<(), AppError> {
+    for (version, table, column) in SERVER_MIGRATIONS {
+        if column_exists(conn, table, column)? {
+            continue;
+        }
+        let unmarked = diesel::sql_query("DELETE FROM __diesel_schema_migrations WHERE version = $1")
+            .bind::<Text, _>(*version)
+            .execute(conn)?;
+        if unmarked > 0 {
+            tracing::warn!("миграция {version} отмечена, но столбца {table}.{column} нет: она выполнится снова");
+        }
+    }
+    Ok(())
 }
 
 /// Миграции Django, которых нет в первом коммите: сервер применяет их сам, Django в образе нет.

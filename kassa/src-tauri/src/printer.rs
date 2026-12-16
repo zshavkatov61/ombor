@@ -25,9 +25,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings {
-            kind: "none".into(), target: String::new(), baud: 9600, width: 48, codepage: 17, auto: true, drawer: false,
-        }
+        Settings { kind: "none".into(), target: String::new(), baud: 9600, width: 48, codepage: 17, auto: true, drawer: false }
     }
 }
 
@@ -267,8 +265,7 @@ pub fn send(s: &Settings, bytes: &[u8]) -> Res<()> {
 
 /// Имена для списка в настройках.
 pub fn available() -> serde_json::Value {
-    let ports: Vec<String> =
-        serialport::available_ports().unwrap_or_default().into_iter().map(|p| p.port_name).collect();
+    let ports: Vec<String> = serialport::available_ports().unwrap_or_default().into_iter().map(|p| p.port_name).collect();
     serde_json::json!({"windows": spooler::list(), "serial": ports})
 }
 
@@ -294,11 +291,8 @@ mod spooler {
             if OpenPrinterW(printer.as_ptr(), &mut handle, null()) == 0 {
                 return Err(problem("не открывается"));
             }
-            let info = DOC_INFO_1W {
-                pDocName: title.as_ptr() as *mut _,
-                pOutputFile: null_mut(),
-                pDatatype: raw.as_ptr() as *mut _,
-            };
+            let info =
+                DOC_INFO_1W { pDocName: title.as_ptr() as *mut _, pOutputFile: null_mut(), pDatatype: raw.as_ptr() as *mut _ };
             let mut result = Ok(());
             if StartDocPrinterW(handle, 1, &info) == 0 {
                 result = Err(problem("не принимает задание"));
@@ -324,9 +318,7 @@ mod spooler {
         unsafe {
             EnumPrintersW(flags, null(), 4, null_mut(), 0, &mut size, &mut count);
             let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
-            if size == 0
-                || EnumPrintersW(flags, null(), 4, buffer.as_mut_ptr() as *mut u8, size, &mut size, &mut count) == 0
-            {
+            if size == 0 || EnumPrintersW(flags, null(), 4, buffer.as_mut_ptr() as *mut u8, size, &mut size, &mut count) == 0 {
                 return vec![];
             }
             let rows = std::slice::from_raw_parts(buffer.as_ptr() as *const PRINTER_INFO_4W, count as usize);

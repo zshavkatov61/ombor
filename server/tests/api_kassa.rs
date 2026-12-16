@@ -15,9 +15,10 @@ use common::*;
 use diesel::prelude::*;
 use ombor::domain::{reports, stock};
 use ombor::events;
-use ombor::models::Location;
-use ombor::schema::{catalog_product, companies_device, sales_sale, stock_transfer};
+use ombor::models::{Location, Product};
+use ombor::schema::{catalog_product, companies_device, sales_sale, stock_movement, stock_transfer};
 use ombor::time;
+use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -156,7 +157,213 @@ async fn order_from_kassa_and_receive() {
     stock::ship_transfer(&mut conn(), &w.wh1_user, pk, None).unwrap();
     let (_, done) = kassa.post_json(&format!("transfers/{pk}/receive"), &json!({"quantities": {}})).await;
     assert_eq!(done["status"], "received");
+    assert_eq!((&done["problems"], &done["unsettled"], &done["items"][0]["problem"]), (&json!(0), &json!(0), &json!("")));
     assert_eq!(qty(&w.shop1, &w.tea), d("12"));
+}
+
+// --- Проверка поставки при приёмке ----------------------------------------------------
+
+/// Строка перемещения из ответа по товару.
+fn item_of<'a>(transfer: &'a Value, product: &Product) -> &'a Value {
+    transfer["items"].as_array().unwrap().iter().find(|item| item["product"] == json!(product.id)).unwrap()
+}
+
+/// id строки товара: ключ для quantities и problems.
+fn line_id(transfer: &Value, product: &Product) -> String {
+    item_of(transfer, product)["id"].as_i64().unwrap().to_string()
+}
+
+/// Перемещение из списка программы магазина.
+async fn listed(kassa: &Kassa, id: i64) -> Value {
+    let (status, list) = kassa.get_json("transfers").await;
+    assert_eq!(status, 200, "{list}");
+    list["transfers"].as_array().unwrap().iter().find(|t| t["id"] == json!(id)).unwrap().clone()
+}
+
+/// Что видно по строкам: [принято, отметка, её подпись, комментарий, решение склада, его подпись].
+fn marks(transfer: &Value, products: &[&Product]) -> Value {
+    let rows = products.iter().map(|product| {
+        let item = item_of(transfer, product);
+        json!([item["received"], item["problem"], item["problem_label"], item["note"], item["settled"], item["settled_label"]])
+    });
+    Value::Array(rows.collect())
+}
+
+/// Движения перемещения по товару в месте: (вид, изменение, кто).
+fn moves(place: &Location, product: &Product, doc_id: i64) -> Vec<(String, Decimal, Option<i64>)> {
+    stock_movement::table
+        .filter(stock_movement::location_id.eq(place.id))
+        .filter(stock_movement::product_id.eq(product.id))
+        .filter(stock_movement::doc_id.eq(doc_id))
+        .filter(stock_movement::kind.eq_any(["ship", "arrive", "back"]))
+        .order(stock_movement::id.asc())
+        .select((stock_movement::kind, stock_movement::delta, stock_movement::user_id))
+        .load(&mut conn())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn shipment_is_checked_before_it_is_received() {
+    let w = make_world();
+    fill(&w);
+    let c = &mut conn();
+    let flour = create_product(c, &w.company, "Мука", "kg", "9000");
+    let rice = create_product(c, &w.company, "Рис", "kg", "14000");
+    let salt = create_product(c, &w.company, "Соль", "pcs", "3000");
+    // Соли на складе ровно столько, сколько отгружено: лишнее уведёт его остаток в минус.
+    let more = json!([line(&flour, "4", Some("1")), line(&rice, "3", Some("1")), line(&salt, "2", Some("1"))]);
+    stock::create_receipt(c, &w.wh1_user, &w.wh1, &more, None, "", None).unwrap();
+    let lines = json!([
+        line(&w.tea, "10", None),
+        line(&w.sugar, "5", None),
+        line(&flour, "4", None),
+        line(&rice, "3", None),
+        line(&salt, "2", None)
+    ]);
+    let t = stock::create_shipment(c, &w.wh1_user, &w.wh1, &w.shop1, &lines, "").unwrap();
+    let kassa = Kassa::enter(&format!("{}_shop1", w.prefix), w.device.uuid).await;
+    let shipped = listed(&kassa, t.id).await;
+    assert_eq!(
+        (&shipped["status"], &shipped["receive_note"], &shipped["problems"], &shipped["unsettled"]),
+        (&json!("shipped"), &json!(""), &json!(0), &json!(0))
+    );
+    let id = |product: &Product| line_id(&shipped, product);
+    let body = json!({
+        "quantities": {id(&w.tea): "8", id(&w.sugar): "5", id(&flour): 0, id(&rice): "2", id(&salt): "3"},
+        "problems": {
+            id(&w.tea): {"kind": "damaged", "note": "  2 пачки порваны  "},
+            // Количество сошлось: отметка не нужна, а комментарий остаётся.
+            id(&w.sugar): {"kind": "short", "note": "проверено"},
+            id(&flour): {"kind": "wrong", "note": "привезли манку"},
+            // Без отметки: меньше — недостача, больше — лишнее.
+            id(&rice): {"kind": null},
+            id(&salt): {"kind": ""},
+        },
+        "note": "  Коробка с чаем мокрая  ",
+    });
+    let (status, done) = kassa.post_json(&format!("transfers/{}/receive", t.id), &body).await;
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(
+        (&done["status"], &done["receive_note"], &done["problems"], &done["unsettled"]),
+        (&json!("received"), &json!("Коробка с чаем мокрая"), &json!(4), &json!(3))
+    );
+    let all = [&w.tea, &w.sugar, &flour, &rice, &salt];
+    assert_eq!(
+        marks(&done, &all),
+        json!([
+            ["8.000", "damaged", "Брак", "2 пачки порваны", "", ""],
+            ["5.000", "", "", "проверено", "", ""],
+            ["0.000", "wrong", "Не тот товар", "привезли манку", "", ""],
+            ["2.000", "short", "Недостача", "", "", ""],
+            ["3.000", "extra", "Лишнее", "", "", ""]
+        ])
+    );
+    // Список отдаёт то же, что ответ на приёмку.
+    assert_eq!(listed(&kassa, t.id).await, done);
+    // На остаток принято только годное; лишнее ушло со склада, даже в минус, от имени принявшего.
+    let here: Vec<Decimal> = all.iter().map(|p| qty(&w.shop1, p)).collect();
+    assert_eq!(here, [d("8"), d("5"), d("0"), d("2"), d("3")]);
+    assert_eq!(qty(&w.wh1, &salt), d("-1"));
+    assert_eq!(
+        moves(&w.wh1, &salt, t.id),
+        [("ship".to_string(), d("-2"), Some(w.wh1_user.id)), ("ship".to_string(), d("-1"), Some(w.shop1_user.id))]
+    );
+
+    // Склад решает по недостачам (в кабинете): касса видит решение и сколько ещё ждут.
+    let item = |product: &Product| line_id(&done, product).parse::<i64>().unwrap();
+    stock::settle_transfer_item(c, &w.wh1_user, t.id, item(&w.tea), "returned").unwrap();
+    stock::settle_transfer_item(c, &w.wh1_user, t.id, item(&flour), "lost").unwrap();
+    let settled = listed(&kassa, t.id).await;
+    assert_eq!((&settled["problems"], &settled["unsettled"]), (&json!(4), &json!(1)));
+    assert_eq!(
+        marks(&settled, &[&w.tea, &flour, &rice]),
+        json!([
+            ["8.000", "damaged", "Брак", "2 пачки порваны", "returned", "Возвращено отправителю"],
+            ["0.000", "wrong", "Не тот товар", "привезли манку", "lost", "Списано как потеря"],
+            ["2.000", "short", "Недостача", "", "", ""]
+        ])
+    );
+    assert_eq!((qty(&w.wh1, &w.tea), qty(&w.wh1, &flour)), (d("92"), d("0")));
+    assert!(journal_matches_stock());
+}
+
+#[tokio::test]
+async fn old_kassas_send_only_quantities() {
+    let w = make_world();
+    fill(&w);
+    let lines = json!([line(&w.tea, "5", None), line(&w.sugar, "2", None)]);
+    let t = stock::create_shipment(&mut conn(), &w.wh1_user, &w.wh1, &w.shop1, &lines, "").unwrap();
+    let kassa = Kassa::enter(&format!("{}_shop1", w.prefix), w.device.uuid).await;
+    let shipped = listed(&kassa, t.id).await;
+    // Так шлют кассы до 0.3.0: только количества.
+    let body = json!({"quantities": {line_id(&shipped, &w.tea): "4", line_id(&shipped, &w.sugar): "2.5"}});
+    let (status, done) = kassa.post_json(&format!("transfers/{}/receive", t.id), &body).await;
+    assert_eq!(status, 200, "{done}");
+    assert_eq!((&done["problems"], &done["unsettled"], &done["receive_note"]), (&json!(2), &json!(1), &json!("")));
+    assert_eq!(
+        marks(&done, &[&w.tea, &w.sugar]),
+        json!([["4.000", "short", "Недостача", "", "", ""], ["2.500", "extra", "Лишнее", "", "", ""]])
+    );
+    assert_eq!((qty(&w.shop1, &w.tea), qty(&w.shop1, &w.sugar), qty(&w.wh1, &w.sugar)), (d("4"), d("2.5"), d("48")));
+    // Пустые поля проверки — как без них.
+    let second = stock::create_shipment(&mut conn(), &w.wh1_user, &w.wh1, &w.shop1, &lines, "").unwrap();
+    for empty in [json!({}), json!([]), json!(""), json!(0), json!(null)] {
+        let path = format!("transfers/{}/receive", second.id);
+        let body = json!({"problems": empty, "note": null});
+        // Пустое значение проходит разбор; повтор упирается уже в статус.
+        let (status, answer) = kassa.post_json(&path, &body).await;
+        if status == 200 {
+            assert_eq!((&answer["problems"], &answer["receive_note"]), (&json!(0), &json!("")));
+        } else {
+            assert_eq!((status, answer), (400, json!({"error": "Принять нельзя: принято."})), "{empty}");
+        }
+    }
+    assert_eq!(qty(&w.shop1, &w.tea), d("9"));
+    assert!(journal_matches_stock());
+}
+
+#[tokio::test]
+async fn wrong_marks_are_refused_and_change_nothing() {
+    let w = make_world();
+    fill(&w);
+    let lines = json!([line(&w.tea, "10", None), line(&w.sugar, "5", None)]);
+    let t = stock::create_shipment(&mut conn(), &w.wh1_user, &w.wh1, &w.shop1, &lines, "").unwrap();
+    let kassa = Kassa::enter(&format!("{}_shop1", w.prefix), w.device.uuid).await;
+    let shipped = listed(&kassa, t.id).await;
+    let (tea, sugar) = (line_id(&shipped, &w.tea), line_id(&shipped, &w.sugar));
+    let path = format!("transfers/{}/receive", t.id);
+    let error = |text: &str| (400, json!({"error": text}));
+    let more = "«Сахар»: принято больше, чем отгружено, отметьте «Лишнее».";
+    let cases = [
+        (
+            json!({"quantities": {&tea: "8"}, "problems": {&tea: {"kind": "extra"}}}),
+            error("«Чай»: принято меньше, чем отгружено, отметка «Лишнее» не подходит."),
+        ),
+        (json!({"quantities": {&sugar: "6"}, "problems": {&sugar: {"kind": "short"}}}), error(more)),
+        (json!({"quantities": {&sugar: "5.5"}, "problems": {&sugar: {"kind": "damaged"}}}), error(more)),
+        (json!({"problems": {&tea: {"kind": "lost"}}}), error("Неизвестная отметка расхождения.")),
+        (json!({"problems": {&tea: {"kind": 5}}}), error("Неизвестная отметка расхождения.")),
+        (json!({"problems": {&tea: "short"}}), error("Неизвестная отметка расхождения.")),
+        (json!({"problems": {"999999999": {"kind": "short"}}}), error("В документе нет такой строки.")),
+        (json!({"quantities": {"999999999": "1"}}), error("В документе нет такой строки.")),
+        (json!({"problems": [1]}), error("Неверный формат данных.")),
+        (json!({"problems": "short"}), error("Неверный формат данных.")),
+        (json!({"problems": 5}), error("Неверный формат данных.")),
+        (json!({"quantities": [1], "problems": {}}), error("Неверный формат данных.")),
+    ];
+    for (body, expected) in &cases {
+        assert_eq!(kassa.post_json(&path, body).await, *expected, "{body}");
+    }
+    // Ничего не принято и не сдвинуто.
+    let still = listed(&kassa, t.id).await;
+    assert_eq!((&still["status"], &still["problems"], &still["unsettled"]), (&json!("shipped"), &json!(0), &json!(0)));
+    assert_eq!(marks(&still, &[&w.tea]), json!([[null, "", "", "", "", ""]]));
+    assert_eq!((qty(&w.shop1, &w.tea), qty(&w.wh1, &w.tea), qty(&w.wh1, &w.sugar)), (d("0"), d("90"), d("45.5")));
+    // Исправленная отметка проходит.
+    let fixed = json!({"quantities": {&tea: "8", &sugar: "6"}, "problems": {&tea: {"kind": "wrong"}, &sugar: {"kind": "extra"}}});
+    let (status, done) = kassa.post_json(&path, &fixed).await;
+    assert_eq!((status, &done["problems"], &done["unsettled"]), (200, &json!(2), &json!(1)), "{done}");
+    assert_eq!((qty(&w.shop1, &w.sugar), qty(&w.wh1, &w.sugar)), (d("6"), d("44.5")));
 }
 
 #[tokio::test]

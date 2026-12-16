@@ -64,6 +64,8 @@ pub enum Route {
     Receipts,
     Suppliers,
     Products,
+    /// Оприходование и списание из программы. В Django такого адреса не было.
+    Adjustments,
 }
 
 const GET: &[&str] = &["GET"];
@@ -75,7 +77,7 @@ impl Route {
     pub fn methods(&self) -> &'static [&'static str] {
         match self {
             Route::Catalog | Route::Stock | Route::KassaUpdate | Route::Suppliers => GET,
-            Route::Transfers | Route::Receipts => GET_POST,
+            Route::Transfers | Route::Receipts | Route::Adjustments => GET_POST,
             Route::Login | Route::Logout | Route::Sync | Route::TransferAction(..) | Route::Products => POST,
         }
     }
@@ -117,6 +119,11 @@ impl Route {
             Route::Products => {
                 ("Products", "Новый товар по штрихкоду, которого нет в каталоге. Остальное можно дополнить в кабинете.")
             }
+            Route::Adjustments => (
+                "Adjustments",
+                "Оприходование и списание в программе. Остаток меняет менеджер места: за другого вошедшего он вводит \
+                 свой логин и пароль. Повтор с тем же uuid вернёт уже проведённое.",
+            ),
         }
     }
 }
@@ -135,6 +142,7 @@ pub fn resolve(path: &str) -> Option<Route> {
         "receipts" => Route::Receipts,
         "suppliers" => Route::Suppliers,
         "products" => Route::Products,
+        "adjustments" => Route::Adjustments,
         _ => {
             // ^transfers/(?P<pk>\d+)/(?P<action>receive|cancel)$
             let rest = path.strip_prefix("transfers/")?;
@@ -261,6 +269,10 @@ pub async fn dispatch(state: &AppState, call: Call) -> Reply {
     if call.route == Route::Login && call.method == "POST" {
         return views::login(state, &context, call).await;
     }
+    // Изменение остатка за другого вошедшего считает пароль менеджера, тоже без соединения.
+    if call.route == Route::Adjustments && call.method == "POST" {
+        return views::adjust(state, &context, call).await;
+    }
     match state.db.run(move |conn| Ok(views::handle(conn, &context, &call))).await {
         Ok(reply) => reply,
         Err(error) => Reply::from_error(error),
@@ -331,10 +343,15 @@ mod tests {
         assert_eq!(resolve("kassa/update"), Some(Route::KassaUpdate));
         assert_eq!(resolve("transfers/12/receive"), Some(Route::TransferAction("12".into(), Action::Receive)));
         assert_eq!(resolve("transfers/007/cancel"), Some(Route::TransferAction("007".into(), Action::Cancel)));
+        assert_eq!(resolve("adjustments"), Some(Route::Adjustments));
+        assert_eq!((Route::Adjustments.methods(), Route::Adjustments.allow()), (GET_POST, "GET, POST, OPTIONS"));
+        assert!(!Route::Adjustments.is_open());
         for path in [
             "login/",
             "",
             "stock/",
+            "adjustments/",
+            "adjustments/1",
             "transfers/",
             "transfers/x/receive",
             "transfers//cancel",

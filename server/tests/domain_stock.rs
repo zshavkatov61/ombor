@@ -8,10 +8,14 @@ use std::time::Duration;
 
 use common::*;
 use diesel::prelude::*;
-use ombor::domain::stock::{self, Quantities};
+use ombor::domain::stock::{self, Discrepancies, Problems, Quantities};
 use ombor::error::AppError;
-use ombor::models::{Movement, Product, Transfer, TransferItem, transfer_status};
+use ombor::models::{
+    Adjustment, Location, Movement, Product, Transfer, TransferItem, User, adjustment_kind, movement_kind, transfer_problem,
+    transfer_settled, transfer_status,
+};
 use ombor::schema::*;
+use rust_decimal::Decimal;
 use serde_json::{Value, json};
 
 /// Текст OperationError (assertRaisesMessage).
@@ -101,13 +105,17 @@ fn cannot_ship_more_than_available() {
 }
 
 #[test]
-fn cannot_receive_more_than_shipped() {
+fn receiving_more_than_shipped_is_extra() {
+    // Раньше это была ошибка «отгружено 10, принять больше нельзя»: теперь лишнее принимается
+    // и уходит с остатка склада.
     let w = make_world();
     fill(&w);
     let t = stock::create_shipment(&mut conn(), &w.wh1_user, &w.wh1, &w.shop1, &lines(&[line(&w.tea, "10", None)]), "").unwrap();
     let item = &items_of(&t)[0];
-    let text = op_text(stock::receive_transfer(&mut conn(), &w.shop1_user, t.id, Some(&quantities(&[(item.id, json!(11))]))));
-    assert_eq!(text, "«Чай»: отгружено 10, принять больше нельзя.");
+    stock::receive_transfer(&mut conn(), &w.shop1_user, t.id, Some(&quantities(&[(item.id, json!(11))]))).unwrap();
+    let item = &items_of(&t)[0];
+    assert_eq!((item.received_qty, item.problem.as_str()), (Some(d("11")), transfer_problem::EXTRA));
+    assert_eq!((qty(&w.wh1, &w.tea), qty(&w.shop1, &w.tea)), (d("89"), d("11")));
     assert!(journal_matches_stock());
 }
 
@@ -688,4 +696,528 @@ fn events_reach_both_places_after_commit() {
     assert_eq!(drain(&mut shop1), ["stock", "transfers"]);
     assert_eq!(drain(&mut shop2), ["stock"]);
     assert_eq!(drain(&mut wh2), Vec::<String>::new());
+}
+
+// --- Проверка поставки: отметки при приёмке ----------------------------------------
+
+fn marks(pairs: &[(i64, Value)]) -> Problems {
+    pairs.iter().map(|(id, value)| (id.to_string(), value.clone())).collect()
+}
+
+/// Новый товар компании с приходом на склад 1.
+fn stocked(w: &World, name: &str, unit: &str, amount: &str) -> Product {
+    let product = create_product(&mut conn(), &w.company, name, unit, "1000");
+    stock::create_receipt(&mut conn(), &w.wh1_user, &w.wh1, &lines(&[line(&product, amount, Some("500"))]), None, "", None)
+        .unwrap();
+    product
+}
+
+/// Отгрузка без заявки со склада 1 в магазин 1.
+fn shipment(w: &World, rows: &[Value]) -> Transfer {
+    stock::create_shipment(&mut conn(), &w.wh1_user, &w.wh1, &w.shop1, &lines(rows), "").unwrap()
+}
+
+/// Движения перемещения в месте: (вид, товар, изменение, кто). Номера документов разных таблиц
+/// могут совпасть, поэтому только виды движений перемещения.
+fn journal(place: &Location, doc_id: i64) -> Vec<(String, i64, Decimal, Option<i64>)> {
+    stock_movement::table
+        .filter(stock_movement::location_id.eq(place.id))
+        .filter(stock_movement::doc_id.eq(doc_id))
+        .filter(stock_movement::kind.eq_any(["ship", "arrive", "back"]))
+        .order(stock_movement::id.asc())
+        .select((stock_movement::kind, stock_movement::product_id, stock_movement::delta, stock_movement::user_id))
+        .load(&mut conn())
+        .unwrap()
+}
+
+/// Отгрузка чая 10 и сахара 5; принято чая 8 (недостача без отметки) и сахара 4 (брак).
+fn received_with_shortage(w: &World) -> Transfer {
+    let t = shipment(w, &[line(&w.tea, "10", None), line(&w.sugar, "5", None)]);
+    let items = items_of(&t);
+    let q = quantities(&[(items[0].id, json!(8)), (items[1].id, json!(4))]);
+    let p = marks(&[(items[1].id, json!({"kind": "damaged"}))]);
+    stock::receive_transfer_checked(&mut conn(), &w.shop1_user, t.id, Some(&q), Some(&p), "").unwrap()
+}
+
+#[test]
+fn receive_marks_every_problem_kind() {
+    let w = make_world();
+    fill(&w);
+    let coffee = stocked(&w, "Кофе", "pcs", "20");
+    let juice = stocked(&w, "Сок", "pcs", "20");
+    let rice = stocked(&w, "Рис", "kg", "20");
+    let t = shipment(
+        &w,
+        &[
+            line(&w.tea, "10", None),
+            line(&w.sugar, "5", None),
+            line(&coffee, "4", None),
+            line(&juice, "6", None),
+            line(&rice, "2", None),
+        ],
+    );
+    let items = items_of(&t);
+    // До приёмки отметок нет: значения по умолчанию из базы.
+    assert!(items.iter().all(|i| i.problem.is_empty()
+        && i.note.is_empty()
+        && i.settled.is_empty()
+        && i.settled_at.is_none()
+        && i.settled_by_id.is_none()));
+    assert_eq!(reload(&t).receive_note, "");
+    let ids: Vec<i64> = items.iter().map(|i| i.id).collect();
+    let q = quantities(&[(ids[0], json!("8")), (ids[1], json!("4,5")), (ids[2], json!(3)), (ids[3], json!(7))]);
+    let p = marks(&[
+        (ids[0], json!({"kind": "short", "note": " Двух нет "})),
+        (ids[1], json!({"kind": "damaged", "note": "Порван мешок"})),
+        (ids[2], json!({"kind": "wrong"})),
+        (ids[3], json!({"kind": "extra", "note": "Лишняя пачка"})),
+        // Сошлось: отметка не сохраняется, а комментарий сохраняется.
+        (ids[4], json!({"kind": "short", "note": "Всё на месте"})),
+    ]);
+    let done =
+        stock::receive_transfer_checked(&mut conn(), &w.shop1_user, t.id, Some(&q), Some(&p), "  Водитель опоздал  ").unwrap();
+    assert_eq!((done.status.as_str(), done.receive_note.as_str()), (transfer_status::RECEIVED, "Водитель опоздал"));
+    assert_eq!((done.received_by_id, reload(&t).receive_note.as_str()), (Some(w.shop1_user.id), "Водитель опоздал"));
+    let items = items_of(&t);
+    let got: Vec<(Option<Decimal>, &str, &str)> =
+        items.iter().map(|i| (i.received_qty, i.problem.as_str(), i.note.as_str())).collect();
+    assert_eq!(
+        got,
+        [
+            (Some(d("8")), "short", "Двух нет"),
+            (Some(d("4.5")), "damaged", "Порван мешок"),
+            (Some(d("3")), "wrong", ""),
+            (Some(d("7")), "extra", "Лишняя пачка"),
+            (Some(d("2")), "", "Всё на месте"),
+        ]
+    );
+    let labels: Vec<&str> = items.iter().map(|i| i.problem_label()).collect();
+    assert_eq!(labels, ["Недостача", "Брак", "Не тот товар", "Лишнее", ""]);
+    let differences: Vec<Decimal> = items.iter().map(|i| i.difference()).collect();
+    assert_eq!(differences, [d("-2"), d("-0.5"), d("-1"), d("1"), d("0")]);
+    let unsettled: Vec<bool> = items.iter().map(|i| i.is_unsettled()).collect();
+    assert_eq!(unsettled, [true, true, true, false, false]);
+    // На остаток магазина только принятое; лишнее в той же приёмке ушло со склада.
+    let here: Vec<Decimal> = [&w.tea, &w.sugar, &coffee, &juice, &rice].iter().map(|p| qty(&w.shop1, p)).collect();
+    assert_eq!(here, [d("8"), d("4.5"), d("3"), d("7"), d("2")]);
+    let there: Vec<Decimal> = [&w.tea, &w.sugar, &coffee, &juice, &rice].iter().map(|p| qty(&w.wh1, p)).collect();
+    assert_eq!(there, [d("90"), d("45.5"), d("16"), d("13"), d("18")]);
+    // Лишнее записано отгрузкой того же документа от имени получателя: физически оно уехало со склада.
+    let by_receiver: Vec<_> = journal(&w.wh1, t.id).into_iter().filter(|m| m.3 == Some(w.shop1_user.id)).collect();
+    assert_eq!(by_receiver, [("ship".to_string(), juice.id, d("-1"), Some(w.shop1_user.id))]);
+    let arrived = journal(&w.shop1, t.id);
+    assert_eq!(arrived.len(), 5);
+    assert!(arrived.iter().all(|m| m.0 == "arrive" && m.3 == Some(w.shop1_user.id)));
+    assert!(journal_matches_stock());
+}
+
+#[test]
+fn old_clients_send_only_quantities() {
+    let w = make_world();
+    fill(&w);
+    let t = shipment(&w, &[line(&w.tea, "10", None), line(&w.sugar, "5", None)]);
+    let items = items_of(&t);
+    let q = quantities(&[(items[0].id, json!(7)), (items[1].id, json!("5.25"))]);
+    stock::receive_transfer(&mut conn(), &w.shop1_user, t.id, Some(&q)).unwrap();
+    let items = items_of(&t);
+    // Меньше — недостача, больше — лишнее; комментариев нет.
+    assert_eq!((items[0].problem.as_str(), items[1].problem.as_str()), (transfer_problem::SHORT, transfer_problem::EXTRA));
+    assert!(items.iter().all(|i| i.note.is_empty() && i.settled.is_empty()));
+    assert_eq!(reload(&t).receive_note, "");
+    // Пустая отметка и отметка без вида — то же, что её отсутствие.
+    let t2 = shipment(&w, &[line(&w.tea, "3", None), line(&w.sugar, "2", None)]);
+    let items = items_of(&t2);
+    let q = quantities(&[(items[0].id, json!(1)), (items[1].id, json!(3))]);
+    let p = marks(&[(items[0].id, json!(null)), (items[1].id, json!({"kind": "", "note": null}))]);
+    stock::receive_transfer_checked(&mut conn(), &w.shop1_user, t2.id, Some(&q), Some(&p), "").unwrap();
+    let items = items_of(&t2);
+    assert_eq!((items[0].problem.as_str(), items[1].problem.as_str()), (transfer_problem::SHORT, transfer_problem::EXTRA));
+    assert_eq!((items[0].note.as_str(), items[1].note.as_str()), ("", ""));
+    assert_eq!((qty(&w.shop1, &w.tea), qty(&w.shop1, &w.sugar)), (d("8"), d("8.25")));
+    assert_eq!((qty(&w.wh1, &w.tea), qty(&w.wh1, &w.sugar)), (d("87"), d("42.25")));
+    assert!(journal_matches_stock());
+}
+
+#[test]
+fn extra_can_take_the_source_below_zero() {
+    let w = make_world();
+    fill(&w);
+    let t = shipment(&w, &[line(&w.tea, "100", None)]);
+    assert_eq!(qty(&w.wh1, &w.tea), d("0"));
+    let item = &items_of(&t)[0];
+    let q = quantities(&[(item.id, json!(103))]);
+    let p = marks(&[(item.id, json!({"kind": "extra"}))]);
+    stock::receive_transfer_checked(&mut conn(), &w.shop1_user, t.id, Some(&q), Some(&p), "").unwrap();
+    assert_eq!((qty(&w.wh1, &w.tea), qty(&w.shop1, &w.tea)), (d("-3"), d("103")));
+    let balance: Decimal = stock_movement::table
+        .filter(stock_movement::location_id.eq(w.wh1.id))
+        .filter(stock_movement::product_id.eq(w.tea.id))
+        .order(stock_movement::id.desc())
+        .select(stock_movement::balance)
+        .first(&mut conn())
+        .unwrap();
+    assert_eq!(balance, d("-3"));
+    // Возврат магазина на склад с лишним уводит в минус уже магазин.
+    let back =
+        stock::create_shipment(&mut conn(), &w.shop1_user, &w.shop1, &w.wh1, &lines(&[line(&w.tea, "103", None)]), "").unwrap();
+    let item = &items_of(&back)[0];
+    stock::receive_transfer(&mut conn(), &w.wh1_user, back.id, Some(&quantities(&[(item.id, json!(104))]))).unwrap();
+    assert_eq!((qty(&w.wh1, &w.tea), qty(&w.shop1, &w.tea)), (d("101"), d("-1")));
+    assert!(journal_matches_stock());
+}
+
+#[test]
+fn receive_rejects_wrong_marks() {
+    let w = make_world();
+    fill(&w);
+    let t = shipment(&w, &[line(&w.tea, "10", None), line(&w.sugar, "5", None)]);
+    let items = items_of(&t);
+    let (tea, sugar) = (items[0].id, items[1].id);
+    let receive = |q: &Quantities, p: Problems| {
+        op_text(stock::receive_transfer_checked(&mut conn(), &w.shop1_user, t.id, Some(q), Some(&p), "Заметка"))
+    };
+    let less = quantities(&[(tea, json!(9))]);
+    let more = quantities(&[(tea, json!(11))]);
+    assert_eq!(
+        receive(&less, marks(&[(tea, json!({"kind": "extra"}))])),
+        "«Чай»: принято меньше, чем отгружено, отметка «Лишнее» не подходит."
+    );
+    for kind in ["short", "damaged", "wrong"] {
+        assert_eq!(
+            receive(&more, marks(&[(tea, json!({"kind": kind}))])),
+            "«Чай»: принято больше, чем отгружено, отметьте «Лишнее».",
+            "{kind}"
+        );
+    }
+    for bad in [
+        json!({"kind": "lost"}),
+        json!({"kind": "SHORT"}),
+        json!({"kind": 1}),
+        json!({"kind": ["short"]}),
+        json!("short"),
+        json!(5),
+    ] {
+        assert_eq!(receive(&less, marks(&[(tea, bad.clone())])), "Неизвестная отметка расхождения.", "{bad}");
+    }
+    assert_eq!(receive(&less, marks(&[(999_999_999, json!({"kind": "short"}))])), "В документе нет такой строки.");
+    // Ошибка второй строки откатывает и первую.
+    let both = quantities(&[(tea, json!(9)), (sugar, json!(6))]);
+    assert_eq!(
+        receive(&both, marks(&[(sugar, json!({"kind": "damaged"}))])),
+        "«Сахар»: принято больше, чем отгружено, отметьте «Лишнее»."
+    );
+    let after = reload(&t);
+    assert_eq!((after.status.as_str(), after.receive_note.as_str()), (transfer_status::SHIPPED, ""));
+    assert!(items_of(&t).iter().all(|i| i.received_qty.is_none() && i.problem.is_empty() && i.note.is_empty()));
+    assert_eq!((qty(&w.shop1, &w.tea), qty(&w.wh1, &w.tea), qty(&w.wh1, &w.sugar)), (d("0"), d("90"), d("45.5")));
+    // Количество сошлось: отметка не мешает и не сохраняется.
+    let p = marks(&[(tea, json!({"kind": "extra"})), (sugar, json!({"kind": "wrong"}))]);
+    stock::receive_transfer_checked(&mut conn(), &w.shop1_user, t.id, None, Some(&p), "").unwrap();
+    assert!(items_of(&t).iter().all(|i| i.problem.is_empty()));
+    assert!(journal_matches_stock());
+}
+
+#[test]
+fn receive_notes_are_trimmed_and_cut() {
+    let w = make_world();
+    fill(&w);
+    let t = shipment(&w, &[line(&w.tea, "10", None), line(&w.sugar, "5", None)]);
+    let items = items_of(&t);
+    let long = format!("  {}  ", "п".repeat(400));
+    let p = marks(&[(items[0].id, json!({"note": long})), (items[1].id, json!({"note": 42}))]);
+    let done = stock::receive_transfer_checked(&mut conn(), &w.shop1_user, t.id, None, Some(&p), &long).unwrap();
+    assert_eq!(done.receive_note, "п".repeat(300));
+    let items = items_of(&t);
+    assert_eq!(items[0].note, "п".repeat(300));
+    // Не строка — как str() в Python.
+    assert_eq!(items[1].note, "42");
+}
+
+// --- Решение склада по расхождению ------------------------------------------------
+
+#[test]
+fn settle_returned_and_lost() {
+    let w = make_world();
+    fill(&w);
+    let t = received_with_shortage(&w);
+    let items = items_of(&t);
+    assert_eq!((items[0].problem.as_str(), items[1].problem.as_str()), ("short", "damaged"));
+    assert_eq!(stock::discrepancies(&mut conn(), &[t.id]).unwrap()[&t.id], Discrepancies { problems: 2, unsettled: 2 });
+    let before = reload(&t);
+    std::thread::sleep(Duration::from_millis(5));
+    let tea = stock::settle_transfer_item(&mut conn(), &w.wh1_user, t.id, items[0].id, "returned").unwrap();
+    assert_eq!((tea.settled.as_str(), tea.settled_by_id), (transfer_settled::RETURNED, Some(w.wh1_user.id)));
+    assert!(tea.settled_at.is_some() && !tea.is_unsettled());
+    assert_eq!(tea.settled_label(), "Возвращено отправителю");
+    // Недостача вернулась на склад движением «Возврат по расхождению», магазину ничего не прибавилось.
+    assert_eq!((qty(&w.wh1, &w.tea), qty(&w.shop1, &w.tea)), (d("92"), d("8")));
+    let back: Vec<_> = journal(&w.wh1, t.id).into_iter().filter(|m| m.0 == "back").collect();
+    assert_eq!(back, [("back".to_string(), w.tea.id, d("2"), Some(w.wh1_user.id))]);
+    assert!(reload(&t).updated_at > before.updated_at, "auto_now");
+    assert_eq!(reload(&t).status, transfer_status::RECEIVED);
+    assert_eq!(stock::discrepancies(&mut conn(), &[t.id]).unwrap()[&t.id], Discrepancies { problems: 2, unsettled: 1 });
+    // Потеря решается и аккаунтом компании; остатки не меняются.
+    let sugar = stock::settle_transfer_item(&mut conn(), &w.boss, t.id, items[1].id, "lost").unwrap();
+    assert_eq!((sugar.settled.as_str(), sugar.settled_by_id), (transfer_settled::LOST, Some(w.boss.id)));
+    assert_eq!(sugar.settled_label(), "Списано как потеря");
+    assert_eq!((qty(&w.wh1, &w.sugar), qty(&w.shop1, &w.sugar)), (d("45.5"), d("4")));
+    assert_eq!(stock::discrepancies(&mut conn(), &[t.id]).unwrap()[&t.id], Discrepancies { problems: 2, unsettled: 0 });
+    assert!(journal_matches_stock());
+}
+
+#[test]
+fn settle_guards() {
+    let w = make_world();
+    let other = make_world();
+    fill(&w);
+    let coffee = stocked(&w, "Кофе", "pcs", "20");
+    let pending = shipment(&w, &[line(&w.tea, "1", None)]);
+    let pending_item = items_of(&pending)[0].id;
+    assert_eq!(
+        op_text(stock::settle_transfer_item(&mut conn(), &w.wh1_user, pending.id, pending_item, "lost")),
+        "Сначала получатель должен принять поставку."
+    );
+    let t = shipment(&w, &[line(&w.tea, "10", None), line(&w.sugar, "5", None), line(&coffee, "2", None)]);
+    let ids: Vec<i64> = items_of(&t).iter().map(|i| i.id).collect();
+    let q = quantities(&[(ids[0], json!(8)), (ids[2], json!(3))]);
+    stock::receive_transfer(&mut conn(), &w.shop1_user, t.id, Some(&q)).unwrap();
+    let (tea, sugar, extra) = (ids[0], ids[1], ids[2]);
+    let settle = |user: &User, item: i64, how: &str| op_text(stock::settle_transfer_item(&mut conn(), user, t.id, item, how));
+    // Решает отправитель: склад или аккаунт компании.
+    assert_eq!(settle(&w.shop1_user, tea, "returned"), "Нет доступа к «Склад 1».");
+    assert_eq!(settle(&w.wh2_user, tea, "returned"), "Нет доступа к «Склад 1».");
+    assert_eq!(settle(&other.boss, tea, "returned"), "Документ не найден.");
+    assert_eq!(settle(&w.wh1_user, tea, "back"), "Неизвестное решение по расхождению.");
+    assert_eq!(settle(&w.wh1_user, tea, ""), "Неизвестное решение по расхождению.");
+    // Сошлось, лишнее, чужая строка и несуществующая: решать нечего.
+    for item in [sugar, extra, pending_item, 999_999_999] {
+        assert_eq!(settle(&w.wh1_user, item, "returned"), "В этой строке нет недостачи.", "{item}");
+    }
+    stock::settle_transfer_item(&mut conn(), &w.wh1_user, t.id, tea, "returned").unwrap();
+    assert_eq!(settle(&w.wh1_user, tea, "returned"), "Расхождение уже решено: возвращено отправителю.");
+    assert_eq!(settle(&w.boss, tea, "lost"), "Расхождение уже решено: возвращено отправителю.");
+    // Вернулось один раз: 100 − 1 (ждёт приёмки) − 10 + 2.
+    assert_eq!(qty(&w.wh1, &w.tea), d("91"));
+    let t2 = received_with_shortage(&w);
+    let sugar2 = items_of(&t2)[1].id;
+    stock::settle_transfer_item(&mut conn(), &w.wh1_user, t2.id, sugar2, "lost").unwrap();
+    assert_eq!(
+        op_text(stock::settle_transfer_item(&mut conn(), &w.wh1_user, t2.id, sugar2, "returned")),
+        "Расхождение уже решено: списано как потеря."
+    );
+    assert!(journal_matches_stock());
+}
+
+#[test]
+fn settle_notifies_both_places() {
+    let w = make_world();
+    fill(&w);
+    let t = received_with_shortage(&w);
+    let items = items_of(&t);
+    let hub = server().state.hub.clone();
+    let mut wh1 = hub.join(vec![ombor::events::group::place(w.wh1.id)]);
+    let mut shop1 = hub.join(vec![ombor::events::group::place(w.shop1.id)]);
+    let mut shop2 = hub.join(vec![ombor::events::group::place(w.shop2.id)]);
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let drain = |member: &mut ombor::events::Membership| -> Vec<String> {
+        runtime.block_on(async {
+            let mut got = Vec::new();
+            while let Ok(Some(what)) = tokio::time::timeout(Duration::from_millis(700), member.events.recv()).await {
+                got.push(what);
+            }
+            got.sort();
+            got
+        })
+    };
+    for member in [&mut wh1, &mut shop1, &mut shop2] {
+        drain(member);
+    }
+    // Потеря: остатки те же, перемещение изменилось у обоих мест.
+    stock::settle_transfer_item(&mut conn(), &w.wh1_user, t.id, items[1].id, "lost").unwrap();
+    assert_eq!(drain(&mut wh1), ["transfers"]);
+    assert_eq!(drain(&mut shop1), ["transfers"]);
+    assert_eq!(drain(&mut shop2), Vec::<String>::new());
+    // Возврат: ещё и остаток склада (его видят подключённые магазины).
+    stock::settle_transfer_item(&mut conn(), &w.wh1_user, t.id, items[0].id, "returned").unwrap();
+    assert_eq!(drain(&mut wh1), ["stock", "transfers"]);
+    assert_eq!(drain(&mut shop1), ["stock", "transfers"]);
+    assert_eq!(drain(&mut shop2), ["stock"]);
+}
+
+#[test]
+fn discrepancies_for_many_transfers() {
+    let w = make_world();
+    fill(&w);
+    let clean = shipment(&w, &[line(&w.tea, "1", None)]);
+    stock::receive_transfer(&mut conn(), &w.shop1_user, clean.id, None).unwrap();
+    let mixed = shipment(&w, &[line(&w.tea, "5", None), line(&w.sugar, "2", None)]);
+    let ids: Vec<i64> = items_of(&mixed).iter().map(|i| i.id).collect();
+    stock::receive_transfer(&mut conn(), &w.shop1_user, mixed.id, Some(&quantities(&[(ids[0], json!(4)), (ids[1], json!(3))])))
+        .unwrap();
+    let pending = shipment(&w, &[line(&w.tea, "1", None)]);
+    let found = stock::discrepancies(&mut conn(), &[clean.id, mixed.id, pending.id]).unwrap();
+    // Лишнее — расхождение, но решения склада не ждёт.
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[&mixed.id], Discrepancies { problems: 2, unsettled: 1 });
+    assert_eq!(found.get(&clean.id).copied().unwrap_or_default(), Discrepancies::default());
+    assert!(stock::discrepancies(&mut conn(), &[]).unwrap().is_empty());
+}
+
+#[test]
+fn problem_and_settled_labels() {
+    let problems: Vec<(&str, &str)> = transfer_problem::ALL.to_vec();
+    assert_eq!(problems, [("short", "Недостача"), ("damaged", "Брак"), ("wrong", "Не тот товар"), ("extra", "Лишнее")]);
+    let settled: Vec<(&str, &str)> = transfer_settled::ALL.to_vec();
+    assert_eq!(settled, [("returned", "Возвращено отправителю"), ("lost", "Списано как потеря")]);
+    assert_eq!((transfer_problem::label(""), transfer_settled::label(""), transfer_problem::label("x")), ("", "", ""));
+    let needs: Vec<bool> =
+        ["short", "damaged", "wrong", "extra", ""].iter().map(|k| transfer_problem::needs_settling(k)).collect();
+    assert_eq!(needs, [true, true, true, false, false]);
+    assert_eq!((movement_kind::label("add"), movement_kind::label("back")), ("Оприходование", "Возврат по расхождению"));
+    assert_eq!(adjustment_kind::label("add"), "Оприходование");
+}
+
+// --- Оприходование и списание из программы, менеджеры -----------------------------------
+
+fn set_manager(user: &User, on: bool) -> User {
+    diesel::update(users_user::table.find(user.id))
+        .set(users_user::is_manager.eq(on))
+        .returning(User::as_returning())
+        .get_result(&mut conn())
+        .unwrap()
+}
+
+/// Пользователь места с отметкой «менеджер».
+fn manager(w: &World, place: &Location, role: &str, suffix: &str) -> User {
+    let user = create_user(&mut conn(), &format!("{}_{suffix}", w.prefix), &w.company, role, Some(place));
+    set_manager(&user, true)
+}
+
+fn adjustment_items(adjustment: &Adjustment) -> Vec<(i64, Decimal, Decimal)> {
+    stock_adjustmentitem::table
+        .filter(stock_adjustmentitem::adjustment_id.eq(adjustment.id))
+        .order(stock_adjustmentitem::id.asc())
+        .select((stock_adjustmentitem::product_id, stock_adjustmentitem::before, stock_adjustmentitem::delta))
+        .load(&mut conn())
+        .unwrap()
+}
+
+#[test]
+fn add_and_writeoff_with_uuid_and_manager() {
+    let w = make_world();
+    fill(&w);
+    let t = shipment(&w, &[line(&w.tea, "10", None)]);
+    stock::receive_transfer(&mut conn(), &w.shop1_user, t.id, None).unwrap();
+    // Новый столбец: по умолчанию никто не менеджер.
+    assert!(!w.shop1_user.is_manager && !w.boss.is_manager);
+    assert!(!stock::has_manager(&mut conn(), &w.shop1).unwrap());
+    let mgr = manager(&w, &w.shop1, "store", "mgr");
+    assert!(stock::has_manager(&mut conn(), &w.shop1).unwrap());
+    assert!(!stock::has_manager(&mut conn(), &w.shop2).unwrap());
+    assert!(stock::is_manager_of(&mgr, &w.shop1));
+    assert!(!stock::is_manager_of(&mgr, &w.shop2));
+    assert!(!stock::is_manager_of(&w.shop1_user, &w.shop1));
+    // Кассир с подтверждением менеджера.
+    let uuid = uuid::Uuid::new_v4();
+    let tea3 = lines(&[line(&w.tea, "3", None)]);
+    let add = stock::create_adjustment_with(
+        &mut conn(),
+        &w.shop1_user,
+        &w.shop1,
+        "add",
+        &tea3,
+        " Нашёлся при пересчёте ",
+        Some(uuid),
+        Some(&mgr),
+    )
+    .unwrap();
+    assert_eq!(
+        (add.kind.as_str(), add.reason.as_str(), add.uuid, add.approved_by_id, add.created_by_id, add.number),
+        ("add", "Нашёлся при пересчёте", Some(uuid), Some(mgr.id), Some(w.shop1_user.id), 1)
+    );
+    assert_eq!(add.kind_label(), "Оприходование");
+    assert_eq!(qty(&w.shop1, &w.tea), d("13"));
+    assert_eq!(adjustment_items(&add), [(w.tea.id, d("10"), d("3"))]);
+    let moves: Vec<(String, Decimal, Option<i64>)> = stock_movement::table
+        .filter(stock_movement::doc_id.eq(add.id))
+        .filter(stock_movement::kind.eq(movement_kind::ADD))
+        .select((stock_movement::kind, stock_movement::delta, stock_movement::user_id))
+        .load(&mut conn())
+        .unwrap();
+    assert_eq!(moves, [("add".to_string(), d("3"), Some(w.shop1_user.id))]);
+    // Менеджер сам: подтверждение не нужно.
+    let tea2 = lines(&[line(&w.tea, "2", None)]);
+    let writeoff =
+        stock::create_adjustment_with(&mut conn(), &mgr, &w.shop1, "writeoff", &tea2, "Брак", Some(uuid::Uuid::new_v4()), None)
+            .unwrap();
+    assert_eq!((writeoff.approved_by_id, writeoff.created_by_id, writeoff.number), (None, Some(mgr.id), 2));
+    assert_eq!(adjustment_items(&writeoff), [(w.tea.id, d("13"), d("-2"))]);
+    assert_eq!(qty(&w.shop1, &w.tea), d("11"));
+    // Повтор uuid в том же месте: нарушение уникальности, остатки и номера не тронуты.
+    match stock::create_adjustment_with(&mut conn(), &w.shop1_user, &w.shop1, "add", &tea3, "Ещё", Some(uuid), Some(&mgr)) {
+        Err(AppError::Db(e)) => assert!(ombor::db::is_unique_violation(&e)),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(qty(&w.shop1, &w.tea), d("11"));
+    assert_eq!(stock::find_adjustment(&mut conn(), &w.shop1, uuid).unwrap().map(|a| a.id), Some(add.id));
+    assert!(stock::find_adjustment(&mut conn(), &w.shop2, uuid).unwrap().is_none());
+    // Тот же uuid в другом месте — другой документ.
+    let sugar = lines(&[line(&w.sugar, "1.5", None)]);
+    let elsewhere =
+        stock::create_adjustment_with(&mut conn(), &w.wh1_user, &w.wh1, "add", &sugar, "Пересчёт", Some(uuid), None).unwrap();
+    assert_eq!(elsewhere.number, 3);
+    assert_eq!(qty(&w.wh1, &w.sugar), d("52"));
+    assert_eq!(stock::find_adjustment(&mut conn(), &w.wh1, uuid).unwrap().map(|a| a.id), Some(elsewhere.id));
+    // Кабинет: без uuid и подтверждения, повторять можно сколько угодно.
+    let plain = stock::create_adjustment(&mut conn(), &w.wh1_user, &w.wh1, "add", &sugar, "Нашли").unwrap();
+    assert_eq!((plain.uuid, plain.approved_by_id), (None, None));
+    stock::create_adjustment(&mut conn(), &w.wh1_user, &w.wh1, "add", &sugar, "Нашли").unwrap();
+    assert_eq!(qty(&w.wh1, &w.sugar), d("55"));
+    assert!(journal_matches_stock());
+}
+
+#[test]
+fn adjustment_kinds_and_manager_rules() {
+    let w = make_world();
+    fill(&w);
+    let one = lines(&[line(&w.tea, "1", None)]);
+    let make = |user: &User, kind: &str, reason: &str, approved_by: Option<&User>| {
+        op_text(stock::create_adjustment_with(&mut conn(), user, &w.wh1, kind, &one, reason, None, approved_by))
+    };
+    assert_eq!(make(&w.wh1_user, "add", " \t ", None), "Укажите причину оприходования.");
+    assert_eq!(make(&w.wh1_user, "writeoff", "", None), "Укажите причину списания.");
+    assert_eq!(make(&w.wh1_user, "move", "x", None), "Неизвестный вид изменения.");
+    assert_eq!(make(&w.wh1_user, "", "x", None), "Неизвестный вид изменения.");
+    assert_eq!(make(&w.shop1_user, "add", "x", None), "Нет доступа к «Склад 1».");
+    // Подтверждает только действующий менеджер этого места.
+    let shop_manager = manager(&w, &w.shop1, "store", "shopmgr");
+    assert_eq!(make(&w.wh1_user, "add", "x", Some(&shop_manager)), format!("{}_shopmgr не менеджер «Склад 1».", w.prefix));
+    assert_eq!(make(&w.wh1_user, "add", "x", Some(&w.wh2_user)), format!("{} не менеджер «Склад 1».", w.wh2_user.username));
+    let wh_manager = manager(&w, &w.wh1, "warehouse", "whmgr");
+    assert!(stock::is_manager_of(&wh_manager, &w.wh1));
+    assert!(!stock::is_manager_of(&wh_manager, &w.shop1));
+    assert!(stock::has_manager(&mut conn(), &w.wh1).unwrap());
+    let retired: User = diesel::update(users_user::table.find(wh_manager.id))
+        .set(users_user::is_active.eq(false))
+        .returning(User::as_returning())
+        .get_result(&mut conn())
+        .unwrap();
+    assert!(!stock::is_manager_of(&retired, &w.wh1));
+    assert!(!stock::has_manager(&mut conn(), &w.wh1).unwrap());
+    assert_eq!(make(&w.wh1_user, "add", "x", Some(&retired)), format!("{}_whmgr не менеджер «Склад 1».", w.prefix));
+    // Аккаунт компании менеджером не бывает, даже с отметкой.
+    let boss = set_manager(&w.boss, true);
+    assert!(!stock::is_manager_of(&boss, &w.wh1));
+    assert!(!stock::has_manager(&mut conn(), &w.wh1).unwrap());
+    // Количество как в других документах.
+    let add = |raw: Value| op_text(stock::create_adjustment_with(&mut conn(), &w.wh1_user, &w.wh1, "add", &raw, "x", None, None));
+    assert_eq!(add(lines(&[line(&w.tea, "0", None)])), "Количество «Чай» должно быть больше нуля.");
+    assert_eq!(add(lines(&[line(&w.tea, "1.5", None)])), "«Чай» считается в шт, нужно целое число.");
+    assert_eq!(add(json!([])), "Добавьте хотя бы один товар.");
+    // Ничего не проведено.
+    let made: i64 =
+        stock_adjustment::table.filter(stock_adjustment::company_id.eq(w.company.id)).count().get_result(&mut conn()).unwrap();
+    assert_eq!(made, 0);
+    assert_eq!(qty(&w.wh1, &w.tea), d("100"));
+    assert!(journal_matches_stock());
 }

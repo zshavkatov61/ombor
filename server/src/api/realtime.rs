@@ -323,6 +323,10 @@ mod tests {
         assert!(matches!(post.body, Body::Socket(ref body) if *body == json!({})));
         let list = call(json!({"method": "POST", "path": "sync", "body": [1]})).unwrap();
         assert!(matches!(list.body, Body::Socket(ref body) if *body == json!([1])));
+        // Изменение остатка: тот же dispatch, что и по HTTP (там пароль менеджера считается без соединения).
+        let adjust = call(json!({"method": "POST", "path": "adjustments", "body": {"uuid": "x"}})).unwrap();
+        assert_eq!((adjust.method.as_str(), &adjust.route), ("POST", &Route::Adjustments));
+        assert!(matches!(adjust.body, Body::Socket(ref body) if *body == json!({"uuid": "x"})));
     }
 
     #[test]

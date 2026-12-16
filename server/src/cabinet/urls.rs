@@ -32,6 +32,7 @@ pub const URLS: &[(&str, &str)] = &[
     ("places_detail", "/places/{pk}/"),
     ("places_password", "/places/users/{pk}/password/"),
     ("places_user_toggle", "/places/users/{pk}/toggle/"),
+    ("places_user_manager", "/places/users/{pk}/manager/"),
     ("places_device_toggle", "/places/devices/{pk}/toggle/"),
     ("sessions", "/sessions/"),
     ("sessions_end", "/sessions/{kind}/{pk}/end/"),
@@ -41,7 +42,7 @@ pub const URLS: &[(&str, &str)] = &[
 /// Допустимые виды в адресе (re_path в Django).
 pub fn kinds(name: &str) -> &'static [&'static str] {
     match name {
-        "adjustments_new" => &["writeoff", "count"],
+        "adjustments_new" => &["writeoff", "count", "add"],
         "places_new" => &["warehouse", "store"],
         "sessions_end" => &["web", "app"],
         _ => &[],
@@ -120,6 +121,8 @@ mod tests {
         assert_eq!(resolve("/products/new/"), Some("products_new"));
         assert_eq!(resolve("/adjustments/new/count/"), Some("adjustments_new"));
         assert_eq!(resolve("/adjustments/new/other/"), None);
+        assert_eq!(resolve("/adjustments/new/add/"), Some("adjustments_new"));
+        assert_eq!(reverse("places_user_manager", &["7".into()]).as_deref(), Some("/places/users/7/manager/"));
         assert_eq!(resolve("/sessions/end-others/"), Some("sessions_others"));
         assert_eq!(resolve("/stock"), None);
         assert_eq!(resolve("/"), Some("home"));

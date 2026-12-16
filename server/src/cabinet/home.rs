@@ -35,6 +35,9 @@ pub struct TransferRow {
     pub lines: i64,
     pub created_at: crate::time::Moment,
     pub created_by: String,
+    /// Строки с недостачей, по которым отправитель ещё не решил. Считает только список
+    /// перемещений: в очередях на главной принятых документов нет.
+    pub unsettled: i64,
 }
 
 /// Названия мест, число строк и авторы для списка перемещений (select_related и annotate).
@@ -73,6 +76,7 @@ pub fn transfer_rows(conn: &mut PgConnection, transfers: Vec<Transfer>) -> AppRe
                 lines: lines.get(&t.id).copied().unwrap_or(0),
                 created_at: t.created_at,
                 created_by: t.created_by_id.and_then(|id| authors.get(&id).cloned()).unwrap_or_default(),
+                unsettled: 0,
             }
         })
         .collect())

@@ -429,3 +429,29 @@ async fn email_added_in_admin_gets_timestamps_and_constraint_message() {
     let page = anonymous.post("/admin/login/", &[("username", &mail), ("password", PASSWORD), ("next", "/admin/")]).await;
     assert_eq!((page.status, page.location.as_deref()), (302, Some("/admin/")));
 }
+
+/// Отметка «менеджер»: видна в форме, бывает только у входа склада или магазина, есть фильтр.
+#[tokio::test]
+async fn manager_flag_is_only_for_place_users() {
+    let w = make_world();
+    let browser = root().await;
+    let target = create_user(&mut conn(), &format!("{}_mgr", w.prefix), &w.company, "company", None);
+    let path = format!("/admin/users/user/{}/change/", target.id);
+    let page = browser.get(&path).await;
+    assert!(page.has("id=\"id_is_manager\""), "{}", page.text());
+    assert!(page.text().contains("Может добавлять и списывать товар в программе своего склада или магазина."));
+    let form = change_form(&browser, target.id).await;
+    let page = post_pairs(&browser, &path, &with(form.clone(), &[("is_manager", "on")])).await;
+    assert_eq!(page.status, 200);
+    assert!(page.text().contains("Менеджер бывает только у склада или магазина."), "{}", page.text());
+    assert!(!user(&target.username).is_manager);
+    let shop = w.shop1.id.to_string();
+    let ok = with(form, &[("role", "store"), ("location", &shop), ("is_manager", "on")]);
+    let page = post_pairs(&browser, &path, &ok).await;
+    assert_eq!(page.status, 302, "{}", page.text());
+    assert!(user(&target.username).is_manager);
+    let list = browser.get("/admin/users/user/?is_manager__exact=1").await;
+    assert_eq!(list.status, 200);
+    assert!(list.text().contains(&target.username));
+    assert!(!list.text().contains(&w.shop1_user.username));
+}

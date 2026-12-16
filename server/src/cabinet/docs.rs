@@ -17,13 +17,14 @@ use super::common::{
     self, ANY_ROLE, Cab, Pager, Params, found, json_script, not_allowed, not_found, path, pick, places_value, posted_lines,
     render, say, server_error, to_int,
 };
+use super::filters::group;
 use super::home::{transfer_rows, user_names};
 use crate::domain::access::{self, can_act_for};
-use crate::domain::stock::{self as services, Quantities};
+use crate::domain::stock::{self as services, Problems, Quantities};
 use crate::error::{AppError, AppResult};
 use crate::models::{
     Adjustment, AdjustmentItem, Location, Product, Receipt, ReceiptItem, Supplier, Transfer, TransferItem, User, adjustment_kind,
-    role, transfer_status,
+    role, transfer_problem, transfer_settled, transfer_status,
 };
 use crate::schema::{
     catalog_product, companies_location, companies_location_warehouses as links, stock_adjustment, stock_adjustmentitem,
@@ -373,7 +374,13 @@ pub async fn transfers(mut web: Web, body: Bytes) -> Response {
                 .limit(common::PAGE_SIZE)
                 .select(Transfer::as_select())
                 .load(conn)?;
-            let rows = transfer_rows(conn, items)?;
+            let mut rows = transfer_rows(conn, items)?;
+            // Недостачи без решения склада: одним запросом на всю страницу.
+            let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
+            let found = services::discrepancies(conn, &ids)?;
+            for row in &mut rows {
+                row.unsettled = found.get(&row.id).map_or(0, |counts| counts.unsettled);
+            }
             let statuses: Vec<StatusTab> = transfer_status::ALL
                 .iter()
                 .map(|(value, label)| StatusTab { value, label, count: counts.get(*value).copied().unwrap_or(0) })
@@ -586,9 +593,21 @@ struct TransferItemRow {
     available: Decimal,
     /// Есть меньше, чем заказано (подсветка).
     short: bool,
-    shortage: Decimal,
-    has_shortage: bool,
+    /// Принято меньше без отметки: документ приняли до проверки поставки, решать по нему нечего.
+    old_shortage: bool,
     value: String,
+    /// Форма приёмки: отметка и комментарий строки (после ошибки — те, что прислали).
+    problem_value: String,
+    note_value: String,
+    /// Принятый документ: отметка получателя, разница с единицей («−2 шт»), решение отправителя.
+    problem: String,
+    problem_label: &'static str,
+    difference: String,
+    note: String,
+    settled_label: &'static str,
+    settled_by: String,
+    settled_at: Option<Moment>,
+    unsettled: bool,
 }
 
 #[derive(Serialize, Default)]
@@ -597,6 +616,55 @@ struct Can {
     reject: bool,
     receive: bool,
     cancel: bool,
+    /// Решить по недостаче: отправитель принятого документа.
+    settle: bool,
+}
+
+/// Принято минус отгружено для таблицы: «−2 шт», «+0,5 кг»; пусто, если сошлось.
+fn difference_text(item: &TransferItem, unit: &str) -> String {
+    let diff = item.difference();
+    if diff.is_zero() {
+        return String::new();
+    }
+    let sign = if diff > Decimal::ZERO { "+" } else { "" };
+    format!("{sign}{} {unit}", group(diff, 3))
+}
+
+/// Сообщение после приёмки: при расхождениях получатель сразу видит, что будет дальше.
+fn received_message(conn: &mut PgConnection, pk: i64, source: &Location, target: &Location) -> AppResult<String> {
+    let found = services::discrepancies(conn, &[pk])?.remove(&pk).unwrap_or_default();
+    Ok(if found.unsettled > 0 {
+        format!("Принято с расхождениями, товар на остатке «{}». Что делать с недостачей, решит «{}».", target.name, source.name)
+    } else if found.problems > 0 {
+        format!("Принято, товар на остатке «{}». Лишнее снято с остатка «{}».", target.name, source.name)
+    } else {
+        format!("Принято, товар на остатке «{}».", target.name)
+    })
+}
+
+/// Решение отправителя по строке с недостачей. Ошибки (уже решено с другого входа, строка без
+/// недостачи) возвращают на документ с причиной, как устаревшие кнопки приёмки и отгрузки.
+fn settle_work(
+    conn: &mut PgConnection,
+    user: &User,
+    transfer: &Transfer,
+    source: &Location,
+    post: &Params,
+) -> AppResult<Outcome> {
+    let to = path("transfers_detail", &[&transfer.id]);
+    let how = post.text("how");
+    let item = match services::settle_transfer_item(conn, user, transfer.id, to_int(post.get("item")), how) {
+        Ok(item) => item,
+        Err(AppError::Op(message)) => return Ok(Outcome::Failed { message, to }),
+        Err(e) => return Err(e),
+    };
+    let name: String = catalog_product::table.find(item.product_id).select(catalog_product::name).first(conn)?;
+    let message = if how == transfer_settled::RETURNED {
+        format!("«{name}»: недостача вернулась на остаток «{}».", source.name)
+    } else {
+        format!("«{name}»: недостача списана как потеря.")
+    };
+    Ok(Outcome::Done { message, to })
 }
 
 pub async fn transfer_detail(mut web: Web, Path(pk): Path<String>, body: Bytes) -> Response {
@@ -627,11 +695,22 @@ fn transfer_work(conn: &mut PgConnection, user: &User, pk: i64, post: &Params, i
         reject: requested_status && from_us,
         receive: shipped_status && to_us,
         cancel: (requested_status && to_us) || (shipped_status && from_us),
+        settle: transfer.status == transfer_status::RECEIVED && from_us,
     };
     let mut posted: HashMap<String, String> = HashMap::new();
+    let mut posted_problems: HashMap<String, String> = HashMap::new();
+    let mut posted_notes: HashMap<String, String> = HashMap::new();
     let mut error = None;
     if is_post {
         let action = post.get("action").unwrap_or_default();
+        if action == "settle" {
+            // Недостачу решает только отправитель; у получателя таких кнопок нет, поэтому 404,
+            // как у других чужих действий.
+            if !from_us {
+                return Ok(Outcome::Missing);
+            }
+            return settle_work(conn, user, &transfer, &source, post);
+        }
         let allowed = match action {
             "ship" => can.ship,
             "reject" => can.reject,
@@ -660,15 +739,29 @@ fn transfer_work(conn: &mut PgConnection, user: &User, pk: i64, post: &Params, i
         for (key, value) in post.items() {
             if let Some(id) = key.strip_prefix("qty_") {
                 posted.insert(id.to_string(), value.to_string());
+            } else if let Some(id) = key.strip_prefix("problem_") {
+                posted_problems.insert(id.to_string(), value.to_string());
+            } else if let Some(id) = key.strip_prefix("note_") {
+                posted_notes.insert(id.to_string(), value.to_string());
             }
         }
         let quantities: Quantities = posted.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+        // Отметки строк в том же виде, что присылает программа. «—» (пусто): расхождение
+        // определит количество, как у старых касс.
+        let mut problems = Problems::new();
+        for id in posted_problems.keys().chain(posted_notes.keys()) {
+            let kind = posted_problems.get(id).map_or("", String::as_str);
+            let note = posted_notes.get(id).map_or("", String::as_str);
+            problems.insert(id.clone(), json!({"kind": kind, "note": note}));
+        }
         let to = path("transfers_detail", &[&pk]);
         let result = match action {
             "ship" => services::ship_transfer(conn, user, pk, Some(&quantities))
                 .map(|_| "Отгружено. Магазин подтвердит приёмку.".to_string()),
-            "receive" => services::receive_transfer(conn, user, pk, Some(&quantities))
-                .map(|_| format!("Принято, товар на остатке «{}».", target.name)),
+            "receive" => {
+                services::receive_transfer_checked(conn, user, pk, Some(&quantities), Some(&problems), post.text("receive_note"))
+                    .and_then(|_| received_message(conn, pk, &source, &target))
+            }
             "reject" => services::reject_transfer(conn, user, pk, post.text("reason")).map(|_| "Заявка отклонена.".to_string()),
             _ => services::cancel_transfer(conn, user, pk).map(|_| "Документ отменён.".to_string()),
         };
@@ -696,6 +789,15 @@ fn transfer_work(conn: &mut PgConnection, user: &User, pk: i64, post: &Params, i
     } else {
         HashMap::new()
     };
+    let authors = user_names(
+        conn,
+        [transfer.created_by_id, transfer.shipped_by_id, transfer.received_by_id]
+            .into_iter()
+            .chain(items.iter().map(|(item, _)| item.settled_by_id))
+            .flatten()
+            .collect(),
+    )?;
+    let name = |id: Option<i64>| id.and_then(|id| authors.get(&id).cloned()).unwrap_or_default();
     let rows: Vec<TransferItemRow> = items
         .iter()
         .map(|(item, product)| {
@@ -710,7 +812,7 @@ fn transfer_work(conn: &mut PgConnection, user: &User, pk: i64, post: &Params, i
                 Some(value) if value.is_zero() => "0".into(),
                 Some(value) => crate::num::fmt(value),
             };
-            let shortage = item.shortage();
+            let key = item.id.to_string();
             TransferItemRow {
                 id: item.id,
                 product: product.name.clone(),
@@ -721,19 +823,25 @@ fn transfer_work(conn: &mut PgConnection, user: &User, pk: i64, post: &Params, i
                 received_qty: item.received_qty,
                 available: have,
                 short: item.requested_qty.is_some_and(|wanted| have < wanted),
-                has_shortage: !shortage.is_zero(),
-                shortage,
-                value: posted.get(&item.id.to_string()).cloned().unwrap_or(shown),
+                old_shortage: item.problem.is_empty() && !item.shortage().is_zero(),
+                value: posted.get(&key).cloned().unwrap_or(shown),
+                problem_value: posted_problems.get(&key).cloned().unwrap_or_default(),
+                note_value: posted_notes.get(&key).cloned().unwrap_or_default(),
+                problem: item.problem.clone(),
+                problem_label: item.problem_label(),
+                difference: difference_text(item, product.unit_label()),
+                note: item.note.clone(),
+                settled_label: item.settled_label(),
+                settled_by: name(item.settled_by_id),
+                settled_at: item.settled_at,
+                unsettled: item.is_unsettled(),
             }
         })
         .collect();
-    let authors = user_names(
-        conn,
-        [transfer.created_by_id, transfer.shipped_by_id, transfer.received_by_id].into_iter().flatten().collect(),
-    )?;
-    let name = |id: Option<i64>| id.and_then(|id| authors.get(&id).cloned()).unwrap_or_default();
-    let has_shortage = rows.iter().any(|r| r.has_shortage);
     let requested = items.iter().any(|(i, _)| i.requested_qty.is_some());
+    // Столбцы проверки у принятого документа, если в нём есть что показать.
+    let checked = transfer.status == transfer_status::RECEIVED
+        && rows.iter().any(|r| !r.difference.is_empty() || !r.problem.is_empty() || !r.note.is_empty());
     Ok(Outcome::Page(minijinja::context! {
         transfer => minijinja::context! {
             id => transfer.id,
@@ -749,13 +857,18 @@ fn transfer_work(conn: &mut PgConnection, user: &User, pk: i64, post: &Params, i
             shipped_by => name(transfer.shipped_by_id),
             received_at => Value::from(Serde(&transfer.received_at)),
             received_by => name(transfer.received_by_id),
+            receive_note => transfer.receive_note.clone(),
             comment => transfer.comment.clone(),
             reject_reason => transfer.reject_reason.clone(),
         },
         items => Value::from(Serde(&rows)),
         can => Value::from(Serde(&can)),
         error => error,
-        has_shortage => has_shortage,
+        problems => Value::from(Serde(transfer_problem::ALL)),
+        receive_note => post.text("receive_note"),
+        checked => checked,
+        unsettled => rows.iter().any(|r| r.unsettled),
+        old_shortage => rows.iter().any(|r| r.old_shortage),
         requested => requested,
     }))
 }
@@ -772,6 +885,8 @@ struct AdjustmentRow {
     lines: i64,
     created_at: Moment,
     created_by: String,
+    /// Менеджер, который подтвердил изменение в программе продавца.
+    approved_by: String,
 }
 
 pub async fn adjustments(mut web: Web, body: Bytes) -> Response {
@@ -804,18 +919,19 @@ pub async fn adjustments(mut web: Web, body: Bytes) -> Response {
                 .into_iter()
                 .collect();
             let names = place_names(conn, items.iter().map(|a| a.location_id).collect())?;
-            let authors = user_names(conn, items.iter().filter_map(|a| a.created_by_id).collect())?;
+            let authors = user_names(conn, items.iter().flat_map(|a| [a.created_by_id, a.approved_by_id]).flatten().collect())?;
             let rows: Vec<AdjustmentRow> = items
                 .iter()
                 .map(|a| AdjustmentRow {
                     id: a.id,
                     number: a.number,
-                    kind: adjustment_kind::label(&a.kind),
+                    kind: a.kind_label(),
                     location: names.get(&a.location_id).map(|p| p.name.clone()).unwrap_or_default(),
                     reason: a.reason.clone(),
                     lines: lines.get(&a.id).copied().unwrap_or(0),
                     created_at: a.created_at,
                     created_by: a.created_by_id.and_then(|id| authors.get(&id).cloned()).unwrap_or_default(),
+                    approved_by: a.approved_by_id.and_then(|id| authors.get(&id).cloned()).unwrap_or_default(),
                 })
                 .collect();
             Ok(Outcome::Page(minijinja::context! { page => Value::from(Serde(&pager.page(rows))) }))
@@ -825,7 +941,7 @@ pub async fn adjustments(mut web: Web, body: Bytes) -> Response {
 }
 
 pub async fn adjustment_new(mut web: Web, Path(kind): Path<String>, body: Bytes) -> Response {
-    if !matches!(kind.as_str(), adjustment_kind::WRITEOFF | adjustment_kind::COUNT) {
+    if !matches!(kind.as_str(), adjustment_kind::WRITEOFF | adjustment_kind::COUNT | adjustment_kind::ADD) {
         return not_found(&web);
     }
     let cab = match common::enter(&mut web, &body, "adjustments_new", ANY_ROLE).await {
@@ -923,16 +1039,17 @@ pub async fn adjustment_detail(mut web: Web, Path(pk): Path<String>, body: Bytes
                 })
                 .collect();
             let location = place_names(conn, vec![doc.location_id])?.remove(&doc.location_id).map(|p| p.name);
-            let author = user_names(conn, doc.created_by_id.into_iter().collect())?;
+            let author = user_names(conn, [doc.created_by_id, doc.approved_by_id].into_iter().flatten().collect())?;
             Ok(Outcome::Page(minijinja::context! {
                 doc => minijinja::context! {
                     id => doc.id,
                     number => doc.number,
-                    kind => adjustment_kind::label(&doc.kind),
+                    kind => doc.kind_label(),
                     location => location.unwrap_or_default(),
                     reason => doc.reason.clone(),
                     created_at => Value::from(Serde(&doc.created_at)),
                     created_by => doc.created_by_id.and_then(|id| author.get(&id).cloned()).unwrap_or_default(),
+                    approved_by => doc.approved_by_id.and_then(|id| author.get(&id).cloned()).unwrap_or_default(),
                 },
                 items => Value::from(Serde(&rows)),
             }))

@@ -16,9 +16,13 @@ function h(tag, props = {}, ...children) {
     else if (key === "value" || key === "checked") el[key] = value;
     else el.setAttribute(key, value === true ? "" : value);
   }
-  el.append(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
+  el.append(...shown(children));
   return el;
 }
+/** Дети для h() и put(): списки раскрываются, false, null и undefined пропускаются. */
+const shown = (children) => children.flat().filter((c) => c !== null && c !== undefined && c !== false);
+/** replaceChildren с теми же правилами, что у h(): пустые места не становятся текстом «null». */
+const put = (el, ...children) => el.replaceChildren(...shown(children));
 
 const format = (digits) => new Intl.NumberFormat("ru-RU", { maximumFractionDigits: digits });
 const moneyFormat = format(2);
@@ -135,12 +139,13 @@ $("upd").addEventListener("click", () => state.update && askUpdate(state.update)
 let state = {};
 let tab = "sale";
 const tabs = {
-  sale: drawSale, order: drawOrder, supply: drawSupply, history: drawHistory, settings: drawSettings,
-  receive: drawReceive, goods: drawGoods, docs: drawDocs,
+  sale: drawSale, order: drawOrder, supply: drawSupply, goods: drawGoods, history: drawHistory, settings: drawSettings,
+  receive: drawReceive, docs: drawDocs,
 };
 // Одна программа: что показать, решает вход. Магазин работает кассой, склад принимает товар.
+// Экран товаров у обоих один, у склада вкладка по-прежнему называется «Остатки».
 const TABS = {
-  store: [["sale", "Касса"], ["order", "Заказ со склада"], ["supply", "Поставки"], ["history", "Чеки"], ["settings", "Настройки"]],
+  store: [["sale", "Касса"], ["order", "Заказ со склада"], ["supply", "Поставки"], ["goods", "Товары"], ["history", "Чеки"], ["settings", "Настройки"]],
   warehouse: [["receive", "Приход"], ["goods", "Остатки"], ["docs", "Приходы"], ["settings", "Настройки"]],
 };
 const isWarehouse = () => state.role === "warehouse";
@@ -178,7 +183,8 @@ async function refresh() {
   }
 }
 
-function show(name) {
+/** Открывает вкладку; args уходят её экрану (например, какую поставку выбрать). */
+function show(name, ...args) {
   tab = name;
   // Старый экран убираем сразу: нажатие не должно попасть в уже закрытую вкладку.
   screen.replaceChildren();
@@ -186,7 +192,7 @@ function show(name) {
     if (button.dataset.tab === name) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
-  Promise.resolve(tabs[name]()).catch(fail);
+  Promise.resolve(tabs[name](...args)).catch(fail);
 }
 $("tabs").addEventListener("click", (e) => e.target.dataset.tab && show(e.target.dataset.tab));
 $("net").addEventListener("click", (e) =>
@@ -644,7 +650,7 @@ async function drawOrder() {
       draft.items.clear();
       draft.uuid = crypto.randomUUID();
       toast(`Заявка №${sent.number} отправлена на склад`);
-      show("supply");
+      show("supply", sent.id);
     }) }, "Отправить заявку");
     chosen.replaceChildren(h("h2", {}, "Заявка"), items.length
       ? h("div", { class: "form" }, h("table", {}, h("tbody", {}, items.map((i) => h("tr", {}, h("td", {}, i.name),
@@ -664,51 +670,579 @@ async function drawOrder() {
 
 // --- Поставки ---
 
-async function drawSupply(selected) {
+/**
+ * Что открыто во вкладке поставок: выбранная поставка, идущая проверка и как дописать её
+ * отложенное сохранение (flush), прежде чем открыть проверку снова.
+ */
+const supply = { selected: null, checking: null, flush: null };
+/** Отметки расхождения, как на сервере. Меньше отгруженного: недостача, брак или не тот товар. */
+const PROBLEMS = { short: "Недостача", damaged: "Брак", wrong: "Не тот товар", extra: "Лишнее" };
+const LESS = ["short", "damaged", "wrong"];
+/** Количество с сервера («2.500») в тысячных; пусто считается нулём. */
+const milli = (text) => parse(text ?? "0", 3) ?? 0;
+/** Разница со знаком: «−2 шт», «+0,5 кг». */
+const signed = (diff, unit) => `${diff < 0 ? "−" : "+"}${qty(Math.abs(diff))} ${unit}`;
+/** «1 строку», «2 строки», «5 строк». */
+function plural(n, one, few, many) {
+  const [last, two] = [n % 10, n % 100];
+  return last === 1 && two !== 11 ? one : last >= 2 && last <= 4 && (two < 12 || two > 14) ? few : many;
+}
+
+/** Строки списка с клавиатуры: Enter открывает, стрелки переходят к соседней (follow: сразу открывают её). */
+const rowKeys = (follow, above) => (e) => {
+  if (e.key === "Enter") { e.preventDefault(); return e.currentTarget.click(); }
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  e.preventDefault();
+  const next = e.key === "ArrowDown" ? e.currentTarget.nextElementSibling : e.currentTarget.previousElementSibling;
+  if (!next) return e.key === "ArrowUp" && above?.();
+  next.focus();
+  if (follow) next.click();
+};
+
+/**
+ * Заявки и поставки магазина. Приехавшая поставка открывается проверкой.
+ * auto: сразу открыть поставку, которая ждёт приёмки (при входе во вкладку).
+ */
+async function drawSupply(selected, auto = true) {
+  supply.checking = null;
   screen.replaceChildren(h("div", { class: "blank" }, h("p", {}, "Загружаю…")));
   let list;
   try {
     list = (await invoke("transfers")).transfers;
   } catch (error) {
-    if (tab === "supply") screen.replaceChildren(h("div", { class: "blank" }, h("p", {}, `${error}. Поставки можно принять, когда появится интернет.`), h("button", { class: "btn", type: "button", onclick: () => drawSupply() }, "Попробовать ещё раз")));
+    if (tab === "supply") screen.replaceChildren(h("div", { class: "blank" }, h("p", {}, `${error}. Поставки можно принять, когда появится интернет.`), h("button", { class: "btn", type: "button", onclick: () => drawSupply(selected, auto) }, "Попробовать ещё раз")));
     return;
   } finally {
     refresh();
   }
   if (tab !== "supply") return;
-  const details = h("section");
-  const open = (t) => {
-    const can = t.incoming && t.status === "shipped";
-    const fields = new Map();
-    const value = (v) => (v === null ? "" : qtyFormat.format(v));
-    const act = (button, command, args) => busy(button, async () => { const done = await invoke(command, args); toast(command === "receive" ? "Товар принят на остаток" : "Заявка отменена"); drawSupply(done.id); });
-    const receive = h("button", { class: "btn primary", type: "button", onclick: () => {
-      const quantities = {};
-      for (const [id, field] of fields) {
-        quantities[id] = parse(field.value, 3);
-        if (quantities[id] === null) return toast("Проверьте количество", true);
-      }
-      act(receive, "receive", { id: t.id, quantities });
-    } }, "Принять товар");
-    const cancel = h("button", { class: "btn", type: "button", onclick: () => act(cancel, "cancel_transfer", { id: t.id }) }, "Отменить заявку");
-    details.replaceChildren(
-      h("h2", {}, `№${t.number} `, h("span", { class: `tag ${t.status}` }, t.status_label)),
-      h("dl", { class: "facts" }, h("dt", {}, t.incoming ? "Откуда" : "Куда"), h("dd", {}, t.partner), h("dt", {}, "Создано"), h("dd", {}, time(t.created_at)),
-        ...(t.comment ? [h("dt", {}, "Комментарий"), h("dd", {}, t.comment)] : []), ...(t.reject_reason ? [h("dt", {}, "Причина отказа"), h("dd", {}, t.reject_reason)] : [])),
-      h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Товар"), h("th", { class: "num" }, "Заказано"), h("th", { class: "num" }, "Отгружено"), h("th", { class: "num" }, can ? "Приехало" : "Принято"))),
-        h("tbody", {}, t.items.map((i) => {
-          const field = can && h("input", { class: "qty", inputmode: "decimal", value: value(i.shipped), "aria-label": `Приехало: ${i.name}`, onfocus: (e) => e.target.select() });
-          if (field) fields.set(i.id, field);
-          return h("tr", {}, h("td", {}, i.name, h("small", {}, i.unit)), h("td", { class: "num" }, value(i.requested)), h("td", { class: "num" }, value(i.shipped)), h("td", { class: "num" }, field || value(i.received)));
-        }))),
-      h("div", { class: "row", style: "margin-top:var(--space-md)" }, can && receive, can && h("span", { class: "muted" }, "Исправьте количество, если приехало меньше."), t.incoming && t.status === "requested" && cancel));
-  };
-  const rows = list.map((t) => h("tr", { class: "pick", tabindex: "0", onkeydown: (e) => e.key === "Enter" && e.currentTarget.click(), onclick: (e) => { rows.forEach((r) => r.classList.toggle("on", r === e.currentTarget)); open(t); } },
-    h("td", {}, `№${t.number}`), h("td", {}, h("span", { class: `tag ${t.status}` }, t.status_label)), h("td", {}, t.partner), h("td", { class: "num muted" }, time(t.created_at))));
   if (!list.length) return screen.replaceChildren(h("div", { class: "blank" }, h("p", {}, "Заявок и поставок ещё не было."), h("button", { class: "btn", type: "button", onclick: () => show("order") }, "Заказать со склада")));
-  screen.replaceChildren(h("div", { class: "split" }, h("section", {}, h("table", {}, h("tbody", {}, rows))), details));
-  const index = Math.max(list.findIndex((t) => (selected ? t.id === selected : t.incoming && t.status === "shipped")), 0);
-  rows[index].click();
+  const details = h("section");
+  const waits = (t) => t.incoming && t.status === "shipped";
+  const rows = list.map((t) => h("tr", {
+    class: "pick", tabindex: "0", onkeydown: rowKeys(false),
+    onclick: (e) => {
+      rows.forEach((r) => r.classList.toggle("on", r === e.currentTarget));
+      supply.selected = t.id;
+      if (waits(t)) openCheck(t).catch(fail);
+      else drawTransfer(details, t);
+    } },
+    h("td", {}, `№${t.number}`, h("small", {}, time(t.created_at))),
+    h("td", {}, t.partner),
+    h("td", {}, h("span", { class: `tag ${t.status}` }, t.status_label), t.unsettled > 0 && h("span", { class: "tag error" }, "Есть расхождения"))));
+  screen.replaceChildren(h("div", { class: "split wide" }, h("section", {}, h("table", {}, h("tbody", {}, rows))), details));
+  const index = Math.max(selected ? list.findIndex((t) => t.id === selected) : list.findIndex(waits), 0);
+  // Вернулись из проверки: открыть её снова значило бы не выпустить кассира из неё.
+  if (!auto && waits(list[index])) {
+    rows[index].classList.add("on");
+    supply.selected = list[index].id;
+    details.replaceChildren(h("div", { class: "blank" }, h("p", {}, "Поставка ждёт проверки. Нажмите на неё, чтобы начать или продолжить: посчитанное хранится на этом компьютере.")));
+  } else rows[index].click();
+  rows[index].focus();
+}
+
+/** Поставка, которую уже не проверяют: заявка, принятая (с расхождениями), отменённая. */
+function drawTransfer(details, t) {
+  const amount = (v) => (v === null || v === undefined ? "" : qtyFormat.format(v));
+  const received = t.status === "received";
+  const cancel = h("button", { class: "btn", type: "button", onclick: () => busy(cancel, async () => {
+    const done = await invoke("cancel_transfer", { id: t.id });
+    toast("Заявка отменена");
+    drawSupply(done.id);
+  }) }, "Отменить заявку");
+  // Недостачу решает отправитель: склад или, если отправлял магазин, компания в кабинете.
+  const decision = (i) => i.settled_label || (LESS.includes(i.problem) && !i.settled
+    ? h("span", { class: "tag requested" }, t.incoming ? "ждёт решения склада" : "ждёт решения в кабинете")
+    : "");
+  const head = received
+    ? [h("th", {}, "Товар"), h("th", { class: "num" }, "Отгружено"), h("th", { class: "num" }, "Принято"), h("th", {}, "Расхождение"), h("th", {}, "Комментарий"), h("th", {}, t.incoming ? "Решение склада" : "Решение")]
+    : [h("th", {}, "Товар"), h("th", { class: "num" }, "Заказано"), h("th", { class: "num" }, "Отгружено"), h("th", { class: "num" }, "Принято")];
+  const line = (i) => {
+    if (!received) return h("tr", {}, h("td", {}, i.name, h("small", {}, i.unit)), h("td", { class: "num" }, amount(i.requested)), h("td", { class: "num" }, amount(i.shipped)), h("td", { class: "num" }, amount(i.received)));
+    const diff = milli(i.received) - milli(i.shipped);
+    return h("tr", {},
+      h("td", {}, i.name, h("small", {}, i.unit)),
+      h("td", { class: "num" }, amount(i.shipped)),
+      h("td", { class: "num" }, amount(i.received)),
+      h("td", {}, i.problem_label || "", diff ? h("small", { class: diff < 0 ? "minus" : "more" }, signed(diff, i.unit)) : null),
+      h("td", {}, i.note || ""),
+      h("td", {}, decision(i)));
+  };
+  put(details,
+    h("h2", {}, `№${t.number} `, h("span", { class: `tag ${t.status}` }, t.status_label), t.unsettled > 0 && h("span", { class: "tag error" }, "Есть расхождения")),
+    h("dl", { class: "facts" }, h("dt", {}, t.incoming ? "Откуда" : "Куда"), h("dd", {}, t.partner), h("dt", {}, "Создано"), h("dd", {}, time(t.created_at)),
+      ...(t.comment ? [h("dt", {}, "Комментарий"), h("dd", {}, t.comment)] : []), ...(t.reject_reason ? [h("dt", {}, "Причина отказа"), h("dd", {}, t.reject_reason)] : []),
+      ...(t.receive_note ? [h("dt", {}, "Комментарий к приёмке"), h("dd", {}, t.receive_note)] : [])),
+    h("table", {}, h("thead", {}, h("tr", {}, head)), h("tbody", {}, t.items.map(line))),
+    t.incoming && t.unsettled > 0 ? h("p", { class: "muted", style: "margin-top:var(--space-md)" }, "Склад решит, что делать с недостачей: вернуть товар себе на остаток или списать как потерю.") : null,
+    t.incoming && t.status === "requested" ? h("div", { class: "row", style: "margin-top:var(--space-md)" }, cancel) : null);
+}
+
+/** Приехавшая поставка: проверка с того места, где остановились. */
+async function openCheck(t) {
+  // Ушли из проверки и сразу вернулись: сначала дописываем то, что ещё не сохранилось.
+  await supply.flush?.();
+  const saved = await invoke("supply_check", { id: t.id }).catch(() => null);
+  if (tab !== "supply" || supply.selected !== t.id) return;
+  drawCheck(t, saved);
+}
+
+/**
+ * Проверка поставки перед приёмкой. Кассир считает товар сканером («3*» перед кодом — сразу три)
+ * или вводит количество руками. «Принять» — сколько годного товара кладут на остаток; если не
+ * сходится с отгруженным, выбирают почему. Ход проверки сохраняется на компьютере.
+ */
+function drawCheck(t, saved) {
+  supply.checking = t.id;
+  const marks = new Set(Array.isArray(saved?.marks) ? saved.marks : []);
+  const input = h("input", { id: "scan", type: "search", autocomplete: "off", spellcheck: "false", placeholder: "Сканируйте товар из поставки, чтобы посчитать", "aria-label": "Товар из поставки" });
+  const note = h("input", { maxlength: 300, autocomplete: "off", value: typeof saved?.note === "string" ? saved.note : "", "aria-label": "Комментарий к приёмке" });
+  const progress = h("p", { role: "status" });
+  const rest = h("button", { class: "btn wide", type: "button" }, "Остальное сходится");
+  const accept = h("button", { id: "accept", class: "btn primary huge", type: "button" }, "Принять товар");
+  let timer;
+  let saving = Promise.resolve();
+  /** Есть несохранённые перемены; после приёмки (closed) проверку больше не пишем. */
+  let dirty = false;
+  let closed = false;
+
+  const data = () => ({
+    lines: Object.fromEntries(lines.map((l) => [l.item.id, { qty: l.got, kind: l.kind, note: l.comment.value }])),
+    note: note.value,
+    marks: [...marks],
+  });
+  /** Сохраняет сразу, если есть что. Записи идут по очереди: старая не перезапишет новую. */
+  const saveNow = () => {
+    clearTimeout(timer);
+    if (closed || !dirty) return saving;
+    dirty = false;
+    const snapshot = data();
+    saving = saving.then(() => invoke("supply_check_save", { id: t.id, data: snapshot })).catch(fail);
+    return saving;
+  };
+  const save = () => { dirty = true; clearTimeout(timer); timer = setTimeout(saveNow, 500); };
+  supply.flush = saveNow;
+
+  const count = () => {
+    const done = lines.filter((l) => l.got !== null && !l.bad);
+    const off = done.filter((l) => l.got !== l.shipped).length;
+    progress.textContent = `Проверено ${done.length} из ${lines.length} · расхождений: ${off}`;
+    accept.disabled = done.length < lines.length;
+    rest.disabled = !lines.some((l) => l.got === null && !l.bad);
+  };
+  const drawProblem = (line) => {
+    if (line.got === null) return line.cell.replaceChildren();
+    const diff = line.got - line.shipped;
+    if (!diff) return line.cell.replaceChildren(h("span", { class: "muted" }, "сходится"));
+    const shown = h("span", { class: diff < 0 ? "minus" : "more" }, signed(diff, line.item.unit));
+    if (diff > 0) return line.cell.replaceChildren(h("span", { class: "diff" }, PROBLEMS.extra, shown));
+    const choice = h("select", {
+      "aria-label": `Расхождение: ${line.item.name}`,
+      onchange: (e) => { line.kind = line.less = e.target.value; count(); save(); saveNow(); },
+    }, LESS.map((kind) => h("option", { value: kind, selected: kind === line.kind }, PROBLEMS[kind])));
+    line.cell.replaceChildren(h("span", { class: "diff" }, choice, shown));
+  };
+  /** Меньше отгруженного — выбранная отметка (сначала недостача), больше — лишнее. */
+  const changed = (line) => {
+    if (line.got !== null) {
+      const diff = line.got - line.shipped;
+      line.kind = diff < 0 ? line.less : diff > 0 ? "extra" : "";
+    }
+    drawProblem(line);
+    count();
+    save();
+  };
+  const take = (line, value) => {
+    line.got = value;
+    line.bad = false;
+    line.field.value = qty(value);
+    line.field.removeAttribute("aria-invalid");
+    changed(line);
+  };
+  /** Количество руками. Пустое поле — строку ещё не проверили. */
+  const typed = (line) => {
+    const text = line.field.value.trim();
+    const value = text ? parse(text, 3) : null;
+    // Длинное число — штрихкод, который сканер напечатал в строку: количество не трогаем.
+    const code = /^\d{8,}$/.test(text);
+    line.bad = code || (!!text && (value === null || (line.item.whole === true && value % 1000 !== 0)));
+    if (!code) line.got = line.bad ? null : value;
+    if (line.bad) line.field.setAttribute("aria-invalid", "true");
+    else line.field.removeAttribute("aria-invalid");
+    changed(line);
+  };
+  const next = (line) => lines[lines.indexOf(line) + 1];
+
+  const lines = t.items.map((i) => {
+    const was = saved?.lines?.[i.id] || {};
+    const line = { item: i, shipped: milli(i.shipped), got: Number.isInteger(was.qty) && was.qty >= 0 ? was.qty : null, less: LESS.includes(was.kind) ? was.kind : "short", kind: "", bad: false, cell: h("td") };
+    if (line.got !== null) line.kind = line.got < line.shipped ? line.less : line.got > line.shipped ? "extra" : "";
+    line.field = h("input", {
+      class: "qty", inputmode: "decimal", autocomplete: "off", placeholder: "—", value: line.got === null ? "" : qty(line.got), "aria-label": `Принять: ${i.name}`,
+      onfocus: (e) => e.target.select(),
+      oninput: () => typed(line),
+      onchange: () => saveNow(),
+      onkeydown: (e) => {
+        if (e.key === "Escape") return input.focus();
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        const text = line.field.value.trim();
+        if (/^\d{8,}$/.test(text)) {
+          line.field.value = line.got === null ? "" : qty(line.got);
+          typed(line);
+          input.focus();
+          return scanned(text);
+        }
+        (next(line)?.field ?? input).focus();
+      },
+    });
+    // Enter на «Сходится» переходит к следующей строке: всю поставку можно пройти с клавиатуры.
+    line.same = h("button", { class: "btn small", type: "button", onclick: () => {
+      take(line, line.shipped);
+      (next(line)?.same ?? (accept.disabled ? input : accept)).focus();
+    } }, "Сходится");
+    line.comment = h("input", {
+      class: "note", maxlength: 300, autocomplete: "off", value: typeof was.note === "string" ? was.note : "", "aria-label": `Комментарий: ${i.name}`,
+      oninput: () => save(),
+      onchange: () => saveNow(),
+      onkeydown: (e) => {
+        if (e.key === "Escape") return input.focus();
+        if (e.key === "Enter") { e.preventDefault(); (next(line)?.field ?? input).focus(); }
+      },
+    });
+    line.row = h("tr", {},
+      h("td", {}, i.name, h("small", {}, i.unit)),
+      h("td", { class: "num" }, qty(line.shipped)),
+      h("td", { class: "num" }, h("span", { class: "take" }, line.field, line.same)),
+      line.cell,
+      h("td", {}, line.comment));
+    return line;
+  });
+
+  /** Скан или название товара: строка поставки получает ещё amount (без него — одну штуку). */
+  const scanned = async (text, amount = 0) => {
+    let found;
+    try {
+      found = await invoke("scan", { code: fixLayout(text) });
+    } catch (error) {
+      return fail(error);
+    }
+    if (tab !== "supply" || supply.checking !== t.id) return;
+    let line;
+    let whole;
+    if (found) {
+      const same = lines.filter((l) => l.item.product === found.product.id);
+      if (!same.length) return toast(`${found.product.name}: этого товара нет в поставке`, true);
+      line = same.find((l) => l.got === null || l.got < l.shipped) || same[0];
+      whole = found.product.whole;
+      if (found.mark) {
+        // Код маркировки один на штуку: тот же код второй раз не считается.
+        if (marks.has(found.mark)) return toast("Этот код маркировки уже посчитан", true);
+        marks.add(found.mark);
+        amount = 1000;
+      }
+    } else {
+      // Товар без штрихкода находят по названию среди строк поставки.
+      const words = text.toLowerCase().split(/\s+/);
+      const like = lines.filter((l) => words.every((w) => l.item.name.toLowerCase().includes(w)));
+      if (like.length !== 1) return toast(like.length ? `«${text}»: подходит несколько товаров, уточните` : `Не найдено: ${text}`, true);
+      line = like[0];
+      whole = line.item.whole !== false;
+    }
+    line.row.scrollIntoView({ block: "nearest" });
+    // Весовой товар взвешивают: курсор встаёт в его строку.
+    if (!amount && !whole) return line.field.focus();
+    const add = amount || 1000;
+    if (whole && add % 1000) return toast(`«${line.item.name}» считается целыми: ${line.item.unit}`, true);
+    const before = line.got ?? 0;
+    take(line, before + add);
+    line.row.classList.remove("hit");
+    void line.row.offsetWidth;
+    line.row.classList.add("hit");
+    if (before <= line.shipped && line.got > line.shipped) toast(`${line.item.name}: уже больше, чем отгружено`, true);
+  };
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { input.value = ""; return; }
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    // «3*код» считает сразу три, как на кассе.
+    const match = /^(\d+(?:[.,]\d+)?)\*(.*)$/.exec(input.value.trim());
+    const amount = match ? parse(match[1], 3) || 1000 : 0;
+    const text = (match ? match[2] : input.value).trim();
+    // Сканер может прочитать следующий товар раньше ответа, поэтому поле чистим сразу.
+    input.value = "";
+    if (text) scanned(text, amount);
+  });
+  note.addEventListener("input", save);
+  note.addEventListener("change", () => saveNow());
+
+  rest.addEventListener("click", () => {
+    const empty = lines.filter((l) => l.got === null && !l.bad);
+    if (!empty.length) return;
+    const n = empty.length;
+    openDialog(h("div", { class: "form" },
+      h("h2", {}, `Отметить ${n} ${plural(n, "непроверенную строку", "непроверенные строки", "непроверенных строк")} как «сходится»?`),
+      h("p", { class: "muted" }, "В них встанет столько, сколько отгрузил склад."),
+      h("div", { class: "row" },
+        h("button", { class: "btn primary", type: "button", autofocus: true, onclick: () => { empty.forEach((l) => take(l, l.shipped)); saveNow(); dialog.close(); } }, "Отметить"),
+        h("button", { class: "btn", type: "button", onclick: () => dialog.close() }, "Отмена"))));
+  });
+
+  const send = async () => {
+    const quantities = {};
+    const problems = {};
+    for (const l of lines) {
+      quantities[l.item.id] = l.got;
+      const kind = l.got === l.shipped ? "" : l.kind;
+      const memo = l.comment.value.trim();
+      if (kind || memo) problems[l.item.id] = { kind, note: memo };
+    }
+    // Отложенное сохранение не должно прийти после того, как приёмка сотрёт проверку.
+    clearTimeout(timer);
+    closed = true;
+    await saving;
+    try {
+      const done = await invoke("receive", { id: t.id, quantities, problems, note: note.value });
+      if (dialog.open) dialog.close();
+      supply.checking = null;
+      toast(Object.values(problems).some((p) => p.kind) ? "Товар принят, расхождения ушли складу" : "Товар принят на остаток");
+      drawSupply(done.id);
+    } catch (error) {
+      closed = false;
+      saveNow();
+      throw error;
+    }
+  };
+  accept.addEventListener("click", () => {
+    if (lines.some((l) => l.got === null || l.bad)) return toast("Сначала проверьте все строки", true);
+    const off = lines.filter((l) => l.got !== l.shipped);
+    if (!off.length) return busy(accept, send);
+    openDialog(h("div", { class: "form" },
+      h("h2", {}, "Принять с расхождениями?"),
+      h("ul", { class: "problems" }, off.map((l) => h("li", {}, `${PROBLEMS[l.kind]}: ${l.item.name} — ${qty(Math.abs(l.got - l.shipped))} ${l.item.unit}`))),
+      h("p", { class: "muted" }, "Склад увидит расхождения и решит, что с ними делать."),
+      h("div", { class: "row" },
+        h("button", { class: "btn primary", type: "button", autofocus: true, onclick: (e) => busy(e.currentTarget, () => send().catch((error) => { dialog.close(); throw error; })) }, "Принять с расхождениями"),
+        h("button", { class: "btn", type: "button", onclick: () => dialog.close() }, "Вернуться к проверке"))));
+  });
+
+  const back = h("button", { class: "link", type: "button", onclick: () => busy(null, async () => {
+    await saveNow();
+    supply.checking = null;
+    await drawSupply(t.id, false);
+  }) }, "← Все поставки");
+  const restart = h("button", { class: "link", type: "button", onclick: () => openDialog(h("div", { class: "form" },
+    h("h2", {}, "Начать проверку заново?"),
+    h("p", {}, "Всё, что посчитали и отметили в этой поставке, сотрётся."),
+    h("div", { class: "row" },
+      h("button", { class: "btn primary", type: "button", autofocus: true, onclick: () => {
+        marks.clear();
+        note.value = "";
+        for (const l of lines) {
+          Object.assign(l, { got: null, bad: false, less: "short", kind: "" });
+          l.field.value = "";
+          l.field.removeAttribute("aria-invalid");
+          l.comment.value = "";
+          drawProblem(l);
+        }
+        count();
+        save();
+        saveNow();
+        dialog.close();
+      } }, "Начать заново"),
+      h("button", { class: "btn", type: "button", onclick: () => dialog.close() }, "Отмена")))) }, "Начать заново");
+
+  screen.replaceChildren(h("div", { class: "till inspect" },
+    h("div", { class: "left" },
+      h("div", { class: "head" }, back, h("h2", {}, `Проверка поставки №${t.number}`)),
+      h("div", { class: "finder" }, input),
+      h("p", { class: "muted" }, "«Принять» — сколько годного товара кладёте на остаток. Брак и чужой товар не считайте: если не сходится, выберите почему."),
+      h("div", { class: "list" }, h("table", {},
+        h("thead", {}, h("tr", {}, h("th", {}, "Товар"), h("th", { class: "num" }, "Отгружено"), h("th", { class: "num" }, "Принять"), h("th", {}, "Расхождение"), h("th", {}, "Комментарий"))),
+        h("tbody", {}, lines.map((l) => l.row))))),
+    h("aside", { class: "right" },
+      h("dl", { class: "facts" }, h("dt", {}, "Откуда"), h("dd", {}, t.partner), h("dt", {}, "Создано"), h("dd", {}, time(t.created_at)),
+        ...(t.comment ? [h("dt", {}, "Комментарий"), h("dd", {}, t.comment)] : [])),
+      progress,
+      rest,
+      h("label", { class: "field" }, h("span", {}, "Комментарий к приёмке"), note),
+      h("p", { class: "muted" }, "Посчитанное сохраняется на этом компьютере: можно прерваться и вернуться позже."),
+      h("div", { class: "due" }, accept, h("p", { class: "muted" }, "F9: принять, F2: к сканеру"), restart))));
+  lines.forEach((l) => drawProblem(l));
+  count();
+  input.focus();
+}
+
+// --- Товары ---
+
+/** Подсказки причин в окнах «Добавить» и «Списать»; можно написать и свою. */
+const REASONS = {
+  add: ["Нашёлся при пересчёте", "Вернули без чека", "Ошибка в приходе"],
+  writeoff: ["Брак", "Порча", "Истёк срок", "Недостача при пересчёте"],
+};
+
+/** Товары и остатки. Работает без связи, из базы на компьютере; менять остаток можно только на связи. */
+async function drawGoods() {
+  const shop = !isWarehouse();
+  const input = h("input", { id: "scan", type: "search", autocomplete: "off", spellcheck: "false", placeholder: "Название, артикул или штрихкод", "aria-label": "Поиск товара", onfocus: (e) => e.target.select() });
+  const body = h("tbody");
+  const more = h("p", { class: "muted", hidden: true }, "Показаны первые 60, уточните поиск");
+  const details = h("section", {}, h("div", { class: "blank" }, h("p", {}, "Выберите товар в списке или отсканируйте его.")));
+  let rows = [];
+  let shown = null;
+  /** По какому тексту показан список: стрелка вниз не должна открыть строку прежнего поиска. */
+  let listed = null;
+  let turn = 0;
+  let timer;
+
+  const open = async (id) => {
+    shown = id;
+    for (const r of rows) r.classList.toggle("on", r.dataset.id === String(id));
+    const card = await invoke("product_info", { id });
+    if (shown !== id || tab !== "goods") return;
+    // Остаток в строке списка тот же, что в карточке, и после изменения тоже.
+    const cell = rows.find((r) => r.dataset.id === String(id))?.lastElementChild;
+    if (cell) {
+      cell.textContent = `${qty(card.stock)} ${card.unit}`;
+      cell.className = "num " + (card.stock <= 0 ? "minus" : "");
+    }
+    drawCard(details, card, () => open(id).catch(fail));
+  };
+  const fill = (found) => {
+    rows = found.map((p) => h("tr", { class: "pick", tabindex: "0", "data-id": p.id, onkeydown: rowKeys(true, () => input.focus()), onclick: () => open(p.id).catch(fail) },
+      h("td", {}, p.name, p.sku ? h("small", {}, p.sku) : null),
+      shop && h("td", { class: "num" }, money(p.price)),
+      h("td", { class: "num " + (p.stock <= 0 ? "minus" : "") }, `${qty(p.stock)} ${p.unit}`)));
+    body.replaceChildren(...(rows.length ? rows : [h("tr", {}, h("td", { colspan: 3, class: "muted" }, "Ничего не нашлось"))]));
+    more.hidden = found.length < 60;
+    for (const r of rows) r.classList.toggle("on", r.dataset.id === String(shown));
+  };
+  const load = async () => {
+    const mine = ++turn;
+    const text = input.value;
+    const found = await invoke("search", { text });
+    if (mine !== turn || tab !== "goods") return false;
+    fill(found);
+    listed = text;
+    return true;
+  };
+  input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => load().catch(fail), 120); });
+  input.addEventListener("keydown", async (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      clearTimeout(timer);
+      if (listed !== input.value && !(await load().catch((error) => fail(error)))) return;
+      rows[0]?.focus();
+      return rows[0]?.click();
+    }
+    if (e.key === "Escape" && input.value) { input.value = ""; return load().catch(fail); }
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const text = input.value.trim();
+    if (!text) return;
+    clearTimeout(timer);
+    const mine = ++turn;
+    try {
+      // Штрихкод или артикул открывает свой товар, название — первый из найденных.
+      const found = await invoke("scan", { code: fixLayout(text) });
+      const list = found ? [found.product] : await invoke("search", { text });
+      if (mine !== turn || tab !== "goods") return;
+      fill(list);
+      listed = input.value;
+      if (!list.length) return toast(`Не найдено: ${text}`, true);
+      input.select();
+      await open(list[0].id);
+    } catch (error) { fail(error); }
+  });
+  screen.replaceChildren(h("div", { class: "split" },
+    h("section", {}, h("div", { class: "bar" }, input),
+      h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Товар"), shop && h("th", { class: "num" }, "Цена"), h("th", { class: "num" }, "Здесь"))), body), more),
+    details));
+  input.focus();
+  await load();
+}
+
+/** Карточка товара: что о нём знает компьютер и кнопки изменения остатка. */
+function drawCard(details, card, changed) {
+  const act = (kind, label) => h("button", { class: "btn", type: "button", onclick: (e) => busy(e.currentTarget, () => askAdjust(card.id, kind, changed)) }, label);
+  put(details,
+    h("h2", {}, card.name),
+    h("p", { class: "here" }, "Здесь: ", h("b", { class: card.stock <= 0 ? "minus" : "" }, `${qty(card.stock)} ${card.unit}`)),
+    h("dl", { class: "facts" },
+      h("dt", {}, "Артикул"), h("dd", {}, card.sku || "—"),
+      h("dt", {}, "Единица"), h("dd", {}, card.unit),
+      h("dt", {}, "Цена продажи"), h("dd", {}, `${money(card.price)} сум`),
+      h("dt", {}, "Штрихкоды"), h("dd", { class: "codes" }, card.barcodes.length ? card.barcodes.join(", ") : "нет"),
+      card.is_marked && [h("dt", {}, "Маркировка"), h("dd", {}, "код с каждой штуки")]),
+    card.warehouses.length
+      ? [h("h3", {}, "На складах"), h("dl", { class: "facts" }, card.warehouses.flatMap((w) => [h("dt", {}, w.name), h("dd", { class: w.qty <= 0 ? "minus" : "" }, `${qty(w.qty)} ${card.unit}`)]))]
+      : null,
+    h("div", { class: "row" }, act("add", "Добавить"), act("writeoff", "Списать")),
+    state.manager ? null : h("p", { class: "muted", style: "margin-top:var(--space-xs)" }, "Добавить и списать может менеджер: программа попросит его логин и пароль."));
+}
+
+/**
+ * «Добавить» или «Списать». Остаток меняет менеджер: если вошёл не он, окно просит его логин
+ * и пароль. Пароль уходит на сервер с этим запросом и стирается из окна после каждой попытки.
+ */
+async function askAdjust(id, kind, changed) {
+  if (!state.online) return toast("Нет связи с сервером: остатки меняются только на связи.", true);
+  const info = await invoke("adjust_info");
+  const title = kind === "add" ? "Добавить товар" : "Списать товар";
+  if (!info.manager && !info.has_manager) {
+    return openDialog(h("div", { class: "form" },
+      h("h2", {}, title),
+      h("p", {}, `Добавлять и списывать товар может только менеджер. У этого ${isWarehouse() ? "склада" : "магазина"} менеджера нет: обратитесь к администраторам.`),
+      h("div", { class: "row" }, h("button", { class: "btn primary", type: "button", autofocus: true, onclick: () => dialog.close() }, "Понятно"))));
+  }
+  const card = await invoke("product_info", { id });
+  // Один номер на окно: повтор после обрыва связи не проведёт изменение дважды.
+  const uuid = crypto.randomUUID();
+  const reasons = kind === "add" ? REASONS.add : [...REASONS.writeoff, isWarehouse() ? "Для нужд склада" : "Для нужд магазина"];
+  const amount = h("input", { inputmode: "decimal", autocomplete: "off", required: true, autofocus: true });
+  const reason = h("input", { list: "reasons", maxlength: 300, autocomplete: "off", required: true });
+  const login = h("input", { autocomplete: "off", autocapitalize: "off", spellcheck: "false", required: true });
+  const password = h("input", { type: "password", autocomplete: "off", required: true });
+  const problem = h("p", { class: "problem", role: "alert" });
+  const button = h("button", { class: "btn primary", type: "submit" }, "Провести");
+  openDialog(h("form", { class: "form", onsubmit: (e) => {
+    e.preventDefault();
+    problem.textContent = "";
+    const value = parse(amount.value, 3);
+    if (!value || (card.whole && value % 1000)) {
+      problem.textContent = card.whole ? "Нужно целое число больше нуля" : "Нужно число больше нуля";
+      return amount.select();
+    }
+    // Сканер мог прочитать штрихкод прямо в это поле.
+    if (value >= 1e9) { problem.textContent = "Похоже на штрихкод. Введите количество"; return amount.select(); }
+    busy(button, async () => {
+      try {
+        const manager = info.manager ? null : { username: login.value, password: password.value };
+        const done = await invoke("adjust", { kind, product: id, qty: amount.value, reason: reason.value, manager, uuid });
+        dialog.close();
+        toast(`Остаток обновлён: было ${qty(done.before)} ${card.unit}, стало ${qty(done.after)} ${card.unit}`);
+        changed?.();
+      } catch (error) {
+        problem.textContent = error;
+        // Пароль стёрт: менеджеру ввести его снова; «не менеджер» — значит, не тот логин.
+        (info.manager ? amount : String(error).includes("не менеджер") ? login : password).focus();
+      } finally {
+        password.value = "";
+      }
+    });
+  } },
+    h("h2", {}, title),
+    h("p", {}, card.name),
+    h("p", { class: "muted" }, `Сейчас: ${qty(card.stock)} ${card.unit}`),
+    h("label", { class: "field" }, h("span", {}, `Количество, ${card.unit}`), amount),
+    h("label", { class: "field" }, h("span", {}, "Причина"), reason, h("datalist", { id: "reasons" }, reasons.map((text) => h("option", { value: text })))),
+    info.manager ? null : h("fieldset", { class: "manager" },
+      h("legend", {}, "Подтверждение менеджера"),
+      h("p", { class: "muted" }, "Остатки меняет менеджер: попросите его ввести логин и пароль."),
+      h("label", { class: "field" }, h("span", {}, "Логин"), login),
+      h("label", { class: "field" }, h("span", {}, "Пароль"), password)),
+    problem,
+    h("div", { class: "row" }, button, h("button", { class: "btn", type: "button", onclick: () => dialog.close() }, "Отмена"))));
 }
 
 // --- Чеки и возвраты ---
@@ -795,7 +1329,7 @@ async function drawSettings() {
   const shop = !isWarehouse();
   screen.replaceChildren(h("div", { class: "settings" }, shop ? form : null, h("div", { class: "form" },
     h("h2", {}, shop ? "Касса" : "Программа склада"),
-    h("dl", { class: "facts" }, h("dt", {}, shop ? "Магазин" : "Склад"), h("dd", {}, state.store), h("dt", {}, shop ? "Касса" : "Компьютер"), h("dd", {}, state.device), h("dt", {}, shop ? "Кассир" : "Сотрудник"), h("dd", {}, state.cashier), h("dt", {}, "Сервер"), h("dd", {}, state.server), h("dt", {}, "Обмен"), h("dd", {}, state.last_sync ? time(state.last_sync) : "ещё не было"), h("dt", {}, "Канал"), h("dd", {}, state.channel === "ws" ? "WebSocket" : "HTTP, запасной"), h("dt", {}, "Версия"), h("dd", {}, state.version)),
+    h("dl", { class: "facts" }, h("dt", {}, shop ? "Магазин" : "Склад"), h("dd", {}, state.store), h("dt", {}, shop ? "Касса" : "Компьютер"), h("dd", {}, state.device), h("dt", {}, shop ? "Кассир" : "Сотрудник"), h("dd", {}, state.cashier), h("dt", {}, "Менеджер"), h("dd", {}, state.manager ? "да" : "нет"), h("dt", {}, "Сервер"), h("dd", {}, state.server), h("dt", {}, "Обмен"), h("dd", {}, state.last_sync ? time(state.last_sync) : "ещё не было"), h("dt", {}, "Канал"), h("dd", {}, state.channel === "ws" ? "WebSocket" : "HTTP, запасной"), h("dt", {}, "Версия"), h("dd", {}, state.version)),
     shop ? h("p", { class: "muted" }, "Фискальная касса не подключена, поэтому чеки печатаются с пометкой «нефискальный».") : null,
     h("div", { class: "row" }, exit, change))));
   drawTarget(settings.kind);
@@ -961,27 +1495,6 @@ async function drawReceive() {
   input.focus();
 }
 
-async function drawGoods() {
-  const input = h("input", { type: "search", autocomplete: "off", placeholder: "Название или артикул", "aria-label": "Поиск товара" });
-  const box = h("div", { class: "list" });
-  let turn = 0;
-  const load = async () => {
-    const mine = ++turn;
-    const found = await invoke("search", { text: input.value });
-    if (mine !== turn || tab !== "goods") return;
-    box.replaceChildren(found.length
-      ? h("table", {},
-        h("thead", {}, h("tr", {}, h("th", {}, "Товар"), h("th", {}, "Артикул"), h("th", { class: "num" }, "На складе"))),
-        h("tbody", {}, found.map((p) => h("tr", {}, h("td", {}, p.name), h("td", { class: "muted" }, p.sku), h("td", { class: "num " + (p.stock < 0 ? "minus" : "") }, `${qty(p.stock)} ${p.unit}`)))))
-      : h("div", { class: "blank" }, h("p", {}, "Ничего не нашлось.")));
-  };
-  let timer;
-  input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => load().catch(fail), 120); });
-  screen.replaceChildren(h("div", { class: "page" }, h("div", { class: "bar" }, input, h("span", { class: "muted" }, "Показаны первые 60, уточните поиск")), box));
-  input.focus();
-  await load();
-}
-
 async function drawDocs() {
   const list = await invoke("docs");
   if (tab !== "docs") return;
@@ -1006,16 +1519,25 @@ async function drawDocs() {
 
 document.addEventListener("keydown", (e) => {
   if (!state.logged_in || dialog.open || !$("update").hidden) return;
-  if (e.key === "F2") { e.preventDefault(); tab === home() ? $("scan")?.focus() : show(home()); }
+  // Идёт проверка поставки: F2 ведёт к её сканеру, F9 принимает товар.
+  const checking = tab === "supply" && !!$("accept");
+  if (e.key === "F2") { e.preventDefault(); tab === home() || checking ? $("scan")?.focus() : show(home()); }
   if (e.key === "F9" && tab === "sale" && state.shift) { e.preventDefault(); document.activeElement?.blur(); askPayment(); }
   if (e.key === "F9" && tab === "receive") { e.preventDefault(); document.activeElement?.blur(); $("post")?.click(); }
+  if (e.key === "F9" && checking) {
+    e.preventDefault();
+    document.activeElement?.blur();
+    if ($("accept").disabled) toast("Сначала проверьте все строки", true);
+    else $("accept").click();
+  }
   // Сканер сработал, когда курсор не в поле: первый знак не должен потеряться.
-  if ((tab === "sale" || tab === "receive") && $("scan") && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey && !/^(INPUT|SELECT)$/.test(document.activeElement?.tagName)) $("scan").focus();
+  if ((tab === "sale" || tab === "receive" || tab === "goods" || checking) && $("scan") && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey && !/^(INPUT|SELECT)$/.test(document.activeElement?.tagName)) $("scan").focus();
 });
 
 listen("synced", () => refresh().catch(fail));
 listen("update", () => refresh().catch(fail));
 listen("link", () => refresh().catch(fail));
-// Поставки поменялись на сервере: открытый список перерисовываем, если кассир в нём ничего не вводит.
-listen("transfers", () => { if (state.logged_in && tab === "supply" && !dialog.open) show("supply"); });
+// Поставки поменялись на сервере: открытый список перерисовываем, оставляя выбранную поставку.
+// Идёт проверка поставки — экран не трогаем, кассир считает товар.
+listen("transfers", () => { if (state.logged_in && tab === "supply" && !dialog.open && !$("accept")) drawSupply(supply.selected, false); });
 refresh().catch(fail);

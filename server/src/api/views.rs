@@ -1,6 +1,7 @@
 //! Обработчики API (api/views.py). Работают на одном соединении с базой: каждая запись
 //! фиксируется сама, транзакции там же, где они были в Django (сервисы domain открывают свои).
-//! Кроме входа: пароль считается без соединения (см. [`login`]).
+//! Кроме входа и изменения остатка с паролем менеджера: пароль считается без соединения
+//! (см. [`login`] и [`adjust`]).
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -20,12 +21,15 @@ use crate::app::AppState;
 use crate::auth::limits;
 use crate::domain::{py, sales, sessions, stock};
 use crate::error::{AppError, AppResult};
-use crate::models::{Company, Device, KassaRelease, Location, Product, Receipt, Transfer, TransferItem, User, place_kind, unit};
+use crate::models::{
+    Adjustment, AdjustmentItem, Company, Device, KassaRelease, Location, Product, Receipt, Transfer, TransferItem, User,
+    adjustment_kind, place_kind, unit,
+};
 use crate::num::{self, Parsed};
 use crate::schema::{
     catalog_barcode, catalog_product, companies_company, companies_device, companies_location,
-    companies_location_warehouses as links, releases_kassarelease, stock_receipt, stock_receiptitem, stock_stock, stock_supplier,
-    stock_transfer, stock_transferitem,
+    companies_location_warehouses as links, releases_kassarelease, stock_adjustment, stock_adjustmentitem, stock_receipt,
+    stock_receiptitem, stock_stock, stock_supplier, stock_transfer, stock_transferitem, users_user,
 };
 use crate::time::{self, Moment, ParsedTime};
 use crate::{db, events};
@@ -90,6 +94,9 @@ fn run(conn: &mut PgConnection, context: &Context, call: &Call) -> AppResult<Rep
         Route::Receipts => add_receipt(conn, call, session),
         Route::Suppliers => suppliers(conn, session),
         Route::Products => add_product(conn, call, session),
+        Route::Adjustments if method == "GET" => list_adjustments(conn, session),
+        // POST dispatch отдаёт асинхронному adjust(): пароль менеджера считается без соединения.
+        Route::Adjustments => Err(AppError::Internal(anyhow::anyhow!("изменение остатка мимо dispatch"))),
         Route::Login | Route::KassaUpdate => Err(AppError::Internal(anyhow::anyhow!("открытый адрес с сессией"))),
     }
 }
@@ -222,6 +229,8 @@ fn issue(conn: &mut PgConnection, headers: &HeaderMap, peer: Option<SocketAddr>,
         "store": about,
         "cashier": user.display_name(),
         "device": device.name,
+        // Программе для показа: права менеджера сервер проверяет сам на каждое изменение остатка.
+        "manager": stock::is_manager_of(&user, &place),
     })))
 }
 
@@ -503,7 +512,9 @@ fn find_store_transfer(conn: &mut PgConnection, store: &Location, id: i64) -> Ap
     Ok(store_transfers(store).filter(stock_transfer::id.eq(id)).select(Transfer::as_select()).first(conn).optional()?)
 }
 
-/// transfer_json() для списка: места и строки читаются одним запросом на всех.
+/// transfer_json() для списка: места и строки читаются одним запросом на всех. Расхождения
+/// считаются по тем же строкам (как stock::discrepancies), без своего запроса. Новые поля
+/// после прежних: порядок, который знают старые кассы, не меняется.
 fn transfers_json(conn: &mut PgConnection, transfers: &[Transfer], store: &Location) -> AppResult<Vec<Value>> {
     let ids: Vec<i64> = transfers.iter().map(|t| t.id).collect();
     let places: Vec<i64> = transfers.iter().flat_map(|t| [t.source_id, t.target_id]).collect();
@@ -520,7 +531,13 @@ fn transfers_json(conn: &mut PgConnection, transfers: &[Transfer], store: &Locat
         .select((TransferItem::as_select(), Product::as_select()))
         .load(conn)?;
     let mut items: HashMap<i64, Vec<Value>> = HashMap::new();
+    let mut found: HashMap<i64, stock::Discrepancies> = HashMap::new();
     for (item, product) in rows {
+        if !item.problem.is_empty() {
+            let counts = found.entry(item.transfer_id).or_default();
+            counts.problems += 1;
+            counts.unsettled += i64::from(item.is_unsettled());
+        }
         let qty = |value: Option<Decimal>| value.map(num::plain);
         items.entry(item.transfer_id).or_default().push(json!({
             "id": item.id,
@@ -530,6 +547,11 @@ fn transfers_json(conn: &mut PgConnection, transfers: &[Transfer], store: &Locat
             "requested": qty(item.requested_qty),
             "shipped": qty(item.shipped_qty),
             "received": qty(item.received_qty),
+            "problem": item.problem,
+            "problem_label": item.problem_label(),
+            "note": item.note,
+            "settled": item.settled,
+            "settled_label": item.settled_label(),
         }));
     }
     let name = |id: i64| names.get(&id).cloned().unwrap_or_default();
@@ -537,6 +559,7 @@ fn transfers_json(conn: &mut PgConnection, transfers: &[Transfer], store: &Locat
         .iter()
         .map(|t| {
             let incoming = t.target_id == store.id;
+            let counts = found.get(&t.id).copied().unwrap_or_default();
             json!({
                 "id": t.id,
                 "number": t.number,
@@ -548,6 +571,9 @@ fn transfers_json(conn: &mut PgConnection, transfers: &[Transfer], store: &Locat
                 "reject_reason": t.reject_reason,
                 "created_at": time::isoformat(t.created_at),
                 "items": items.remove(&t.id).unwrap_or_default(),
+                "receive_note": t.receive_note,
+                "problems": counts.problems,
+                "unsettled": counts.unsettled,
             })
         })
         .collect())
@@ -624,7 +650,15 @@ fn transfer_action(conn: &mut PgConnection, call: &Call, session: &Session, pk: 
             let Value::Object(quantities) = quantities else {
                 return Ok(Reply::error(StatusCode::BAD_REQUEST, BAD_FORMAT));
             };
-            stock::receive_transfer(conn, &session.user, id, Some(quantities))?;
+            // Отметки расхождений и комментарий проверки. Кассы до 0.3.0 их не присылают:
+            // тогда недостача и лишнее отмечаются по количеству.
+            let problems = match py::get(&data, "problems") {
+                value if !py::truthy(value) => None,
+                Value::Object(problems) => Some(problems),
+                _ => return Ok(Reply::error(StatusCode::BAD_REQUEST, BAD_FORMAT)),
+            };
+            let note = text_or_empty(py::get(&data, "note"));
+            stock::receive_transfer_checked(conn, &session.user, id, Some(quantities), problems, &note)?;
         }
         Action::Cancel => {
             stock::cancel_transfer(conn, &session.user, id)?;
@@ -912,6 +946,211 @@ fn is_integrity(kind: &DatabaseErrorKind) -> bool {
             | DatabaseErrorKind::NotNullViolation
             | DatabaseErrorKind::CheckViolation
     )
+}
+
+// --- Оприходование и списание из программы ----------------------------------
+
+/// Сколько последних изменений остатка отдаёт GET adjustments.
+pub const ADJUSTMENTS_SHOWN: i64 = 30;
+
+const NEED_MANAGER: &str = "Нужны логин и пароль менеджера.";
+/// Один текст на неизвестный логин, отключённого и неверный пароль: ответ не подсказывает, какие логины есть.
+const BAD_MANAGER: &str = "Неверный логин или пароль менеджера.";
+/// Длиннее не бывает (логином служит и почта, до 254 знаков). Такие логин и пароль не проверяются:
+/// пока считается пароль, они живут вне бюджета памяти, тело запроса к этому времени уже отпущено.
+const MAX_MANAGER_LOGIN: usize = 254;
+const MAX_MANAGER_PASSWORD: usize = 4096;
+
+/// Права менеджера в программе и последние изменения остатков места, новые первыми.
+fn list_adjustments(conn: &mut PgConnection, session: &Session) -> AppResult<Reply> {
+    let place = &session.location;
+    let rows: Vec<Adjustment> = stock_adjustment::table
+        .filter(stock_adjustment::location_id.eq(place.id))
+        .order(stock_adjustment::id.desc())
+        .limit(ADJUSTMENTS_SHOWN)
+        .select(Adjustment::as_select())
+        .load(conn)?;
+    Ok(Reply::ok(json!({
+        "manager": stock::is_manager_of(&session.user, place),
+        "has_manager": stock::has_manager(conn, place)?,
+        "adjustments": adjustments_json(conn, &rows)?,
+    })))
+}
+
+/// Изменения остатка со строками и именами: строки и люди читаются одним запросом на всех.
+fn adjustments_json(conn: &mut PgConnection, adjustments: &[Adjustment]) -> AppResult<Vec<Value>> {
+    let ids: Vec<i64> = adjustments.iter().map(|a| a.id).collect();
+    let rows: Vec<(AdjustmentItem, Product)> = stock_adjustmentitem::table
+        .inner_join(catalog_product::table)
+        .filter(stock_adjustmentitem::adjustment_id.eq_any(&ids))
+        .order(stock_adjustmentitem::id.asc())
+        .select((AdjustmentItem::as_select(), Product::as_select()))
+        .load(conn)?;
+    let mut items: HashMap<i64, Vec<Value>> = HashMap::new();
+    for (item, product) in rows {
+        items.entry(item.adjustment_id).or_default().push(json!({
+            "product": item.product_id,
+            "name": product.name,
+            "unit": display(product.unit_label(), &product.unit),
+            "before": num::plain(item.before),
+            "delta": num::plain(item.delta),
+            "after": num::plain(item.after()),
+        }));
+    }
+    let people: Vec<i64> = adjustments.iter().flat_map(|a| [a.created_by_id, a.approved_by_id]).flatten().collect();
+    let names: HashMap<i64, String> = users_user::table
+        .filter(users_user::id.eq_any(&people))
+        .select(User::as_select())
+        .load::<User>(conn)?
+        .into_iter()
+        .map(|user| (user.id, user.display_name().to_string()))
+        .collect();
+    let name = |id: Option<i64>| id.and_then(|id| names.get(&id).cloned());
+    Ok(adjustments
+        .iter()
+        .map(|a| {
+            json!({
+                "id": a.id,
+                "uuid": a.uuid.map(|u| u.to_string()),
+                "number": a.number,
+                "kind": a.kind,
+                "kind_label": display(a.kind_label(), &a.kind),
+                "reason": a.reason,
+                "created_at": time::isoformat(a.created_at),
+                // Пользователя могли удалить: тогда пусто, как у partner перемещения.
+                "user": name(a.created_by_id).unwrap_or_default(),
+                "approved_by": name(a.approved_by_id),
+                "items": items.remove(&a.id).unwrap_or_default(),
+            })
+        })
+        .collect())
+}
+
+fn adjustment_json(conn: &mut PgConnection, adjustment: &Adjustment) -> AppResult<Value> {
+    Ok(adjustments_json(conn, std::slice::from_ref(adjustment))?.pop().unwrap_or_default())
+}
+
+/// Документ из программы после проверки: строки уже разобраны, причина обрезана.
+struct Order {
+    uuid: Uuid,
+    kind: String,
+    reason: String,
+    items: Value,
+}
+
+/// Логин и пароль менеджера из запроса. Debug нарочно нет: пароль не должен попасть ни в какой вывод.
+struct Credentials {
+    username: String,
+    password: String,
+}
+
+/// Документ, который ждёт проверки менеджера, вместе с сессией программы.
+struct Pending {
+    session: Session,
+    order: Order,
+    manager: Credentials,
+}
+
+/// Чем кончилась первая часть запроса.
+enum Step {
+    Done(Reply),
+    Confirm(Box<Pending>),
+}
+
+/// Оприходование или списание из программы. Менеджер места проводит его сам; за другого
+/// вошедшего логин и пароль вводит менеджер этого места. Пароль считается без соединения с базой
+/// и уже без тела запроса, как при входе.
+pub async fn adjust(state: &AppState, context: &Context, call: Call) -> Reply {
+    reply_of(adjust_confirmed(state, context, call).await)
+}
+
+async fn adjust_confirmed(state: &AppState, context: &Context, call: Call) -> AppResult<Reply> {
+    let ip = crate::auth::client_ip(&call.headers, call.peer);
+    // Тело и его место в бюджете памяти отпускаются вместе с call в конце первой части.
+    let pending = match state.db.run(move |conn| prepare_adjustment(conn, &call)).await? {
+        Step::Done(reply) => return Ok(reply),
+        Step::Confirm(pending) => pending,
+    };
+    let Pending { session, order, manager: Credentials { username, password } } = *pending;
+    if context.limits.is_blocked(&ip, &username) {
+        return Ok(Reply::error(StatusCode::TOO_MANY_REQUESTS, limits::MESSAGE));
+    }
+    let approver = crate::auth::authenticate_pooled(&state.db, &username, &password).await?;
+    drop(password);
+    let Some(approver) = approver else {
+        context.limits.note_failure(&ip, &username);
+        return Ok(Reply::error(StatusCode::FORBIDDEN, BAD_MANAGER));
+    };
+    context.limits.reset(&ip, &username);
+    let place = &session.location;
+    if !stock::is_manager_of(&approver, place) {
+        return Ok(Reply::error(StatusCode::FORBIDDEN, format!("{} не менеджер «{}».", approver.display_name(), place.name)));
+    }
+    state.db.run(move |conn| make_adjustment(conn, &session, &order, Some(&approver))).await
+}
+
+/// Первая часть: вход по токену, тело, повтор, документ и кто его подтверждает. Менеджер места
+/// проводит документ сразу; за остальных нужен менеджер, если он у места есть.
+fn prepare_adjustment(conn: &mut PgConnection, call: &Call) -> AppResult<Step> {
+    let Some(session) = auth::authenticate(conn, &call.headers, call.peer)? else {
+        return Err(AppError::Unauthorized(NOT_AUTHENTICATED.into()));
+    };
+    let place = &session.location;
+    let data = body(call)?;
+    let uuid = sales::parse_uuid(py::get(&data, "uuid"), "номер документа")?;
+    // Повтор после обрыва связи: документ уже проведён, подтверждать нечего.
+    if let Some(done) = stock::find_adjustment(conn, place, uuid)? {
+        return Ok(Step::Done(Reply::ok(adjustment_json(conn, &done)?)));
+    }
+    let kind = text_or_empty(py::get(&data, "kind"));
+    if kind != adjustment_kind::ADD && kind != adjustment_kind::WRITEOFF {
+        return Ok(Step::Done(Reply::error(StatusCode::BAD_REQUEST, "Неизвестный вид изменения.")));
+    }
+    let reason = py::cut(py::strip(&text_or_empty(py::get(&data, "reason"))), 300);
+    if reason.is_empty() {
+        return Ok(Step::Done(Reply::error(StatusCode::BAD_REQUEST, "Укажите причину.")));
+    }
+    // Строки проверяются до пароля: ошибка в документе не тратит попытку менеджера. Дальше идут
+    // разобранные строки, а не всё, что прислала программа.
+    let lines = stock::parse_lines(conn, session.user.company_id, py::get(&data, "items"), false, false)?;
+    let items = lines.iter().map(|line| json!({"product": line.product.id, "qty": num::plain(line.qty)})).collect();
+    let order = Order { uuid, kind, reason, items: Value::Array(items) };
+    if stock::is_manager_of(&session.user, place) {
+        return make_adjustment(conn, &session, &order, None).map(Step::Done);
+    }
+    if !stock::has_manager(conn, place)? {
+        let text = format!(
+            "Добавлять и списывать товар может только менеджер. У «{}» менеджера нет: обратитесь к администраторам.",
+            place.name
+        );
+        return Ok(Step::Done(Reply::error(StatusCode::FORBIDDEN, text)));
+    }
+    let field = |key: &str| match py::get(&data, "manager") {
+        Value::Object(block) => text_or_empty(py::get(block, key)),
+        _ => String::new(),
+    };
+    let (username, password) = (py::strip(&field("username")).to_string(), field("password"));
+    if username.is_empty() || password.is_empty() {
+        return Ok(Step::Done(Reply::error(StatusCode::FORBIDDEN, NEED_MANAGER)));
+    }
+    if username.chars().count() > MAX_MANAGER_LOGIN || password.chars().count() > MAX_MANAGER_PASSWORD {
+        return Ok(Step::Done(Reply::error(StatusCode::FORBIDDEN, BAD_MANAGER)));
+    }
+    Ok(Step::Confirm(Box::new(Pending { session, order, manager: Credentials { username, password } })))
+}
+
+/// Проводит документ. Тот же uuid, только что проведённый соседним запросом, отдаётся как готовый.
+fn make_adjustment(conn: &mut PgConnection, session: &Session, order: &Order, approver: Option<&User>) -> AppResult<Reply> {
+    let place = &session.location;
+    let Order { uuid, kind, reason, items } = order;
+    match stock::create_adjustment_with(conn, &session.user, place, kind, items, reason, Some(*uuid), approver) {
+        Ok(made) => Ok(Reply::json(StatusCode::CREATED, adjustment_json(conn, &made)?)),
+        Err(AppError::Db(error)) if db::is_unique_violation(&error) => match stock::find_adjustment(conn, place, *uuid)? {
+            Some(done) => Ok(Reply::ok(adjustment_json(conn, &done)?)),
+            None => Err(AppError::Db(error)),
+        },
+        Err(other) => Err(other),
+    }
 }
 
 #[cfg(test)]

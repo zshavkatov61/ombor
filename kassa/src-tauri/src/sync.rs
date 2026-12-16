@@ -46,9 +46,17 @@ pub fn login(db: &Mutex<Db>, server: &str, username: &str, password: &str, devic
     db.set("company", &text("/company/name"))?;
     db.set("tin", &text("/company/tin"))?;
     db.set("cashier", &text("/cashier"))?;
+    // Только для показа: менять остатки без логина менеджера сервер разрешает сам. Старый
+    // сервер флага не присылает, тогда вошедший не менеджер.
+    db.set("manager", if answer["manager"] == true { "1" } else { "" })?;
     db.set("device", &text("/device"))?;
     db.set("denied", "")?;
     db.set("token", &text("/token"))
+}
+
+/// Вошедший в программу — менеджер своего склада или магазина (по ответу сервера при входе).
+pub fn is_manager(db: &Db) -> Res<bool> {
+    Ok(db.text("manager")? == "1")
 }
 
 /// Выйти можно, только когда сервер получил всё: чеки отправляются от имени вошедшего кассира.
@@ -155,7 +163,9 @@ fn current<'a>(db: &'a Mutex<Db>, api: &Api) -> Result<MutexGuard<'a, Db>, Fail>
 /// Один проход обмена. retry: ещё раз отправить чеки, которые сервер не принял.
 pub fn run(db: &Mutex<Db>, retry: bool) -> Result<(), Fail> {
     let local = Fail::Refused;
-    let Some(api) = api(db).map_err(local)? else { return Ok(()) };
+    let Some(api) = api(db).map_err(local)? else {
+        return Ok(());
+    };
     let result = exchange(db, &api, retry);
     if let Err(Fail::Denied(reason)) = &result {
         // Данные остаются на кассе, после входа обмен продолжится. Отказ касается только той
@@ -217,4 +227,86 @@ fn exchange(db: &Mutex<Db>, api: &Api, retry: bool) -> Result<(), Fail> {
     db.save_stock(&stock).map_err(local)?;
     db.set("latest_version", stock["kassa_version"].as_str().unwrap_or_default()).map_err(local)?;
     db.set("last_sync", &now()).map_err(local)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    /// Сервер на несколько запросов подряд: на каждый отвечает следующим из answers.
+    /// Возвращает адрес и то, что пришло: путь и тело каждого запроса.
+    fn serve(answers: Vec<Value>) -> (String, std::thread::JoinHandle<Vec<(String, Value)>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let mut got = vec![];
+            for answer in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut first, mut length) = (String::new(), 0);
+                reader.read_line(&mut first).unwrap();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() < 3 {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let text = answer.to_string();
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    text.len()
+                );
+                stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(text.as_bytes())).unwrap();
+                let path = first.split(' ').nth(1).unwrap_or_default().to_string();
+                got.push((path, serde_json::from_slice(&body).unwrap()));
+            }
+            got
+        });
+        (address, handle)
+    }
+
+    /// Ответ сервера на вход кассира. manager: None — старый сервер, который флага не знает.
+    fn entered(manager: Option<bool>) -> Value {
+        let mut answer = json!({
+            "token": "t-1", "role": "store", "place": {"id": 5, "name": "Магазин Чиланзар", "address": "", "kind": "store"},
+            "company": {"name": "ООО Омбор", "tin": "123456789"}, "cashier": "Анна", "device": "Касса 1",
+        });
+        if let Some(manager) = manager {
+            answer["manager"] = manager.into();
+        }
+        answer
+    }
+
+    #[test]
+    fn login_remembers_whether_the_user_is_a_manager() {
+        let db = Mutex::new(Db::memory().unwrap());
+        assert!(!is_manager(&lock(&db)).unwrap());
+        let (server, requests) = serve(vec![entered(Some(true)), entered(Some(false)), entered(Some(true)), entered(None)]);
+        let manager_after_login = || {
+            login(&db, &server, " anna ", "Secret-1", "Касса 1").unwrap();
+            is_manager(&lock(&db)).unwrap()
+        };
+        assert!(manager_after_login());
+        let (cashier, token) = {
+            let db = lock(&db);
+            (db.text("cashier").unwrap(), db.text("token").unwrap())
+        };
+        assert_eq!((cashier.as_str(), token.as_str()), ("Анна", "t-1"));
+        // Сняли с менеджеров: следующий вход это видит.
+        assert!(!manager_after_login());
+        assert!(manager_after_login());
+        // Старый сервер флага не присылает: вошедший не менеджер.
+        assert!(!manager_after_login());
+        let requests = requests.join().unwrap();
+        assert_eq!(requests.len(), 4);
+        let (path, body) = &requests[0];
+        assert_eq!((path.as_str(), &body["username"], &body["password"]), ("/api/v1/login", &json!("anna"), &json!("Secret-1")));
+    }
 }

@@ -4,6 +4,7 @@
 <form class="form" method="post"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}"><input type="hidden" name="form" value="place">{% include "cabinet/_place_form.html" %}<div class="actions"><button class="btn primary" type="submit">Сохранить</button></div></form>
 <div>
   <h2 style="margin-bottom:var(--space-sm)">Входы</h2>{% include "cabinet/_users.html" %}
+  {% if users %}<p class="muted" style="margin-top:var(--space-xs)">Менеджер добавляет и списывает товар в программе. Остальным для этого нужны его логин и пароль.</p>{% endif %}
   {% if not users %}<p class="muted">Создайте вход, чтобы сотрудники {% if place.is_store %}магазина{% else %}склада{% endif %} работали под своим логином.</p>{% endif %}
   <details style="margin-top:var(--space-md)"{% if account.errors or not users %} open{% endif %}><summary>Добавить вход</summary><form class="form" method="post"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}"><input type="hidden" name="form" value="account">{% for field in account.fields %}{% include "cabinet/_field.html" %}{% endfor %}<div class="actions"><button class="btn" type="submit">Создать вход</button></div></form></details>
   <h2 style="margin:var(--space-xl) 0 var(--space-sm)">{% if place.is_store %}Кассы{% else %}Программа склада{% endif %}</h2>

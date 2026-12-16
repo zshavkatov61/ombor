@@ -3,10 +3,12 @@
 pub mod api;
 pub mod db;
 pub mod fiscal;
+pub mod goods;
 pub mod link;
 pub mod num;
 pub mod printer;
 pub mod receive;
+pub mod supply;
 pub mod sync;
 pub mod update;
 
@@ -14,12 +16,12 @@ use db::{Cart, Db, Found, Product, Receipt, RefundLine, Res, Shift};
 use fiscal::{FiscalDriver, NoFiscal};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use sync::lock;
-use std::path::Path;
 use tauri::{AppHandle, Builder, Emitter, Manager, Runtime, State};
 
 const SYNC_EVERY: Duration = Duration::from_secs(30);
@@ -74,12 +76,17 @@ impl Kassa {
         print().err()
     }
 
-    /// Запрос, для которого нужна связь прямо сейчас.
-    fn ask(&self, request: impl FnOnce(&api::Api) -> Result<Value, api::Fail>) -> Res<Value> {
-        let api = sync::api(&self.db)?.ok_or("Войдите в кассу")?;
+    /// Запрос, для которого нужна связь прямо сейчас. Ошибка остаётся разобранной:
+    /// вызывающий может объяснить отсутствие связи по-своему.
+    fn call(&self, request: impl FnOnce(&api::Api) -> Result<Value, api::Fail>) -> Result<Value, api::Fail> {
+        let api = sync::api(&self.db).map_err(api::Fail::Refused)?.ok_or_else(|| api::Fail::Refused("Войдите в кассу".into()))?;
         let answer = request(&api);
         self.online.store(!matches!(answer, Err(api::Fail::Offline(_))), Ordering::Relaxed);
-        answer.map_err(api::Fail::text)
+        answer
+    }
+
+    fn ask(&self, request: impl FnOnce(&api::Api) -> Result<Value, api::Fail>) -> Res<Value> {
+        self.call(request).map_err(api::Fail::text)
     }
 }
 
@@ -99,6 +106,8 @@ fn status(app: App) -> Res<Value> {
         "logged_in": !db.text("token")?.is_empty(), "denied": db.text("denied")?,
         "server": db.text("server")?,
         "store": db.text("store")?, "cashier": db.text("cashier")?, "device": db.text("device")?,
+        // Только для показа: менеджер ли вошедший, сервер проверяет на каждый запрос сам.
+        "manager": sync::is_manager(&db)?,
         "shift": db.current_shift()?, "last_cash": db.last_closing_cash()?, "unsent": unsent, "errors": errors, "last_sync": db.text("last_sync")?,
         "online": app.online.load(Ordering::Relaxed), "version": env!("CARGO_PKG_VERSION"),
         "channel": if link::link().connected() { "ws" } else { "http" },
@@ -350,25 +359,42 @@ fn warehouse_goods(app: App, warehouse: i64, text: String) -> Res<Value> {
 
 #[tauri::command(async)]
 fn order(app: App, uuid: String, warehouse: i64, items: HashMap<String, i64>, comment: String) -> Res<Value> {
-    let items: Vec<Value> = items
-        .iter()
-        .map(|(id, qty)| json!({"product": id, "qty": num::plain(*qty, num::QTY)}))
-        .collect();
-    app.ask(|api| {
-        api.post("transfers", &json!({"uuid": uuid, "warehouse": warehouse, "items": items, "comment": comment}))
-    })
+    let items: Vec<Value> = items.iter().map(|(id, qty)| json!({"product": id, "qty": num::plain(*qty, num::QTY)})).collect();
+    app.ask(|api| api.post("transfers", &json!({"uuid": uuid, "warehouse": warehouse, "items": items, "comment": comment})))
 }
 
 #[tauri::command(async)]
 fn transfers(app: App) -> Res<Value> {
-    app.ask(|api| api.get("transfers"))
+    let mut answer = app.ask(|api| api.get("transfers"))?;
+    let db = lock(&app.db);
+    db.supply_checks_tidy(&answer)?;
+    db.supply_units(&mut answer)?;
+    Ok(answer)
+}
+
+/// Сохранённый ход проверки поставки (или null), чтобы продолжить с того же места.
+#[tauri::command(async)]
+fn supply_check(app: App, id: i64) -> Res<Value> {
+    lock(&app.db).supply_check(id)
 }
 
 #[tauri::command(async)]
-fn receive(app: App, id: i64, quantities: HashMap<String, i64>) -> Res<Value> {
-    let answer = app.ask(|api| {
-        api.post(&format!("transfers/{id}/receive"), &json!({"quantities": db::quantities(&quantities)}))
-    });
+fn supply_check_save(app: App, id: i64, data: Value) -> Res<()> {
+    lock(&app.db).supply_check_save(id, &data)
+}
+
+/// Приёмка поставки: сколько принято по строкам, отметки расхождений и комментарий к приёмке.
+/// problems и note необязательны, как и на сервере.
+#[tauri::command(async)]
+fn receive(
+    app: App, id: i64, quantities: HashMap<String, i64>, problems: Option<HashMap<String, supply::Problem>>, note: Option<String>,
+) -> Res<Value> {
+    let body = supply::receive_body(&quantities, &problems.unwrap_or_default(), note.as_deref().unwrap_or_default())?;
+    let answer = app.ask(|api| api.post(&format!("transfers/{id}/receive"), &body));
+    if answer.is_ok() {
+        // Поставка принята, её проверка не нужна. Не удалилась — уберёт следующий список поставок.
+        let _ = lock(&app.db).supply_check_clear(id);
+    }
     app.push();
     answer
 }
@@ -376,6 +402,33 @@ fn receive(app: App, id: i64, quantities: HashMap<String, i64>) -> Res<Value> {
 #[tauri::command(async)]
 fn cancel_transfer(app: App, id: i64) -> Res<Value> {
     app.ask(|api| api.post(&format!("transfers/{id}/cancel"), &json!({})))
+}
+
+// --- Товары: карточка и изменение остатка ---
+
+/// Штрихкоды и остатки товара здесь и на подключённых складах. Без связи тоже.
+#[tauri::command(async)]
+fn product_info(app: App, id: i64) -> Res<goods::Card> {
+    lock(&app.db).card(id)
+}
+
+/// Менеджер ли вошедший, есть ли у места менеджер, последние изменения остатков.
+#[tauri::command(async)]
+fn adjust_info(app: App) -> Res<Value> {
+    app.call(|api| api.get("adjustments")).map_err(goods::fail)
+}
+
+/// Оприходование (add) или списание (writeoff) одного товара. manager: логин и пароль
+/// менеджера, если вошёл не менеджер; они уходят с запросом и нигде не сохраняются.
+#[tauri::command(async)]
+fn adjust(
+    app: App, kind: String, product: i64, qty: String, reason: String, manager: Option<goods::Manager>, uuid: String,
+) -> Res<Value> {
+    let change = goods::change(&lock(&app.db), &kind, product, &qty, &reason, manager.as_ref(), &uuid)?;
+    let answer = app.ask(|api| api.post("adjustments", &change.body))?;
+    let (before, after) = lock(&app.db).adjusted(product, &answer, change.delta)?;
+    app.push();
+    Ok(json!({"adjustment": answer, "before": before, "after": after}))
 }
 
 #[tauri::command(async)]
@@ -400,7 +453,9 @@ fn check_update<R: Runtime>(handle: &AppHandle<R>, db: &Mutex<Db>, updates: &Upd
     if server.is_empty() {
         return;
     }
-    let Ok(url) = update::endpoint(&server).parse() else { return };
+    let Ok(url) = update::endpoint(&server).parse() else {
+        return;
+    };
     let found = handle
         .updater_builder()
         .endpoints(vec![url])
@@ -500,21 +555,59 @@ pub fn start<R: Runtime>(handle: &AppHandle<R>, dir: &Path, updates: bool) -> Re
 
 pub fn commands<R: Runtime>(builder: Builder<R>) -> Builder<R> {
     builder.invoke_handler(tauri::generate_handler![
-        status, login, logout, sync_now, search, scan, open_shift, close_shift, sell, refund, history, reprint,
-        warehouses, warehouse_goods, order, transfers, receive, cancel_transfer, printer_settings, save_printer,
-        test_print, update_later, update_install, doc, doc_add, doc_set, doc_meta, doc_post, doc_clear, docs,
-        doc_reopen, suppliers, new_product, server_pending, change_server
+        status,
+        login,
+        logout,
+        sync_now,
+        search,
+        scan,
+        open_shift,
+        close_shift,
+        sell,
+        refund,
+        history,
+        reprint,
+        warehouses,
+        warehouse_goods,
+        order,
+        transfers,
+        supply_check,
+        supply_check_save,
+        receive,
+        cancel_transfer,
+        product_info,
+        adjust_info,
+        adjust,
+        printer_settings,
+        save_printer,
+        test_print,
+        update_later,
+        update_install,
+        doc,
+        doc_add,
+        doc_set,
+        doc_meta,
+        doc_post,
+        doc_clear,
+        docs,
+        doc_reopen,
+        suppliers,
+        new_product,
+        server_pending,
+        change_server
     ])
 }
 
 pub fn run() {
-    let builder = Builder::default().plugin(tauri_plugin_updater::Builder::new().build()).plugin(tauri_plugin_single_instance::init(|app, _, _| {
-        // Вторая копия кассы не запускается, вместо неё показывается открытая.
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-        }
-    }));
+    let builder = Builder::default().plugin(tauri_plugin_updater::Builder::new().build()).plugin(
+        tauri_plugin_single_instance::init(|app, _, _| {
+            // Вторая копия кассы не запускается, вместо неё показывается открытая.
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }),
+    );
     commands(builder)
         .setup(|app| start(app.handle(), &app.path().app_local_data_dir()?, true))
         .run(tauri::generate_context!())

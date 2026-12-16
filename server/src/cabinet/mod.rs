@@ -57,6 +57,7 @@ pub fn router() -> Router<AppState> {
         .route("/places/{pk}/", any(places::place_detail))
         .route("/places/users/{pk}/password/", any(places::user_password))
         .route("/places/users/{pk}/toggle/", any(places::user_toggle))
+        .route("/places/users/{pk}/manager/", any(places::user_manager))
         .route("/places/devices/{pk}/toggle/", any(places::device_toggle))
         .route("/sessions/", any(sessions::sessions))
         .route("/sessions/end-others/", any(sessions::sessions_others))

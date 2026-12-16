@@ -182,7 +182,9 @@ pub(crate) fn check_qty(name: &str, unit: &str, whole: bool, qty: i64) -> Res<()
 /// DataMatrix маркировки начинается с 01 и 14 цифр GTIN. Возвращает возможные штрихкоды товара.
 fn gtin_codes(code: &str) -> Vec<String> {
     let code = code.trim_start_matches(['\u{1d}', '\u{e8}']);
-    let Some(gtin) = code.strip_prefix("01").and_then(|rest| rest.get(..14)) else { return vec![] };
+    let Some(gtin) = code.strip_prefix("01").and_then(|rest| rest.get(..14)) else {
+        return vec![];
+    };
     if code.len() < 18 || !gtin.bytes().all(|b| b.is_ascii_digit()) {
         return vec![];
     }
@@ -202,10 +204,10 @@ impl Db {
 
     fn prepare(conn: Connection) -> Res<Db> {
         // synchronous=FULL: пробитый чек не пропадёт, даже если выключат свет.
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")
-            .map_err(sql)?;
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;").map_err(sql)?;
         conn.execute_batch(SCHEMA).map_err(sql)?;
         conn.execute_batch(crate::receive::SCHEMA).map_err(sql)?;
+        conn.execute_batch(crate::supply::SCHEMA).map_err(sql)?;
         let db = Db { conn };
         if db.get("device_uuid")?.is_none() {
             db.set("device_uuid", &uuid::Uuid::new_v4().to_string())?;
@@ -216,10 +218,7 @@ impl Db {
     // --- Настройки ---
 
     pub fn get(&self, key: &str) -> Res<Option<String>> {
-        self.conn
-            .query_row("SELECT value FROM settings WHERE key = ?", [key], |r| r.get(0))
-            .optional()
-            .map_err(sql)
+        self.conn.query_row("SELECT value FROM settings WHERE key = ?", [key], |r| r.get(0)).optional().map_err(sql)
     }
 
     pub fn text(&self, key: &str) -> Res<String> {
@@ -233,14 +232,14 @@ impl Db {
         Ok(())
     }
 
-    /// Смена сервера: забыть вход, место, каталог, остатки, смены, чеки и приходы прежнего
-    /// сервера. Остаются номер компьютера и настройки принтера. Что ещё не отправлено, проверяет
-    /// вызывающий (sync::change_server).
+    /// Смена сервера: забыть вход, место, каталог, остатки, смены, чеки, приходы и проверки
+    /// поставок прежнего сервера. Остаются номер компьютера и настройки принтера. Что ещё не
+    /// отправлено, проверяет вызывающий (sync::change_server).
     pub fn forget_server(&mut self, server: &str) -> Res<()> {
         let tx = self.conn.transaction().map_err(sql)?;
         tx.execute_batch(
             "DELETE FROM sale_items; DELETE FROM sales; DELETE FROM shifts;
-             DELETE FROM doc_lines; DELETE FROM docs;
+             DELETE FROM doc_lines; DELETE FROM docs; DELETE FROM supply_checks;
              DELETE FROM stock; DELETE FROM warehouses; DELETE FROM barcodes; DELETE FROM products;
              DELETE FROM settings WHERE key NOT IN ('device_uuid', 'printer');",
         )
@@ -253,7 +252,9 @@ impl Db {
     /// удалённые по согласию чеки можно достать из копии. Возвращает путь; база в памяти
     /// (тесты) не копируется.
     pub fn backup(&self, what: &str) -> Res<Option<std::path::PathBuf>> {
-        let Some(file) = self.conn.path().filter(|p| !p.is_empty()) else { return Ok(None) };
+        let Some(file) = self.conn.path().filter(|p| !p.is_empty()) else {
+            return Ok(None);
+        };
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
         let copy = std::path::Path::new(file).with_file_name(format!("kassa-{what}-{stamp}.db"));
         self.conn.execute("VACUUM INTO ?1", [copy.to_string_lossy()]).map_err(sql)?;
@@ -273,9 +274,17 @@ impl Db {
             tx.execute(
                 "INSERT OR REPLACE INTO products VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 params![
-                    id, name, search, sku, text("unit"), p["whole"].as_bool().unwrap_or(true),
-                    num::parse(&text("price"), MONEY)?, text("mxik"), text("package_code"),
-                    p["vat"].as_i64().unwrap_or(0), p["is_marked"].as_bool().unwrap_or(false),
+                    id,
+                    name,
+                    search,
+                    sku,
+                    text("unit"),
+                    p["whole"].as_bool().unwrap_or(true),
+                    num::parse(&text("price"), MONEY)?,
+                    text("mxik"),
+                    text("package_code"),
+                    p["vat"].as_i64().unwrap_or(0),
+                    p["is_marked"].as_bool().unwrap_or(false),
                     p["active"].as_bool().unwrap_or(true)
                 ],
             )
@@ -333,8 +342,7 @@ impl Db {
 
     pub fn search(&self, text: &str) -> Res<Vec<Product>> {
         let text = text.trim().to_lowercase();
-        let words: Vec<String> =
-            text.split_whitespace().take(6).map(|w| format!("%{}%", w.replace(['%', '_'], ""))).collect();
+        let words: Vec<String> = text.split_whitespace().take(6).map(|w| format!("%{}%", w.replace(['%', '_'], ""))).collect();
         let filter = " AND p.search LIKE ?".repeat(words.len());
         let query = format!("{PRODUCT} WHERE p.active = 1{filter} ORDER BY p.name LIMIT 60");
         let mut statement = self.conn.prepare(&query).map_err(sql)?;
@@ -367,8 +375,7 @@ impl Db {
     }
 
     pub fn warehouses(&self) -> Res<Value> {
-        let mut statement =
-            self.conn.prepare("SELECT id, name, phone FROM warehouses ORDER BY name").map_err(sql)?;
+        let mut statement = self.conn.prepare("SELECT id, name, phone FROM warehouses ORDER BY name").map_err(sql)?;
         let rows = statement
             .query_map([], |r| {
                 Ok(json!({"id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "phone": r.get::<_, String>(2)?}))
@@ -444,11 +451,9 @@ impl Db {
     pub fn last_closing_cash(&self) -> Res<i64> {
         let cash: Option<i64> = self
             .conn
-            .query_row(
-                "SELECT closing_cash FROM shifts WHERE closed_at IS NOT NULL ORDER BY number DESC LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
+            .query_row("SELECT closing_cash FROM shifts WHERE closed_at IS NOT NULL ORDER BY number DESC LIMIT 1", [], |r| {
+                r.get(0)
+            })
             .optional()
             .map_err(|e| e.to_string())?
             .flatten();
@@ -609,13 +614,10 @@ impl Db {
 
     #[allow(clippy::too_many_arguments)]
     fn save(
-        &mut self, kind: &str, origin: Option<String>, shift: String, items: Vec<Item>, discount: i64, cash: i64,
-        card: i64, given: i64, fiscal: &dyn FiscalDriver,
+        &mut self, kind: &str, origin: Option<String>, shift: String, items: Vec<Item>, discount: i64, cash: i64, card: i64,
+        given: i64, fiscal: &dyn FiscalDriver,
     ) -> Res<Receipt> {
-        let number: i64 = self
-            .conn
-            .query_row("SELECT COALESCE(MAX(number), 0) + 1 FROM sales", [], |r| r.get(0))
-            .map_err(sql)?;
+        let number: i64 = self.conn.query_row("SELECT COALESCE(MAX(number), 0) + 1 FROM sales", [], |r| r.get(0)).map_err(sql)?;
         let mut receipt = Receipt {
             uuid: uuid::Uuid::new_v4().to_string(),
             shift,
@@ -641,8 +643,19 @@ impl Db {
             "INSERT INTO sales (uuid, shift, kind, origin, number, sold_at, cashier, total, discount, cash, card, given, fiscal)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
-                receipt.uuid, receipt.shift, receipt.kind, receipt.origin, number, receipt.sold_at, receipt.cashier,
-                receipt.total, discount, cash, card, given, mark
+                receipt.uuid,
+                receipt.shift,
+                receipt.kind,
+                receipt.origin,
+                number,
+                receipt.sold_at,
+                receipt.cashier,
+                receipt.total,
+                discount,
+                cash,
+                card,
+                given,
+                mark
             ],
         )
         .map_err(sql)?;
@@ -730,11 +743,7 @@ impl Db {
 
     fn receipts(&self, tail: &str, value: &[&dyn rusqlite::ToSql]) -> Res<Vec<Receipt>> {
         let mut statement = self.conn.prepare(&format!("SELECT uuid FROM sales {tail}")).map_err(sql)?;
-        let ids: Vec<String> = statement
-            .query_map(value, |r| r.get(0))
-            .map_err(sql)?
-            .collect::<Result<_, _>>()
-            .map_err(sql)?;
+        let ids: Vec<String> = statement.query_map(value, |r| r.get(0)).map_err(sql)?.collect::<Result<_, _>>().map_err(sql)?;
         ids.iter().map(|id| self.receipt(id)).collect()
     }
 
@@ -842,7 +851,8 @@ mod tests {
              "barcodes": ["4780000000024"], "active": true},
         ]);
         db.save_catalog(goods.as_array().unwrap(), "c1").unwrap();
-        db.save_stock(&json!({"store": {"1": "10.000"}, "warehouses": [{"id": 7, "name": "Склад", "stock": {"1": "50.000"}}]})).unwrap();
+        db.save_stock(&json!({"store": {"1": "10.000"}, "warehouses": [{"id": 7, "name": "Склад", "stock": {"1": "50.000"}}]}))
+            .unwrap();
         db
     }
 
@@ -973,7 +983,9 @@ mod tests {
         assert!(change("http://ombor.mintora.uz", true).is_err());
         assert_eq!(change("localhost:8010", true), Err("Касса уже работает с этим сервером".to_string()));
         // Сервер по адресу не отвечает: касса остаётся как была.
-        assert!(crate::sync::change_server(&db, "https://ombor.mintora.uz", true, |_| false).unwrap_err().contains("не отвечает"));
+        assert!(
+            crate::sync::change_server(&db, "https://ombor.mintora.uz", true, |_| false).unwrap_err().contains("не отвечает")
+        );
         // Открытая смена и неотправленный чек: без согласия не удаляются.
         assert!(change("https://ombor.mintora.uz", false).unwrap_err().contains("закройте смену"));
         crate::sync::lock(&db).close_shift(3_000_000).unwrap();

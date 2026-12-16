@@ -54,7 +54,7 @@ async fn login_answer_is_byte_for_byte_drf() {
     assert!(token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
     let place = format!(r#"{{"id":{},"name":"Магазин 1","address":"","kind":"store"}}"#, w.shop1.id);
     let expected = format!(
-        r#"{{"token":"{token}","role":"store","company":{{"name":"{}","tin":""}},"place":{place},"store":{place},"cashier":"{}_shop1","device":"Касса 1"}}"#,
+        r#"{{"token":"{token}","role":"store","company":{{"name":"{}","tin":""}},"place":{place},"store":{place},"cashier":"{}_shop1","device":"Касса 1","manager":false}}"#,
         w.company.name, w.prefix
     );
     assert_eq!(text, expected);
@@ -446,14 +446,50 @@ async fn transfer_json_shape_and_errors() {
     let order = json!({"uuid": doc, "warehouse": w.wh1.id, "items": [line(&w.tea, "12", None)], "comment": "  срочно "});
     let (status, created) = kassa.post_json("transfers", &order).await;
     assert_eq!(status, 201, "{created}");
+    // Поля проверки поставки идут после прежних: порядок, который знают старые кассы, тот же.
     assert_eq!(
         keys(&created),
-        ["id", "number", "status", "status_label", "incoming", "partner", "comment", "reject_reason", "created_at", "items"]
+        [
+            "id",
+            "number",
+            "status",
+            "status_label",
+            "incoming",
+            "partner",
+            "comment",
+            "reject_reason",
+            "created_at",
+            "items",
+            "receive_note",
+            "problems",
+            "unsettled"
+        ]
     );
     let created_at = created["created_at"].as_str().unwrap();
     assert!(created_at.ends_with("+00:00") && created_at.contains('T'), "{created_at}");
     let item = &created["items"][0];
-    assert_eq!(keys(item), ["id", "product", "name", "unit", "requested", "shipped", "received"]);
+    assert_eq!(
+        keys(item),
+        [
+            "id",
+            "product",
+            "name",
+            "unit",
+            "requested",
+            "shipped",
+            "received",
+            "problem",
+            "problem_label",
+            "note",
+            "settled",
+            "settled_label"
+        ]
+    );
+    assert_eq!((&created["receive_note"], &created["problems"], &created["unsettled"]), (&json!(""), &json!(0), &json!(0)));
+    assert_eq!(
+        (&item["problem"], &item["problem_label"], &item["note"], &item["settled"], &item["settled_label"]),
+        (&json!(""), &json!(""), &json!(""), &json!(""), &json!(""))
+    );
     assert_eq!(
         (&created["status"], &created["status_label"], &created["incoming"], &created["partner"], &created["comment"]),
         (&json!("requested"), &json!("Ждёт отгрузки"), &json!(true), &json!("Склад 1"), &json!("срочно"))

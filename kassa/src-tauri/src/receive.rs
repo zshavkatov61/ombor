@@ -140,9 +140,7 @@ impl Db {
     pub fn draft_set(&self, product_id: i64, qty: i64) -> Res<Draft> {
         let uuid = self.draft_uuid()?.ok_or("Приход пуст")?;
         if qty == 0 {
-            self.conn
-                .execute("DELETE FROM doc_lines WHERE doc = ? AND product = ?", params![uuid, product_id])
-                .map_err(sql)?;
+            self.conn.execute("DELETE FROM doc_lines WHERE doc = ? AND product = ?", params![uuid, product_id]).map_err(sql)?;
         } else {
             let p = self.product_by_id(product_id)?;
             check_qty(&p.name, &p.unit, p.whole, qty)?;
@@ -167,13 +165,11 @@ impl Db {
     pub fn draft_post(&mut self) -> Res<String> {
         let uuid = self.draft_uuid()?.ok_or("Отсканируйте хотя бы один товар")?;
         let tx = self.conn.transaction().map_err(sql)?;
-        let lines: i64 =
-            tx.query_row("SELECT COUNT(*) FROM doc_lines WHERE doc = ?", [&uuid], |r| r.get(0)).map_err(sql)?;
+        let lines: i64 = tx.query_row("SELECT COUNT(*) FROM doc_lines WHERE doc = ?", [&uuid], |r| r.get(0)).map_err(sql)?;
         if lines == 0 {
             return Err("Отсканируйте хотя бы один товар".into());
         }
-        tx.execute("UPDATE docs SET state = 'queued', posted_at = ? WHERE uuid = ?", params![now(), uuid])
-            .map_err(sql)?;
+        tx.execute("UPDATE docs SET state = 'queued', posted_at = ? WHERE uuid = ?", params![now(), uuid]).map_err(sql)?;
         tx.execute(
             "INSERT INTO stock SELECT 0, product, qty FROM doc_lines WHERE doc = ?
              ON CONFLICT(place, product) DO UPDATE SET qty = qty + excluded.qty",
@@ -187,11 +183,7 @@ impl Db {
     /// Строк в черновике прихода (для окна смены сервера: черновик пропадёт).
     pub fn draft_lines(&self) -> Res<i64> {
         self.conn
-            .query_row(
-                "SELECT COUNT(*) FROM doc_lines l JOIN docs d ON d.uuid = l.doc WHERE d.state = 'draft'",
-                [],
-                |r| r.get(0),
-            )
+            .query_row("SELECT COUNT(*) FROM doc_lines l JOIN docs d ON d.uuid = l.doc WHERE d.state = 'draft'", [], |r| r.get(0))
             .map_err(sql)
     }
 
@@ -216,9 +208,7 @@ impl Db {
             .into_iter()
             .map(|(uuid, supplier, comment)| {
                 let lines: Vec<Value> = items
-                    .query_map([&uuid], |r| {
-                        Ok(json!({"product": r.get::<_, i64>(0)?, "qty": num::plain(r.get(1)?, QTY)}))
-                    })
+                    .query_map([&uuid], |r| Ok(json!({"product": r.get::<_, i64>(0)?, "qty": num::plain(r.get(1)?, QTY)})))
                     .map_err(sql)?
                     .collect::<Result<_, _>>()
                     .map_err(sql)?;
@@ -240,9 +230,7 @@ impl Db {
 
     /// Сервер не принял: количество больше не считаем в остатке, документ можно вернуть в черновик.
     pub fn doc_refused(&self, uuid: &str, error: &str) -> Res<()> {
-        self.conn
-            .execute("UPDATE docs SET state = 'refused', error = ? WHERE uuid = ?", params![error, uuid])
-            .map_err(sql)?;
+        self.conn.execute("UPDATE docs SET state = 'refused', error = ? WHERE uuid = ?", params![error, uuid]).map_err(sql)?;
         Ok(())
     }
 

@@ -4,7 +4,8 @@
 //! * остаток меняется только через [`move_stock`], вместе с записью в журнал движений;
 //! * документ и остатки блокируются в одной транзакции, строки остатков всегда в порядке
 //!   product_id, чтобы параллельные документы не попали во взаимоблокировку;
-//! * уйти в минус может только продажа: касса работает без интернета, и чек уже пробит.
+//! * уйти в минус может только продажа (касса работает без интернета, и чек уже пробит) и склад,
+//!   с которого приехало лишнее: товар физически уже уехал оттуда;
 //!
 //! Каждая операция выполняется в `conn.transaction()`: внутри открытой вызывающим транзакции
 //! это точка сохранения, как @transaction.atomic. Ошибка откатывает всю операцию.
@@ -13,6 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use diesel::prelude::*;
 use rust_decimal::Decimal;
+use serde::Serialize;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -21,14 +23,14 @@ use crate::domain::py;
 use crate::error::{AppError, AppResult, op};
 use crate::events;
 use crate::models::{
-    Adjustment, Location, Product, Receipt, Stock, Supplier, Transfer, TransferItem, User, adjustment_kind, movement_kind,
-    transfer_status,
+    Adjustment, Location, Product, Receipt, Stock, Supplier, Transfer, TransferItem, User, adjustment_kind, movement_kind, role,
+    transfer_problem, transfer_settled, transfer_status,
 };
 use crate::num::{self, Parsed};
 use crate::schema::{
     catalog_product, companies_location, companies_location_warehouses as links, stock_adjustment, stock_adjustmentitem,
     stock_counter, stock_movement, stock_receipt, stock_receiptitem, stock_stock, stock_supplier, stock_transfer,
-    stock_transferitem,
+    stock_transferitem, users_user,
 };
 use crate::time::{self, Moment};
 
@@ -236,7 +238,7 @@ pub struct Entry<'a> {
     pub user: &'a User,
     /// Когда произошло на самом деле (офлайн-продажа); по умолчанию сейчас.
     pub happened_at: Option<Moment>,
-    /// В минус может уйти только продажа и пересчёт.
+    /// В минус может уйти только продажа, пересчёт и отправитель лишнего при приёмке.
     pub allow_negative: bool,
 }
 
@@ -529,6 +531,7 @@ fn save_transfer(conn: &mut PgConnection, transfer: &Transfer) -> AppResult<Tran
             stock_transfer::shipped_at.eq(transfer.shipped_at),
             stock_transfer::received_by_id.eq(transfer.received_by_id),
             stock_transfer::received_at.eq(transfer.received_at),
+            stock_transfer::receive_note.eq(&transfer.receive_note),
             stock_transfer::updated_at.eq(time::now()),
         ))
         .returning(Transfer::as_returning())
@@ -719,39 +722,216 @@ pub fn ship_transfer(
     })
 }
 
+/// Отметки получателя по строкам: {id строки: {"kind": "short", "note": "..."}}. Ключи строками, как в JSON.
+/// kind — models::transfer_problem; без kind (null, "") расхождение определяется по количеству.
+pub type Problems = Map<String, Value>;
+
+/// Отметка строки после разбора.
+struct Mark {
+    kind: Option<&'static str>,
+    note: String,
+}
+
+/// Отметки по строкам документа. Строка не из документа и неизвестный вид — ошибка.
+fn parse_problems(items: &[(TransferItem, Product)], problems: Option<&Problems>) -> AppResult<HashMap<i64, Mark>> {
+    let mut marks = HashMap::new();
+    let Some(problems) = problems else { return Ok(marks) };
+    let known: HashMap<String, i64> = items.iter().map(|(item, _)| (item.id.to_string(), item.id)).collect();
+    let unknown = || AppError::op("Неизвестная отметка расхождения.");
+    for (key, value) in problems {
+        let Some(id) = known.get(key) else {
+            return op("В документе нет такой строки.");
+        };
+        let (kind, note) = match value {
+            Value::Null => (&Value::Null, &Value::Null),
+            Value::Object(fields) => (py::get(fields, "kind"), py::get(fields, "note")),
+            _ => return Err(unknown()),
+        };
+        let kind = match kind {
+            Value::Null => None,
+            Value::String(text) if text.is_empty() => None,
+            Value::String(text) => {
+                Some(transfer_problem::ALL.iter().map(|(code, _)| *code).find(|code| code == text).ok_or_else(unknown)?)
+            }
+            _ => return Err(unknown()),
+        };
+        let note = match note {
+            Value::Null => String::new(),
+            other => short_text(&py::str_of(other)),
+        };
+        marks.insert(*id, Mark { kind, note });
+    }
+    Ok(marks)
+}
+
 /// Получатель принимает отгрузку. quantities: {id строки: сколько принято}, по умолчанию сколько отгружено.
+///
+/// То же, что [`receive_transfer_checked`] без отметок и комментария: принято меньше — недостача,
+/// больше — лишнее.
 pub fn receive_transfer(
     conn: &mut PgConnection,
     user: &User,
     transfer_id: i64,
     quantities: Option<&Quantities>,
 ) -> AppResult<Transfer> {
+    receive_transfer_checked(conn, user, transfer_id, quantities, None, "")
+}
+
+/// Получатель принимает отгрузку после проверки.
+///
+/// quantities: {id строки: сколько принято на остаток}, по умолчанию сколько отгружено. problems:
+/// почему принято не столько, сколько отгружено ([`Problems`]); note — общий комментарий к приёмке.
+/// Принято меньше: недостача, брак или не тот товар (без отметки — недостача), по такой строке
+/// потом решает склад ([`settle_transfer_item`]). Принято больше: лишнее, оно сразу уходит
+/// с остатка отправителя, даже в минус.
+pub fn receive_transfer_checked(
+    conn: &mut PgConnection,
+    user: &User,
+    transfer_id: i64,
+    quantities: Option<&Quantities>,
+    problems: Option<&Problems>,
+    note: &str,
+) -> AppResult<Transfer> {
     conn.transaction(|conn| {
-        let LockedTransfer { mut transfer, target, .. } = locked_transfer(conn, user, transfer_id)?;
+        let LockedTransfer { mut transfer, source, target } = locked_transfer(conn, user, transfer_id)?;
         require_access(user, &target)?;
         if transfer.status != transfer_status::SHIPPED {
             return op(format!("Принять нельзя: {}.", status_text(&transfer)));
         }
         let items = transfer_items(conn, transfer.id)?;
         let received = parse_quantities(&items, quantities, |item| item.shipped_qty)?;
-        let mut deltas = BTreeMap::new();
+        let mut marks = parse_problems(&items, problems)?;
+        let mut arrived: BTreeMap<i64, Decimal> = BTreeMap::new();
+        let mut surplus: BTreeMap<i64, Decimal> = BTreeMap::new();
         for ((item, product), qty) in items.iter().zip(&received) {
-            let shipped = item.shipped_qty.unwrap_or_default();
-            if *qty > shipped {
-                return op(format!("«{}»: отгружено {}, принять больше нельзя.", product.name, num::fmt(shipped)));
-            }
+            let mark = marks.remove(&item.id);
+            let (given, line_note) = mark.map(|m| (m.kind, m.note)).unwrap_or_default();
+            let diff = *qty - item.shipped_qty.unwrap_or_default();
+            let problem = if diff.is_zero() {
+                ""
+            } else if diff < Decimal::ZERO {
+                match given {
+                    // Старые кассы присылают только количества.
+                    None => transfer_problem::SHORT,
+                    Some(transfer_problem::EXTRA) => {
+                        return op(format!("«{}»: принято меньше, чем отгружено, отметка «Лишнее» не подходит.", product.name));
+                    }
+                    Some(kind) => kind,
+                }
+            } else {
+                match given {
+                    None | Some(transfer_problem::EXTRA) => transfer_problem::EXTRA,
+                    Some(_) => return op(format!("«{}»: принято больше, чем отгружено, отметьте «Лишнее».", product.name)),
+                }
+            };
             diesel::update(stock_transferitem::table.find(item.id))
-                .set(stock_transferitem::received_qty.eq(Some(*qty)))
+                .set((
+                    stock_transferitem::received_qty.eq(Some(*qty)),
+                    stock_transferitem::problem.eq(problem),
+                    stock_transferitem::note.eq(&line_note),
+                ))
                 .execute(conn)?;
-            deltas.insert(item.product_id, *qty);
+            *arrived.entry(item.product_id).or_default() += *qty;
+            if problem == transfer_problem::EXTRA {
+                *surplus.entry(item.product_id).or_default() -= diff;
+            }
         }
-        let entry = Entry { kind: movement_kind::ARRIVE, doc_id: transfer.id, user, happened_at: None, allow_negative: false };
-        move_stock(conn, &target, &deltas, entry)?;
+        let arrive = Entry { kind: movement_kind::ARRIVE, doc_id: transfer.id, user, happened_at: None, allow_negative: false };
+        let ship = Entry { kind: movement_kind::SHIP, doc_id: transfer.id, user, happened_at: None, allow_negative: true };
+        // Остатки двух мест блокируются в порядке id места, как товары внутри места: встречные
+        // приёмки с лишним не будут ждать друг друга по кругу.
+        if source.id < target.id {
+            move_stock(conn, &source, &surplus, ship)?;
+            move_stock(conn, &target, &arrived, arrive)?;
+        } else {
+            move_stock(conn, &target, &arrived, arrive)?;
+            move_stock(conn, &source, &surplus, ship)?;
+        }
         transfer.status = transfer_status::RECEIVED.into();
         transfer.received_by_id = Some(user.id);
         transfer.received_at = Some(time::now());
+        transfer.receive_note = short_text(note);
         save_transfer(conn, &transfer)
     })
+}
+
+/// Склад решает, что делать с недостачей по строке принятой поставки (how — models::transfer_settled):
+/// returned — товар вернулся на остаток отправителя, lost — остаток не меняется.
+pub fn settle_transfer_item(
+    conn: &mut PgConnection,
+    user: &User,
+    transfer_id: i64,
+    item_id: i64,
+    how: &str,
+) -> AppResult<TransferItem> {
+    conn.transaction(|conn| {
+        let LockedTransfer { transfer, source, .. } = locked_transfer(conn, user, transfer_id)?;
+        require_access(user, &source)?;
+        if !transfer_settled::is_known(how) {
+            return op("Неизвестное решение по расхождению.");
+        }
+        if transfer.status != transfer_status::RECEIVED {
+            return op("Сначала получатель должен принять поставку.");
+        }
+        // Строки меняются только под блокировкой перемещения, поэтому своя блокировка им не нужна.
+        let item: Option<TransferItem> = stock_transferitem::table
+            .filter(stock_transferitem::id.eq(item_id))
+            .filter(stock_transferitem::transfer_id.eq(transfer.id))
+            .select(TransferItem::as_select())
+            .first(conn)
+            .optional()?;
+        let Some(item) = item.filter(|item| transfer_problem::needs_settling(&item.problem)) else {
+            return op("В этой строке нет недостачи.");
+        };
+        if !item.settled.is_empty() {
+            return op(format!("Расхождение уже решено: {}.", item.settled_label().to_lowercase()));
+        }
+        if how == transfer_settled::RETURNED {
+            let deltas = BTreeMap::from([(item.product_id, item.shortage())]);
+            let entry = Entry { kind: movement_kind::BACK, doc_id: transfer.id, user, happened_at: None, allow_negative: false };
+            move_stock(conn, &source, &deltas, entry)?;
+        }
+        let item: TransferItem = diesel::update(stock_transferitem::table.find(item.id))
+            .set((
+                stock_transferitem::settled.eq(how),
+                stock_transferitem::settled_by_id.eq(Some(user.id)),
+                stock_transferitem::settled_at.eq(Some(time::now())),
+            ))
+            .returning(TransferItem::as_returning())
+            .get_result(conn)?;
+        // Как transfer.save(): updated_at и сообщение обоим местам (у магазина пропадает «ждёт решения»).
+        save_transfer(conn, &transfer)?;
+        Ok(item)
+    })
+}
+
+/// Расхождения перемещения: строки с отметкой и недостачи, по которым склад ещё не решил.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct Discrepancies {
+    pub problems: i64,
+    pub unsettled: i64,
+}
+
+/// Расхождения по списку перемещений одним запросом. Перемещения без расхождений в ответ не попадают
+/// (`get(..).copied().unwrap_or_default()`).
+pub fn discrepancies(conn: &mut PgConnection, transfer_ids: &[i64]) -> AppResult<HashMap<i64, Discrepancies>> {
+    let mut found: HashMap<i64, Discrepancies> = HashMap::new();
+    if transfer_ids.is_empty() {
+        return Ok(found);
+    }
+    let rows: Vec<(i64, String, String)> = stock_transferitem::table
+        .filter(stock_transferitem::transfer_id.eq_any(transfer_ids))
+        .filter(stock_transferitem::problem.ne(""))
+        .select((stock_transferitem::transfer_id, stock_transferitem::problem, stock_transferitem::settled))
+        .load(conn)?;
+    for (transfer_id, problem, settled) in rows {
+        let counts = found.entry(transfer_id).or_default();
+        counts.problems += 1;
+        if transfer_problem::needs_settling(&problem) && settled.is_empty() {
+            counts.unsettled += 1;
+        }
+    }
+    Ok(found)
 }
 
 /// Склад отказывается отгружать заявку.
@@ -794,10 +974,10 @@ pub fn cancel_transfer(conn: &mut PgConnection, user: &User, transfer_id: i64) -
     })
 }
 
-// --- Списание и инвентаризация -----------------------------------------------
+// --- Списание, инвентаризация, оприходование ---------------------------------
 
-/// Списание (kind = "writeoff"): qty — сколько списать, причина обязательна.
-/// Инвентаризация (kind = "count"): qty — сколько насчитали, остаток может стать любым.
+/// Списание, пересчёт или оприходование без uuid и подтверждения менеджера (кабинет).
+/// Подробности в [`create_adjustment_with`].
 pub fn create_adjustment(
     conn: &mut PgConnection,
     user: &User,
@@ -806,11 +986,45 @@ pub fn create_adjustment(
     raw_lines: &Value,
     reason: &str,
 ) -> AppResult<Adjustment> {
+    create_adjustment_with(conn, user, location, kind, raw_lines, reason, None, None)
+}
+
+/// Списание (kind = "writeoff"): qty — сколько списать, причина обязательна.
+/// Инвентаризация (kind = "count"): qty — сколько насчитали, остаток может стать любым.
+/// Оприходование (kind = "add"): qty — сколько добавить, причина обязательна.
+///
+/// uuid — документ из программы; повтор того же uuid в том же месте нарушает уникальность:
+/// ошибка AppError::Db, её узнаёт db::is_unique_violation (уже проведённый найдёт [`find_adjustment`]).
+/// approved_by — менеджер места, который подтвердил изменение своим логином и паролем; кто он
+/// такой, проверяет вызывающий (API), здесь только запись и защита от чужого.
+#[allow(clippy::too_many_arguments)]
+pub fn create_adjustment_with(
+    conn: &mut PgConnection,
+    user: &User,
+    location: &Location,
+    kind: &str,
+    raw_lines: &Value,
+    reason: &str,
+    uuid: Option<Uuid>,
+    approved_by: Option<&User>,
+) -> AppResult<Adjustment> {
     conn.transaction(|conn| {
         require_access(user, location)?;
+        let movement = match kind {
+            adjustment_kind::WRITEOFF => movement_kind::WRITEOFF,
+            adjustment_kind::COUNT => movement_kind::COUNT,
+            adjustment_kind::ADD => movement_kind::ADD,
+            _ => return op("Неизвестный вид изменения."),
+        };
         let is_count = kind == adjustment_kind::COUNT;
         if !is_count && py::strip(reason).is_empty() {
-            return op("Укажите причину списания.");
+            let what = if kind == adjustment_kind::ADD { "оприходования" } else { "списания" };
+            return op(format!("Укажите причину {what}."));
+        }
+        if let Some(manager) = approved_by
+            && !is_manager_of(manager, location)
+        {
+            return op(format!("{} не менеджер «{}».", manager.display_name(), location.name));
         }
         let lines = parse_lines(conn, user.company_id, raw_lines, is_count, false)?;
         let number = next_number(conn, location.company_id, "adjustment")?;
@@ -823,6 +1037,8 @@ pub fn create_adjustment(
                 stock_adjustment::reason.eq(short_text(reason)),
                 stock_adjustment::created_by_id.eq(Some(user.id)),
                 stock_adjustment::created_at.eq(time::now()),
+                stock_adjustment::uuid.eq(uuid),
+                stock_adjustment::approved_by_id.eq(approved_by.map(|manager| manager.id)),
             ))
             .returning(Adjustment::as_returning())
             .get_result(conn)?;
@@ -832,7 +1048,11 @@ pub fn create_adjustment(
         let mut deltas = BTreeMap::new();
         for line in &lines {
             let before = rows.get(&line.product.id).map(|row| row.stock.qty).unwrap_or_default();
-            let delta = if is_count { line.qty - before } else { -line.qty };
+            let delta = match kind {
+                adjustment_kind::COUNT => line.qty - before,
+                adjustment_kind::ADD => line.qty,
+                _ => -line.qty,
+            };
             items.push((
                 stock_adjustmentitem::adjustment_id.eq(adjustment.id),
                 stock_adjustmentitem::product_id.eq(line.product.id),
@@ -842,9 +1062,46 @@ pub fn create_adjustment(
             deltas.insert(line.product.id, delta);
         }
         diesel::insert_into(stock_adjustmentitem::table).values(&items).execute(conn)?;
-        let kind = if is_count { movement_kind::COUNT } else { movement_kind::WRITEOFF };
-        let entry = Entry { kind, doc_id: adjustment.id, user, happened_at: None, allow_negative: is_count };
+        let entry = Entry { kind: movement, doc_id: adjustment.id, user, happened_at: None, allow_negative: is_count };
         move_stock(conn, location, &deltas, entry)?;
         Ok(adjustment)
     })
+}
+
+/// Уже проведённый документ места с этим uuid (повторная отправка из программы).
+pub fn find_adjustment(conn: &mut PgConnection, location: &Location, uuid: Uuid) -> AppResult<Option<Adjustment>> {
+    Ok(stock_adjustment::table
+        .filter(stock_adjustment::location_id.eq(location.id))
+        .filter(stock_adjustment::uuid.eq(uuid))
+        .select(Adjustment::as_select())
+        .first(conn)
+        .optional()?)
+}
+
+/// Роль пользователя склада или магазина, который работает в этом месте.
+fn role_of(place: &Location) -> &'static str {
+    if place.is_store() { role::STORE } else { role::WAREHOUSE }
+}
+
+/// Действующий менеджер именно этого места: пользователь склада или магазина с отметкой «менеджер».
+/// Аккаунт компании менеджером не бывает.
+pub fn is_manager_of(user: &User, place: &Location) -> bool {
+    user.is_manager
+        && user.is_active
+        && user.company_id == Some(place.company_id)
+        && user.location_id == Some(place.id)
+        && user.role == role_of(place)
+}
+
+/// Есть ли у места действующий менеджер (иначе программе остаётся «обратитесь к администраторам»).
+pub fn has_manager(conn: &mut PgConnection, place: &Location) -> AppResult<bool> {
+    Ok(diesel::select(diesel::dsl::exists(
+        users_user::table
+            .filter(users_user::location_id.eq(place.id))
+            .filter(users_user::company_id.eq(place.company_id))
+            .filter(users_user::role.eq(role_of(place)))
+            .filter(users_user::is_manager.eq(true))
+            .filter(users_user::is_active.eq(true)),
+    ))
+    .get_result(conn)?)
 }

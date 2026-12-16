@@ -447,3 +447,67 @@ async fn user_and_group_links_are_named_in_delete_tree() {
         ],
     );
 }
+
+/// Пользователь, который решил расхождение или подтвердил оприходование как менеджер, удаляется:
+/// документы остаются, ссылка на него пустеет (как у «создал»).
+#[tokio::test]
+async fn deleting_settler_and_manager_keeps_documents() {
+    use ombor::domain::stock;
+    use serde_json::json;
+    let w = make_world();
+    let conn = &mut conn();
+    stock::create_receipt(
+        conn,
+        &w.wh1_user,
+        &w.wh1,
+        &json!([{"product": w.tea.id, "qty": "10", "cost": "9000"}]),
+        None,
+        "",
+        None,
+    )
+    .unwrap();
+    let transfer =
+        stock::create_shipment(conn, &w.wh1_user, &w.wh1, &w.shop1, &json!([{"product": w.tea.id, "qty": "5"}]), "").unwrap();
+    let quantities: stock::Quantities = stock_transferitem::table
+        .filter(stock_transferitem::transfer_id.eq(transfer.id))
+        .select(stock_transferitem::id)
+        .load::<i64>(conn)
+        .unwrap()
+        .into_iter()
+        .map(|id| (id.to_string(), json!("3")))
+        .collect();
+    let item: i64 = quantities.keys().next().unwrap().parse().unwrap();
+    stock::receive_transfer_checked(conn, &w.shop1_user, transfer.id, Some(&quantities), None, "").unwrap();
+    let settler = create_user(conn, &format!("{}_settler", w.prefix), &w.company, "warehouse", Some(&w.wh1));
+    stock::settle_transfer_item(conn, &settler, transfer.id, item, "lost").unwrap();
+    let manager = create_user(conn, &format!("{}_manager", w.prefix), &w.company, "store", Some(&w.shop1));
+    diesel::update(users_user::table.find(manager.id)).set(users_user::is_manager.eq(true)).execute(conn).unwrap();
+    let manager: ombor::models::User =
+        users_user::table.find(manager.id).select(ombor::models::User::as_select()).first(conn).unwrap();
+    let adjustment = stock::create_adjustment_with(
+        conn,
+        &w.shop1_user,
+        &w.shop1,
+        "add",
+        &json!([{"product": w.tea.id, "qty": "1"}]),
+        "Нашёлся при пересчёте",
+        None,
+        Some(&manager),
+    )
+    .unwrap();
+    let browser = root().await;
+    for user in [&settler, &manager] {
+        let page = browser.post(&format!("/admin/users/user/{}/delete/", user.id), &[("post", "yes")]).await;
+        assert_eq!(page.status, 302, "{}", page.text());
+        assert_eq!(count_where(conn, "users_user", "id", user.id), 0);
+    }
+    let (settled, settled_by): (String, Option<i64>) = stock_transferitem::table
+        .find(item)
+        .select((stock_transferitem::settled, stock_transferitem::settled_by_id))
+        .first(conn)
+        .unwrap();
+    assert_eq!((settled.as_str(), settled_by), ("lost", None));
+    let approved: Option<i64> =
+        stock_adjustment::table.find(adjustment.id).select(stock_adjustment::approved_by_id).first(conn).unwrap();
+    assert_eq!(approved, None);
+}

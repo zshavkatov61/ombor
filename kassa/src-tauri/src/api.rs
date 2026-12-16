@@ -175,7 +175,9 @@ mod tests {
         ] {
             assert_eq!(check_server(typed).as_deref(), Ok(saved), "{typed}");
         }
-        for bad in ["http://ombor.uz", "", "https://", "ftp://ombor.uz", "ombor .uz", "http://8.8.8.8", "http://localhost.evil.uz"] {
+        for bad in
+            ["http://ombor.uz", "", "https://", "ftp://ombor.uz", "ombor .uz", "http://8.8.8.8", "http://localhost.evil.uz"]
+        {
             assert!(check_server(bad).is_err(), "{bad}");
         }
     }

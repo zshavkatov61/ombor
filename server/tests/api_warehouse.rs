@@ -175,3 +175,40 @@ async fn unknown_barcode_becomes_a_product() {
     assert_eq!(status, 201, "{received}");
     assert_eq!(qty(&w.wh1, &product), d("3"));
 }
+
+/// Склад меняет остаток в той же программе: менеджер склада сам, кладовщик с его логином и паролем.
+#[tokio::test]
+async fn warehouse_adds_and_writes_off_like_a_store() {
+    let w = make_world();
+    fill(&w);
+    let (kassa, _, entered) = enter(&format!("{}_wh1", w.prefix), Uuid::new_v4()).await;
+    assert_eq!(entered["manager"], json!(false));
+    let (status, info) = kassa.get_json("adjustments").await;
+    assert_eq!(info, json!({"manager": false, "has_manager": false, "adjustments": []}), "{status}");
+    let off = adjustment("writeoff", &w.sugar, "0.5", "Порча");
+    let nobody = "Добавлять и списывать товар может только менеджер. У «Склад 1» менеджера нет: обратитесь к администраторам.";
+    assert_eq!(kassa.post_json("adjustments", &off).await, (403, json!({"error": nobody})));
+    let mgr = make_manager(&w, &w.wh1, "warehouse", "mgr");
+    // Менеджер магазина складу не менеджер, и менеджер другого склада тоже.
+    for other in [make_manager(&w, &w.shop1, "store", "shopmgr"), make_manager(&w, &w.wh2, "warehouse", "wh2mgr")] {
+        assert_eq!(
+            kassa.post_json("adjustments", &with_manager(&off, &other.username, PASSWORD)).await,
+            (403, json!({"error": format!("{} не менеджер «Склад 1».", other.username)}))
+        );
+    }
+    let (status, made) = kassa.post_json("adjustments", &with_manager(&off, &mgr.username, PASSWORD)).await;
+    assert_eq!(status, 201, "{made}");
+    assert_eq!(
+        (&made["user"], &made["approved_by"], &made["items"][0]["after"]),
+        (&json!(format!("{}_wh1", w.prefix)), &json!(mgr.username), &json!("50.000"))
+    );
+    // Менеджер склада в своей программе проводит без подтверждения.
+    let (manager, status, entered) = enter(&mgr.username, Uuid::new_v4()).await;
+    assert_eq!((status, &entered["manager"]), (200, &json!(true)));
+    let (status, added) = manager.post_json("adjustments", &adjustment("add", &w.tea, "5", "Нашёлся при пересчёте")).await;
+    assert_eq!((status, &added["approved_by"], &added["items"][0]["after"]), (201, &Value::Null, &json!("105.000")));
+    let (_, list) = kassa.get_json("adjustments").await;
+    assert_eq!(list, json!({"manager": false, "has_manager": true, "adjustments": [added, made]}));
+    assert_eq!((qty(&w.wh1, &w.sugar), qty(&w.wh1, &w.tea)), (d("50"), d("105")));
+    assert!(journal_matches_stock());
+}

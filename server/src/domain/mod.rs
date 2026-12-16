@@ -25,11 +25,15 @@
 //!   `*_query` для своих фильтров, как QuerySet), `can_act_for`.
 //! * [`stock`] — приход (`create_receipt`, `cancel_receipt`, `get_or_create_supplier`),
 //!   перемещения (`request_transfer`, `create_shipment`, `ship_transfer`, `receive_transfer`,
-//!   `reject_transfer`, `cancel_transfer`, `check_route`), списание и пересчёт
-//!   (`create_adjustment`), разбор строк (`parse_lines`, `parse_qty`, `parse_money`),
-//!   `require_access`, `next_number`, `lock_stock`, `move_stock`.
+//!   `reject_transfer`, `cancel_transfer`, `check_route`), приёмка с проверкой
+//!   (`receive_transfer_checked`) и решение склада по недостаче (`settle_transfer_item`),
+//!   расхождения списка перемещений (`discrepancies`), списание, пересчёт и оприходование
+//!   (`create_adjustment`, `create_adjustment_with` с uuid и менеджером, `find_adjustment`),
+//!   менеджеры места (`is_manager_of`, `has_manager`), разбор строк (`parse_lines`, `parse_qty`,
+//!   `parse_money`), `require_access`, `next_number`, `lock_stock`, `move_stock`.
 //!   Строки документа: `json!([{"product": id, "qty": "1,5", "cost": "9000"}])`.
 //!   Количества при отгрузке и приёмке: `Quantities` = `{"<id строки>": количество}`, None — как в документе.
+//!   Отметки при приёмке: `Problems` = `{"<id строки>": {"kind": "short", "note": "..."}}`.
 //! * [`sales`] — `save_shift`, `save_sale` (данные кассы как объект JSON), `parse_uuid`,
 //!   `parse_time`, `parse_number`.
 //! * [`reports`] — `Period` (дни по Ташкенту, `last_days`, `start`, `end`, `days`), `today`,

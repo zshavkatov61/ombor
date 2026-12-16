@@ -9,6 +9,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use common::*;
 use diesel::connection::SimpleConnection;
+use diesel::migration::{Migration, MigrationSource};
+use diesel::pg::Pg;
 use diesel::prelude::*;
 use ombor::models::User;
 use ombor::schema::*;
@@ -273,21 +275,25 @@ struct Line {
     line: String,
 }
 
-/// Столбцы по порядку, ограничения и индексы таблиц, которые меняли две миграции Django.
+/// Таблицы, которые меняют миграции после BASELINE: две миграции Django и миграции сервера.
+const CHANGED_TABLES: &str =
+    "'companies_device', 'stock_receipt', 'users_user', 'stock_transfer', 'stock_transferitem', 'stock_adjustment'";
+
+/// Столбцы по порядку (с умолчаниями), ограничения и индексы таблиц из CHANGED_TABLES.
 fn schema_of(conn: &mut PgConnection) -> Vec<String> {
-    diesel::sql_query(
+    diesel::sql_query(format!(
         "SELECT table_name || ' ' || row_number() OVER (PARTITION BY table_name ORDER BY ordinal_position) || ' ' ||
-                column_name || ' ' || data_type || ' ' || is_nullable AS line
+                column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '') AS line
            FROM information_schema.columns
-          WHERE table_schema = 'public' AND table_name IN ('companies_device', 'stock_receipt')
+          WHERE table_schema = 'public' AND table_name IN ({CHANGED_TABLES})
          UNION ALL
          SELECT conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint
-          WHERE conrelid IN ('public.companies_device'::regclass, 'public.stock_receipt'::regclass)
+          WHERE conrelid::regclass::text IN ({CHANGED_TABLES})
          UNION ALL
          SELECT tablename || ' ' || indexdef FROM pg_indexes
-          WHERE schemaname = 'public' AND tablename IN ('companies_device', 'stock_receipt')
-         ORDER BY 1",
-    )
+          WHERE schemaname = 'public' AND tablename IN ({CHANGED_TABLES})
+         ORDER BY 1"
+    ))
     .load::<Line>(conn)
     .unwrap()
     .into_iter()
@@ -295,10 +301,25 @@ fn schema_of(conn: &mut PgConnection) -> Vec<String> {
     .collect()
 }
 
+/// Миграции сервера после BASELINE, по порядку.
+fn later_migrations() -> Vec<Box<dyn Migration<Pg>>> {
+    let mut found: Vec<Box<dyn Migration<Pg>>> = MigrationSource::<Pg>::migrations(&ombor::db::MIGRATIONS)
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.name().version().to_string().as_str() > ombor::db::BASELINE)
+        .collect();
+    found.sort_by_key(|m| m.name().version().to_string());
+    found
+}
+
 #[test]
 fn django_database_gets_its_last_two_migrations_on_start() {
     let scratch = scratch_database("dj");
     let reference = schema_of(&mut conn());
+    let later = later_migrations();
+    let later_versions: Vec<String> = later.iter().map(|m| m.name().version().to_string()).collect();
+    assert!(!later_versions.is_empty(), "миграции сервера после BASELINE");
+    let all_versions: Vec<String> = std::iter::once(ombor::db::BASELINE.to_string()).chain(later_versions.clone()).collect();
     {
         let db = ombor::db::Db::connect(&scratch, 2).unwrap();
         let conn = &mut db.get().unwrap();
@@ -315,33 +336,46 @@ fn django_database_gets_its_last_two_migrations_on_start() {
             ALTER TABLE stock_receipt DROP COLUMN uuid;
             DELETE FROM django_migrations
              WHERE (app, name) IN (('companies', '0002_device_location'), ('stock', '0002_receipt_uuid'));";
+        // Таблицы базы Django ещё и без столбцов миграций сервера: их down.sql, от новых к старым.
+        // Отметки в __diesel_schema_migrations при этом остаются, как при восстановлении копии.
+        let to_django_tables = |conn: &mut PgConnection| {
+            for migration in later.iter().rev() {
+                migration.revert(conn).unwrap();
+            }
+            conn.batch_execute(to_django_head).unwrap();
+        };
         let migrations = |conn: &mut PgConnection| -> i64 { django_migrations::table.count().get_result(conn).unwrap() };
         let baseline = |conn: &mut PgConnection| -> Vec<String> {
-            diesel::sql_query("SELECT version AS line FROM __diesel_schema_migrations")
+            diesel::sql_query("SELECT version AS line FROM __diesel_schema_migrations ORDER BY version")
                 .load::<Line>(conn)
                 .unwrap()
                 .into_iter()
                 .map(|l| l.line)
                 .collect()
         };
-        // 1. Первый запуск на боевой базе Django: обе миграции применяются, схема как BASELINE.
-        conn.batch_execute(to_django_head).unwrap();
+        // 1. Первый запуск на боевой базе Django: обе миграции применяются, схема отмечается как
+        // BASELINE, миграции сервера выполняются.
+        to_django_tables(conn);
         conn.batch_execute("DROP TABLE __diesel_schema_migrations").unwrap();
-        assert!(ombor::db::migrate(conn).unwrap().is_empty());
+        assert_eq!(ombor::db::migrate(conn).unwrap(), later_versions);
         assert_eq!(schema_of(conn), reference);
-        assert_eq!((migrations(conn), baseline(conn)), (27, vec![ombor::db::BASELINE.to_string()]));
+        assert_eq!((migrations(conn), baseline(conn)), (27, all_versions.clone()));
         let location: i64 = companies_device::table.find(device.id).select(companies_device::location_id).first(conn).unwrap();
         assert_eq!(location, shop.id);
-        // 2. Поверх нашей базы восстановили копию до перехода: отметка есть, схема старая.
-        conn.batch_execute(to_django_head).unwrap();
-        assert!(ombor::db::migrate(conn).unwrap().is_empty());
+        // 2. Поверх нашей базы восстановили копию до перехода: отметки есть, схема старая. Миграции
+        // сервера, чьих столбцов нет, выполняются снова: иначе каждый запрос падал бы с 500.
+        to_django_tables(conn);
+        assert_eq!(ombor::db::migrate(conn).unwrap(), later_versions);
         assert_eq!((schema_of(conn), migrations(conn)), (reference.clone(), 27));
-        // 3. Прежняя версия оборвалась между созданием таблицы отметок и отметкой.
-        conn.batch_execute("DELETE FROM __diesel_schema_migrations").unwrap();
+        assert_eq!(baseline(conn), all_versions);
         assert!(ombor::db::migrate(conn).unwrap().is_empty());
-        assert_eq!(baseline(conn), vec![ombor::db::BASELINE.to_string()]);
+        // 3. Прежняя версия оборвалась между созданием таблицы отметок и отметкой. Столбцы миграций
+        // сервера здесь уже есть: их DDL с IF NOT EXISTS проходит повторно без ошибки.
+        conn.batch_execute("DELETE FROM __diesel_schema_migrations").unwrap();
+        assert_eq!(ombor::db::migrate(conn).unwrap(), later_versions);
+        assert_eq!((schema_of(conn), baseline(conn)), (reference.clone(), all_versions.clone()));
         // 4. Нет более ранней миграции: сервер не стартует и ничего не меняет.
-        conn.batch_execute(to_django_head).unwrap();
+        to_django_tables(conn);
         conn.batch_execute("DELETE FROM django_migrations WHERE app = 'releases'").unwrap();
         let error = ombor::db::migrate(conn).unwrap_err().to_string();
         assert!(error.contains("не хватает миграций: releases.0001_kassa_release. Примените их в Django"), "{error}");

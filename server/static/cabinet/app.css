@@ -84,6 +84,9 @@ td a:hover { text-decoration-color: currentColor; }
 td .sub { display: block; color: var(--color-muted); font-size: var(--text-xs); }
 tfoot td { font-weight: 600; border-bottom: 0; }
 td input.cell { width: 110px; text-align: end; }
+/* Отметка и комментарий строки при приёмке: шире числа, текст слева. */
+td select.cell { width: auto; min-width: 150px; }
+td input.cell.note { width: 200px; text-align: start; }
 .matrix th:first-child, .matrix td:first-child { position: sticky; inset-inline-start: 0; background: var(--color-paper); min-width: 220px; max-width: 360px; z-index: var(--z-base); }
 .matrix tbody tr:hover td:first-child { background: var(--color-paper-2); }
 .matrix thead tr:last-child th { white-space: normal; min-width: 84px; }
@@ -101,6 +104,7 @@ h1 .tag { font-size: var(--text-sm); font-weight: 500; letter-spacing: 0; vertic
 .tag.shipped { background: var(--tint-accent); }
 .tag.received { background: var(--tint-success); }
 .tag.rejected, .tag.off { background: var(--tint-error); }
+.tag.issue { background: var(--tint-warn); }
 
 .note { padding: var(--space-sm) var(--space-md); border-radius: var(--radius-card); background: var(--tint-success); margin-bottom: var(--space-md); }
 .note.error { background: var(--tint-error); }

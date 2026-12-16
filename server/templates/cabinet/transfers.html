@@ -11,7 +11,7 @@
 </form>
 {% if page.object_list %}<div class="scroll"><table>
   <thead><tr><th>Номер</th><th>Состояние</th><th>Откуда</th><th>Куда</th><th class="num">Товаров</th><th>Создано</th><th>Кем</th></tr></thead>
-  <tbody>{% for t in page.object_list %}<tr><td><a href="{{ url('transfers_detail', t.id) }}">№{{ t.number }}</a></td><td><span class="tag {{ t.status }}">{{ t.status_label }}</span></td><td>{{ t.source }}</td><td>{{ t.target }}</td><td class="num">{{ t.lines }}</td><td class="nowrap">{{ t.created_at|date("j E, H:i") }}</td><td>{{ t.created_by }}</td></tr>{% endfor %}</tbody>
+  <tbody>{% for t in page.object_list %}<tr><td><a href="{{ url('transfers_detail', t.id) }}">№{{ t.number }}</a></td><td><span class="tag {{ t.status }}">{{ t.status_label }}</span>{% if t.unsettled %} <span class="tag issue" title="Строк с недостачей без решения: {{ t.unsettled }}">Есть расхождения</span>{% endif %}</td><td>{{ t.source }}</td><td>{{ t.target }}</td><td class="num">{{ t.lines }}</td><td class="nowrap">{{ t.created_at|date("j E, H:i") }}</td><td>{{ t.created_by }}</td></tr>{% endfor %}</tbody>
 </table></div>{% include "cabinet/_pager.html" %}
 {% else %}<div class="empty"><p>{% if request.GET.status or request.GET.place %}С такими условиями документов нет.{% else %}Здесь будут заявки магазинов и отгрузки со складов.{% endif %}</p></div>{% endif %}
 {% endblock %}

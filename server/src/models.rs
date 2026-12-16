@@ -1,4 +1,5 @@
-//! Строки таблиц. Таблицы и столбцы те же, что создал Django (schema.rs).
+//! Строки таблиц. Таблицы и столбцы те же, что создал Django (schema.rs), плюс новые столбцы
+//! из migrations/: они добавлены в конец таблиц и в конец структур.
 //!
 //! Запросы всегда выбирают `Model::as_select()`, поэтому порядок полей не важен.
 
@@ -112,6 +113,8 @@ pub struct User {
     pub company_id: Option<i64>,
     pub location_id: Option<i64>,
     pub role: String,
+    /// Менеджер склада или магазина: добавляет и списывает товар в программе своего места.
+    pub is_manager: bool,
 }
 
 impl User {
@@ -278,6 +281,10 @@ pub mod movement_kind {
     pub const RETURN: &str = "return";
     pub const WRITEOFF: &str = "writeoff";
     pub const COUNT: &str = "count";
+    /// Оприходование из программы (найденный при пересчёте товар и т.п.).
+    pub const ADD: &str = "add";
+    /// Склад вернул себе недостачу по поставке.
+    pub const BACK: &str = "back";
 
     pub const ALL: &[(&str, &str)] = &[
         (RECEIPT, "Приход"),
@@ -289,6 +296,8 @@ pub mod movement_kind {
         (RETURN, "Возврат покупателя"),
         (WRITEOFF, "Списание"),
         (COUNT, "Инвентаризация"),
+        (ADD, "Оприходование"),
+        (BACK, "Возврат по расхождению"),
     ];
 
     pub fn label(kind: &str) -> &'static str {
@@ -391,6 +400,8 @@ pub struct Transfer {
     pub shipped_by_id: Option<i64>,
     pub source_id: i64,
     pub target_id: i64,
+    /// Общий комментарий получателя к приёмке.
+    pub receive_note: String,
 }
 
 impl Transfer {
@@ -399,6 +410,56 @@ impl Transfer {
     }
 }
 
+/// Почему принято не столько, сколько отгружено (отметка получателя при проверке поставки).
+pub mod transfer_problem {
+    /// Не доехало.
+    pub const SHORT: &str = "short";
+    /// Доехало испорченным, на остаток не принято.
+    pub const DAMAGED: &str = "damaged";
+    /// Привезли другой товар.
+    pub const WRONG: &str = "wrong";
+    /// Доехало больше, чем отгружено.
+    pub const EXTRA: &str = "extra";
+
+    pub const ALL: &[(&str, &str)] = &[(SHORT, "Недостача"), (DAMAGED, "Брак"), (WRONG, "Не тот товар"), (EXTRA, "Лишнее")];
+
+    /// Пустая строка (расхождения нет) даёт пустую подпись.
+    pub fn label(kind: &str) -> &'static str {
+        ALL.iter().find(|(code, _)| *code == kind).map(|(_, label)| *label).unwrap_or("")
+    }
+
+    pub fn is_known(kind: &str) -> bool {
+        ALL.iter().any(|(code, _)| *code == kind)
+    }
+
+    /// Принято меньше отгруженного: по такой строке склад решает, вернуть товар себе или списать.
+    /// Лишнее решения не ждёт: оно сразу уходит с остатка отправителя.
+    pub fn needs_settling(kind: &str) -> bool {
+        matches!(kind, SHORT | DAMAGED | WRONG)
+    }
+}
+
+/// Что склад сделал с недостачей по строке поставки.
+pub mod transfer_settled {
+    /// Товар вернулся на остаток отправителя.
+    pub const RETURNED: &str = "returned";
+    /// Остаток не меняется: товар потерян.
+    pub const LOST: &str = "lost";
+
+    pub const ALL: &[(&str, &str)] = &[(RETURNED, "Возвращено отправителю"), (LOST, "Списано как потеря")];
+
+    /// Пустая строка (ещё не решено) даёт пустую подпись.
+    pub fn label(how: &str) -> &'static str {
+        ALL.iter().find(|(code, _)| *code == how).map(|(_, label)| *label).unwrap_or("")
+    }
+
+    pub fn is_known(how: &str) -> bool {
+        ALL.iter().any(|(code, _)| *code == how)
+    }
+}
+
+/// Строка перемещения. После приёмки: shipped_qty — сколько отгрузил склад, received_qty — сколько
+/// получатель принял на остаток (целый товар, тот самый), problem — почему они разные.
 #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
 #[diesel(table_name = stock_transferitem, check_for_backend(diesel::pg::Pg))]
 pub struct TransferItem {
@@ -408,6 +469,14 @@ pub struct TransferItem {
     pub received_qty: Option<Decimal>,
     pub product_id: i64,
     pub transfer_id: i64,
+    /// transfer_problem или пусто.
+    pub problem: String,
+    /// Комментарий получателя к строке.
+    pub note: String,
+    /// transfer_settled или пусто.
+    pub settled: String,
+    pub settled_at: Option<Moment>,
+    pub settled_by_id: Option<i64>,
 }
 
 impl TransferItem {
@@ -418,22 +487,47 @@ impl TransferItem {
             _ => Decimal::ZERO,
         }
     }
+
+    /// Принято минус отгружено: меньше нуля — недостача, больше — лишнее; до приёмки ноль.
+    pub fn difference(&self) -> Decimal {
+        match (self.shipped_qty, self.received_qty) {
+            (Some(shipped), Some(received)) => received - shipped,
+            _ => Decimal::ZERO,
+        }
+    }
+
+    pub fn problem_label(&self) -> &'static str {
+        transfer_problem::label(&self.problem)
+    }
+
+    pub fn settled_label(&self) -> &'static str {
+        transfer_settled::label(&self.settled)
+    }
+
+    /// Недостача, по которой склад ещё не решил, что делать.
+    pub fn is_unsettled(&self) -> bool {
+        transfer_problem::needs_settling(&self.problem) && self.settled.is_empty()
+    }
 }
 
 pub mod adjustment_kind {
     pub const WRITEOFF: &str = "writeoff";
     pub const COUNT: &str = "count";
+    /// Товар добавляется на остаток (найден при пересчёте, вернули без чека).
+    pub const ADD: &str = "add";
+
+    pub const ALL: &[(&str, &str)] = &[(WRITEOFF, "Списание"), (COUNT, "Инвентаризация"), (ADD, "Оприходование")];
 
     pub fn label(kind: &str) -> &'static str {
-        match kind {
-            WRITEOFF => "Списание",
-            COUNT => "Инвентаризация",
-            _ => "",
-        }
+        ALL.iter().find(|(code, _)| *code == kind).map(|(_, label)| *label).unwrap_or("")
+    }
+
+    pub fn is_known(kind: &str) -> bool {
+        ALL.iter().any(|(code, _)| *code == kind)
     }
 }
 
-/// Списание или инвентаризация в одном месте.
+/// Списание, инвентаризация или оприходование в одном месте.
 #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
 #[diesel(table_name = stock_adjustment, check_for_backend(diesel::pg::Pg))]
 pub struct Adjustment {
@@ -445,6 +539,16 @@ pub struct Adjustment {
     pub company_id: i64,
     pub created_by_id: Option<i64>,
     pub location_id: i64,
+    /// uuid из программы: повторная отправка того же документа его не повторяет.
+    pub uuid: Option<Uuid>,
+    /// Менеджер, который подтвердил изменение логином и паролем в программе продавца.
+    pub approved_by_id: Option<i64>,
+}
+
+impl Adjustment {
+    pub fn kind_label(&self) -> &'static str {
+        adjustment_kind::label(&self.kind)
+    }
 }
 
 #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]

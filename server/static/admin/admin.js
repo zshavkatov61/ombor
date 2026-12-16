@@ -344,19 +344,27 @@
   }
 
   // Поле скрывается вместе со строкой формы; значение откладывается и возвращается, если поле
-  // снова нужно (случайно переключили и вернули). Возвращает sync(show).
+  // снова нужно (случайно переключили и вернули). У флажка значение — отметка. Возвращает sync(show).
   function toggleRow(input, label) {
     var row = input.closest(".form-row");
+    var flag = input.type === "checkbox";
     var saved = { value: "", label: "" };
+    function read() { return flag ? (input.checked ? "on" : "") : input.value; }
+    function write(value) {
+      if (flag) input.checked = value !== "";
+      else input.value = value;
+    }
     return function (show) {
       row.classList.toggle("hidden", !show);
-      if (!show && input.value) {
-        saved = { value: input.value, label: label ? label.innerHTML : "" };
-        input.value = "";
+      if (!show && read()) {
+        saved = { value: read(), label: label ? label.innerHTML : "" };
+        write("");
         if (label) label.innerHTML = "";
-      } else if (show && !input.value && saved.value) {
-        input.value = saved.value;
+      } else if (show && !read() && saved.value) {
+        write(saved.value);
         if (label) label.innerHTML = saved.label;
+        // Отложенное возвращается один раз: то, что потом очистили руками, не вернётся само.
+        saved = { value: "", label: "" };
       }
     };
   }
@@ -377,6 +385,23 @@
     }
     role.addEventListener("change", sync);
     if (company) company.addEventListener("change", sync);
+    sync();
+  }
+
+  // Пользователь: менеджер бывает только у входа склада или магазина (он меняет остатки в
+  // программе своего места), у аккаунта компании отметка скрыта и снята, как поле места.
+  // Ошибку сервера под отметкой видно, пока роль не меняли: иначе она спряталась бы вместе со строкой.
+  function initUserManager() {
+    var role = $('select[name="role"]');
+    var input = $("#id_is_manager");
+    if (!role || !input || !input.closest(".form-row")) return;
+    var keep = input.closest(".form-row").classList.contains("has-error");
+    var show = toggleRow(input, null);
+    function sync() { show(keep || role.value === "warehouse" || role.value === "store"); }
+    role.addEventListener("change", function () {
+      keep = false;
+      sync();
+    });
     sync();
   }
 
@@ -455,6 +480,7 @@
     initDual();
     initLookups();
     initUserRole();
+    initUserManager();
     initPlaceLinks();
     initProductCategory();
     initInlines();

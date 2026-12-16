@@ -34,18 +34,28 @@ struct UserRow {
     username: String,
     is_active: bool,
     last_login: Option<Moment>,
+    /// Менеджером бывает только сотрудник склада или магазина, не вход компании.
+    can_manage: bool,
+    is_manager: bool,
 }
 
 impl From<&User> for UserRow {
     fn from(user: &User) -> UserRow {
+        let can_manage = can_be_manager(user);
         UserRow {
             id: user.id,
             name: user.name.clone(),
             username: user.username.clone(),
             is_active: user.is_active,
             last_login: user.last_login,
+            can_manage,
+            is_manager: can_manage && user.is_manager,
         }
     }
+}
+
+fn can_be_manager(user: &User) -> bool {
+    user.is_warehouse() || user.is_store()
 }
 
 /// AccountForm: новый вход склада, магазина или второго человека компании.
@@ -666,6 +676,44 @@ pub async fn user_toggle(mut web: Web, Path(pk): Path<String>, body: Bytes) -> R
                 message: format!("Вход «{}» {}.", target.username, if active { "включён" } else { "отключён" }),
                 to: back_to(&target),
             })
+        })
+        .await;
+    finish(&mut web, &cab, "cabinet/places.html", outcome).await
+}
+
+/// Сделать вход склада или магазина менеджером или снять отметку. Менеджер добавляет и списывает
+/// товар в программе своего места; остальным программа просит его логин и пароль.
+pub async fn user_manager(mut web: Web, Path(pk): Path<String>, body: Bytes) -> Response {
+    let Some(pk) = common::pk(&pk) else { return not_found(&web) };
+    let cab = match common::enter(&mut web, &body, "places_user_manager", COMPANY_ONLY).await {
+        Ok(cab) => cab,
+        Err(response) => return response,
+    };
+    if !cab.is_post {
+        return not_allowed(&web, "POST");
+    }
+    let company_id = cab.company.id;
+    let outcome = web
+        .state
+        .db
+        .run(move |conn| {
+            let Some(target) = company_user(conn, pk, company_id)? else { return Ok(Outcome::Missing) };
+            if !can_be_manager(&target) {
+                return Ok(Outcome::Done {
+                    level: "error",
+                    message: "Менеджер бывает только у склада или магазина.".into(),
+                    to: back_to(&target),
+                });
+            }
+            let manager = !target.is_manager;
+            // Права проверяются при каждом запросе программы, поэтому сессии не трогаем.
+            diesel::update(users_user::table.find(target.id)).set(users_user::is_manager.eq(manager)).execute(conn)?;
+            let message = if manager {
+                format!("«{}» теперь менеджер: добавляет и списывает товар в программе.", target.display_name())
+            } else {
+                format!("«{}» больше не менеджер.", target.display_name())
+            };
+            Ok(Outcome::Done { level: "success", message, to: back_to(&target) })
         })
         .await;
     finish(&mut web, &cab, "cabinet/places.html", outcome).await

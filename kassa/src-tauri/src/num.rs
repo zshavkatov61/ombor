@@ -5,11 +5,7 @@ pub const QTY: u32 = 3;
 
 /// «1 250,5» -> 125050 при places = 2. Лишние знаки после запятой считаются ошибкой.
 pub fn parse(text: &str, places: u32) -> Result<i64, String> {
-    let clean: String = text
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .map(|c| if c == ',' { '.' } else { c })
-        .collect();
+    let clean: String = text.chars().filter(|c| !c.is_whitespace()).map(|c| if c == ',' { '.' } else { c }).collect();
     let bad = || format!("«{}»: нужно число", text.trim());
     let (negative, digits) = match clean.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -68,10 +64,7 @@ pub fn spread_discount(totals: &[i64], discount: i64) -> Vec<i64> {
     if sum == 0 || discount == 0 {
         return vec![0; totals.len()];
     }
-    let mut parts: Vec<i64> = totals
-        .iter()
-        .map(|t| (*t as i128 * discount as i128 / sum as i128) as i64)
-        .collect();
+    let mut parts: Vec<i64> = totals.iter().map(|t| (*t as i128 * discount as i128 / sum as i128) as i64).collect();
     let mut left = discount - parts.iter().sum::<i64>();
     for (part, total) in parts.iter_mut().zip(totals) {
         let add = left.min(total - *part);
