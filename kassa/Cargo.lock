@@ -2093,7 +2093,7 @@ dependencies = [
 
 [[package]]
 name = "kassa-core"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "chrono",
  "futures-util",
@@ -2647,7 +2647,7 @@ dependencies = [
 
 [[package]]
 name = "ombor-kassa"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "kassa-core",
  "serde_json",
