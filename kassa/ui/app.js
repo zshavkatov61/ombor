@@ -171,12 +171,11 @@ async function refresh() {
     if (before.logged_in !== false) drawLogin();
     return;
   }
-  $("store").textContent = state.store;
-  $("cashier").textContent = `${state.device}, ${state.cashier}`;
+  drawPlace();
   const net = $("net");
   const [errors, unsent, what] = isWarehouse() ? [state.refused_docs, state.queued_docs, "приходов"] : [state.errors, state.unsent, "чеков"];
-  net.className = "link-state" + (errors ? " bad" : state.online ? "" : " off");
-  net.textContent = errors
+  net.className = "link-state" + (errors ? " bad" : !state.online ? " off" : unsent ? " busy" : "");
+  $("net-text").textContent = errors
     ? `Сервер не принял ${what}: ${errors}`
     : state.online
       ? unsent ? `Отправляю ${what}: ${unsent}` : "На связи"
@@ -188,6 +187,62 @@ async function refresh() {
     drawTabs();
     show(home());
   }
+}
+
+// --- Шапка: место, кассир ---
+
+const SVG = "http://www.w3.org/2000/svg";
+/** Значки места, линии 24×24: магазин с навесом и склад с воротами. */
+const PLACE_ICONS = {
+  store: ["M4.5 10.8V20h15v-9.2", "M3 9.5 5 4.5h14l2 5", "M3 9.5a3 3 0 0 0 6 0a3 3 0 0 0 6 0a3 3 0 0 0 6 0", "M10 20v-4.5h4V20"],
+  warehouse: ["M3 20V9.3L12 4l9 5.3V20", "M7 20v-7.5h10V20", "M7 15.5h10", "M7 18h10"],
+};
+function placeIcon(kind) {
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  for (const d of PLACE_ICONS[kind]) {
+    const path = document.createElementNS(SVG, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+/** Буквы для кружка: первые буквы двух первых слов («Ахмад Каримов» — «АК», «Кассир» — «К»). */
+function initials(name) {
+  const words = String(name || "").trim().split(/\s+/).filter((w) => /^\p{L}/u.test(w));
+  if (!words.length) return String(name || "").trim().slice(0, 1).toUpperCase() || "?";
+  return words.slice(0, 2).map((w) => [...w][0]).join("").toUpperCase();
+}
+/** Оттенок кружка: постоянный для имени. h = h * 31 + код буквы (u32), оттенок — HUES[h % 8]. */
+const HUES = [30, 65, 145, 185, 230, 265, 300, 340];
+function avatarHue(name) {
+  let hash = 0;
+  for (const ch of String(name || "").trim()) hash = (Math.imul(hash, 31) + ch.codePointAt(0)) >>> 0;
+  return HUES[hash % HUES.length];
+}
+
+/** Кружок с буквами имени: новый или уже стоящий в шапке. */
+function paintAvatar(el, name) {
+  el.textContent = initials(name);
+  el.style.setProperty("--avatar-hue", avatarHue(name));
+  return el;
+}
+
+function drawPlace() {
+  const kind = isWarehouse() ? "warehouse" : "store";
+  const icon = $("place-icon");
+  if (icon.dataset.kind !== kind) {
+    icon.dataset.kind = kind;
+    icon.replaceChildren(placeIcon(kind));
+  }
+  $("store").textContent = state.store;
+  $("device").textContent = state.device || "";
+  $("place").title = [isWarehouse() ? `Склад «${state.store}»` : `Магазин «${state.store}»`, state.device].filter(Boolean).join(", ");
+  const name = state.cashier || "";
+  $("cashier-name").textContent = name;
+  paintAvatar($("avatar"), name);
+  $("cashier").setAttribute("aria-label", name ? `${name}: профиль` : "Профиль");
 }
 
 /** Открывает вкладку; args уходят её экрану (например, какую поставку выбрать). */
@@ -1332,7 +1387,9 @@ async function askProfile() {
   const problem = h("p", { class: "problem", role: "alert" });
   const exit = h("button", { class: "btn", type: "button", onclick: () => busy(exit, () => logOut().catch((error) => { problem.textContent = error; })) }, "Выйти");
   openDialog(h("div", { class: "form" },
-    h("h2", {}, "Профиль"),
+    h("div", { class: "who-head" },
+      paintAvatar(h("span", { class: "avatar", "aria-hidden": "true" }), p.name || state.cashier),
+      h("div", {}, h("h2", {}, "Профиль"), h("p", { class: "muted" }, p.username))),
     p.note ? h("p", { class: "notes" }, p.note) : null,
     h("dl", { class: "facts" },
       fact("Имя", p.name || "не указано"),
@@ -1395,13 +1452,76 @@ function askPassword() {
 
 // --- Настройки ---
 
+/**
+ * Номер, под которым русская кодировка CP866 стоит в принтере (ESC t n). Чек всегда кодируется
+ * в CP866, меняется только номер. По руководствам производителей:
+ *   17 — Epson TM (TM-T88V Technical Reference, «Page 17 PC866: Cyrillic #2»), Xprinter (80XX
+ *        Programmer Manual), HPRT (PPTII-A Programming Manual), Sunmi (Inbuilt Printer Developer
+ *        Documentation, «17 CP866»), Star и Sewoo в режиме ESC/POS;
+ *    7 — Rongta (RP80 и RPP02N Command Set, «7 CP866 Cyrillic #2»; у них 17 — греческая WCP1253)
+ *        и АТОЛ RP-326 (инструкция АТОЛ: «Кодировка принтера» 7);
+ *   59 — китайские POS-58 и POS-80 (Netum и похожие): CP866 и под 17, и под 59 (escpos-printer-db).
+ */
+const CODEPAGES = [
+  [17, "17 — Epson, Xprinter, HPRT, Sunmi"],
+  [7, "7 — Rongta, АТОЛ RP-326"],
+  [59, "59 — китайские POS-58 и POS-80"],
+];
+
+/** Кодовая страница: готовые номера и «Другой номер…» с полем для своего. */
+function codepageField(current) {
+  const known = CODEPAGES.some(([n]) => n === current);
+  const number = h("input", { type: "number", min: 0, max: 255, step: 1, inputmode: "numeric", value: String(current), "aria-label": "Номер кодовой страницы", hidden: known, disabled: known });
+  const preset = h("select", { "aria-label": "Кодовая страница", onchange: () => {
+    const other = preset.value === "other";
+    // Скрытое поле не проверяется формой: иначе «Сохранить» молча не срабатывал бы.
+    number.hidden = number.disabled = !other;
+    number.removeAttribute("aria-invalid");
+    if (other) { number.focus(); number.select(); }
+  } },
+    CODEPAGES.map(([n, label]) => h("option", { value: String(n), selected: n === current }, label)),
+    h("option", { value: "other", selected: !known }, "Другой номер…"));
+  /** Выбранный номер; ошибка, если свой номер не от 0 до 255. */
+  const value = () => {
+    if (preset.value !== "other") return Number(preset.value);
+    const n = Number(number.value.trim());
+    if (!number.value.trim() || !Number.isInteger(n) || n < 0 || n > 255) {
+      number.setAttribute("aria-invalid", "true");
+      number.focus();
+      throw "Номер кодовой страницы: целое число от 0 до 255";
+    }
+    number.removeAttribute("aria-invalid");
+    return n;
+  };
+  const field = h("div", { class: "field" },
+    h("span", {}, "Кодовая страница"),
+    h("div", { class: "codepage" }, preset, number),
+    h("small", {}, "Номер русской кодировки CP866 в принтере: если вместо букв печатаются знаки, выберите другой вариант и нажмите «Проверить печать»."),
+    h("small", {}, "Ў печатается, а Қ, Ғ, Ҳ в CP866 нет: на чеке они будут К, Г, Х."));
+  return { field, value };
+}
+
+/** «Тема»: светлая, тёмная или как в системе (theme.js). */
+function themeField() {
+  const current = window.omborTheme?.choice() ?? "system";
+  const choice = (label, value) => h("button", { type: "button", "aria-pressed": String(current === value), onclick: (e) => {
+    window.omborTheme?.set(value);
+    for (const b of e.currentTarget.parentNode.children) b.setAttribute("aria-pressed", String(b === e.currentTarget));
+  } }, label);
+  return h("div", { class: "field" },
+    h("span", { id: "theme-label" }, "Тема"),
+    h("div", { class: "choice", role: "group", "aria-labelledby": "theme-label" }, choice("Светлая", "light"), choice("Тёмная", "dark"), choice("Как в системе", "system")),
+    h("small", {}, "«Как в системе» — тема меняется вместе с Windows."));
+}
+
 async function drawSettings() {
   const { settings, available } = await invoke("printer_settings");
   if (tab !== "settings") return;
   const target = h("div");
+  const codepage = codepageField(settings.codepage);
   const read = () => {
     const data = new FormData(form);
-    return { kind: data.get("kind"), target: (data.get("target") || "").trim(), baud: Number(data.get("baud") || 9600), width: Number(data.get("width")), codepage: Number(data.get("codepage")), auto: data.has("auto"), drawer: data.has("drawer") };
+    return { kind: data.get("kind"), target: (data.get("target") || "").trim(), baud: Number(data.get("baud") || 9600), width: Number(data.get("width")), codepage: codepage.value(), auto: data.has("auto"), drawer: data.has("drawer") };
   };
   const option = (value, label, current) => h("option", { value: String(value), selected: String(value) === String(current) }, label);
   const names = (list) => [...new Set([...list, settings.target].filter(Boolean))].map((n) => option(n, n, settings.target));
@@ -1410,7 +1530,7 @@ async function drawSettings() {
       : kind === "windows" ? [h("label", { class: "field" }, h("span", {}, "Принтер"), h("select", { name: "target" }, names(available.windows)))]
       : kind === "serial" ? [h("label", { class: "field" }, h("span", {}, "Порт"), h("select", { name: "target" }, names(available.serial))), h("label", { class: "field" }, h("span", {}, "Скорость"), h("select", { name: "baud" }, [9600, 19200, 38400, 115200].map((b) => option(b, b, settings.baud))))]
       : []));
-  const test = h("button", { class: "btn", type: "button", onclick: () => busy(test, () => invoke("test_print", { settings: read() }).then(() => toast("Отправлено на принтер"))) }, "Проверить печать");
+  const test = h("button", { class: "btn", type: "button", onclick: () => busy(test, () => invoke("test_print", { settings: read() }).then(() => toast("Отправлено на принтер. Если буквы на листке ровные, номер подходит"))) }, "Проверить печать");
   const save = h("button", { class: "btn primary", type: "submit" }, "Сохранить");
   const form = h("form", { class: "form", onsubmit: (e) => { e.preventDefault(); busy(save, () => invoke("save_printer", { settings: read() }).then(() => toast("Сохранено"))); } },
     h("h2", {}, "Чековый принтер"),
@@ -1418,7 +1538,7 @@ async function drawSettings() {
       option("none", "Без принтера", settings.kind), option("windows", "Принтер Windows (USB)", settings.kind), option("network", "По сети", settings.kind), option("serial", "COM-порт", settings.kind))),
     target,
     h("label", { class: "field" }, h("span", {}, "Ширина ленты"), h("select", { name: "width" }, option(48, "80 мм", settings.width), option(32, "58 мм", settings.width))),
-    h("label", { class: "field" }, h("span", {}, "Кодовая страница"), h("input", { name: "codepage", type: "number", min: 0, max: 255, value: settings.codepage }), h("small", {}, "Если вместо букв печатаются знаки, посмотрите номер CP866 в инструкции принтера.")),
+    codepage.field,
     h("label", { class: "check" }, h("input", { type: "checkbox", name: "auto", checked: settings.auto }), "Печатать чек сразу после продажи"),
     h("label", { class: "check" }, h("input", { type: "checkbox", name: "drawer", checked: settings.drawer }), "Открывать денежный ящик при оплате наличными"),
     h("div", { class: "row" }, save, test));
@@ -1430,12 +1550,13 @@ async function drawSettings() {
     h("dl", { class: "facts" }, h("dt", {}, shop ? "Магазин" : "Склад"), h("dd", {}, state.store), h("dt", {}, shop ? "Касса" : "Компьютер"), h("dd", {}, state.device), h("dt", {}, shop ? "Кассир" : "Сотрудник"), h("dd", {}, state.cashier), h("dt", {}, "Менеджер"), h("dd", {}, state.manager ? "да" : "нет"), h("dt", {}, "Сервер"), h("dd", {}, state.server), h("dt", {}, "Обмен"), h("dd", {}, state.last_sync ? time(state.last_sync) : "ещё не было"), h("dt", {}, "Канал"), h("dd", {}, state.channel === "ws" ? "WebSocket" : "HTTP, запасной"), h("dt", {}, "Версия"), h("dd", {}, state.version)),
     shop ? h("p", { class: "muted" }, "Фискальная касса не подключена, поэтому чеки печатаются с пометкой «нефискальный».") : null,
     h("div", { class: "row" }, exit, change),
-    // Хранится на этом компьютере. Выключенное — прежний плоский вид, всё появляется сразу.
+    // Хранится на этом компьютере. Выключенное стекло — простой вид, всё появляется сразу.
     h("h2", {}, "Экран"),
+    themeField(),
     h("label", { class: "check" }, h("input", { type: "checkbox", role: "switch", checked: glass.enabled(), onchange: (e) => glass.enable(e.target.checked) }), "Стекло и анимации"),
     h("p", { class: "muted" }, glass.calm()
       ? "Система просит меньше движения, поэтому анимаций нет, а стекло остаётся."
-      : "Полупрозрачные панели и плавные движения. Если компьютер тормозит, выключите: панели станут белыми без прозрачности, всё будет появляться сразу."))));
+      : "Полупрозрачные панели и плавные движения. Если компьютер тормозит, выключите: панели станут непрозрачными, всё будет появляться сразу."))));
   drawTarget(settings.kind);
 }
 

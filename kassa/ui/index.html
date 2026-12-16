@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ombor</title>
+<!-- Тема ставится до стилей и первого кадра: без вспышки светлого экрана в тёмной теме. -->
+<script src="theme.js"></script>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="glass.css">
 <script src="app.js" type="module"></script>
@@ -13,10 +15,12 @@
   <!-- Вкладки зависят от того, чей вход: касса магазина или склад (app.js, TABS). -->
   <!-- Стекло панели, капля под выбранной вкладкой и линза над ней видны только со стеклом (glass.js). -->
   <div class="tabbar" id="tabbar"><span class="tab-glass" aria-hidden="true"></span><span class="tab-knob" aria-hidden="true"></span><nav id="tabs" aria-label="Разделы"></nav><span class="tab-lens" aria-hidden="true"></span></div>
-  <!-- Имя вошедшего открывает «Профиль»: кто вошёл, смена пароля, выход. -->
-  <div class="place"><strong id="store"></strong><button type="button" class="who" id="cashier" aria-haspopup="dialog" title="Профиль: пароль и выход"></button></div>
+  <!-- Где работает касса: магазин или склад и название этого компьютера под ним. -->
+  <div class="place" id="place"><span class="place-icon" id="place-icon" aria-hidden="true"></span><span class="place-text"><strong id="store"></strong><small id="device"></small></span></div>
+  <!-- Кто вошёл: кружок с буквами имени и имя. Открывает «Профиль»: смена пароля, выход. -->
+  <button type="button" class="who" id="cashier" aria-haspopup="dialog" title="Профиль: пароль и выход"><span class="avatar" id="avatar" aria-hidden="true"></span><span class="who-name" id="cashier-name"></span></button>
   <button type="button" class="btn" id="upd" hidden></button>
-  <button type="button" class="link-state" id="net" title="Обменяться с сервером сейчас"></button>
+  <button type="button" class="link-state" id="net" title="Обменяться с сервером сейчас"><span class="dot" aria-hidden="true"></span><span class="net-text" id="net-text"></span></button>
 </header>
 <p id="toast" role="status" hidden></p>
 <main id="screen"></main>

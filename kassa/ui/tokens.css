@@ -19,4 +19,29 @@
   --shadow-pop: 0 0 0 1px oklch(21% 0.012 38 / 0.1), 0 8px 20px oklch(21% 0.012 38 / 0.14);
   --shadow-card: 0 1px 2px oklch(20% 0.01 35 / 0.05);
   --tracking-display: -0.015em; --display-weight: 600;
+  /* Затемнение под окном, тост, переключатель, точка связи: свои значения у тёмной темы. */
+  --backdrop: oklch(21% 0.012 38 / 0.4);
+  --toast-bg: var(--color-ink); --toast-ink: var(--color-paper); --toast-error-bg: oklch(52% 0.19 27);
+  --switch-off: oklch(66% 0.012 45); --switch-knob: var(--color-surface);
+  --dot-ok: oklch(62% 0.16 150); --dot-warn: oklch(72% 0.15 70); --dot-bad: oklch(58% 0.2 27);
+}
+
+/* Тёмная тема (theme.js ставит data-theme на <html> до первого кадра). Холодный графит с оттенком
+   индиго под ночной фон стекла, текст тёплый белый, коралловый акцент тот же: «Оплата» видна сразу.
+   Контраст AA: основной текст 16:1, приглушённый не меньше 5:1 на панелях и выделенных строках. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-paper: oklch(18.5% 0.016 290); --color-paper-2: oklch(22.5% 0.018 290); --color-paper-3: oklch(27% 0.02 290);
+  --color-surface: oklch(24.5% 0.018 290);
+  --color-ink: oklch(95% 0.006 70); --color-ink-2: oklch(87% 0.01 70); --color-muted: oklch(73% 0.014 70);
+  --color-rule: oklch(33% 0.018 290); --color-rule-2: oklch(41% 0.02 290);
+  --color-accent: oklch(74% 0.125 30); --color-accent-ink: oklch(21% 0.012 38); --color-accent-2: oklch(72% 0.14 30); --color-focus: oklch(76% 0.14 30);
+  --color-error: oklch(72% 0.16 25); --color-success: oklch(76% 0.13 150); --color-warn: oklch(82% 0.12 80); --color-bar: oklch(70% 0.12 34);
+  --tint-accent: oklch(33% 0.065 30); --tint-warn: oklch(34% 0.06 80); --tint-error: oklch(32% 0.075 25); --tint-success: oklch(32% 0.05 150);
+  --shadow-pop: 0 0 0 1px oklch(100% 0 0 / 0.08), 0 10px 28px oklch(0% 0 0 / 0.5);
+  --shadow-card: 0 1px 2px oklch(0% 0 0 / 0.3);
+  --backdrop: oklch(8% 0.02 290 / 0.6);
+  --toast-bg: oklch(93% 0.008 70); --toast-ink: oklch(20% 0.012 38); --toast-error-bg: oklch(52% 0.19 27);
+  --switch-off: oklch(44% 0.018 290); --switch-knob: oklch(97% 0.004 70);
+  --dot-ok: oklch(76% 0.17 150); --dot-warn: oklch(82% 0.15 75); --dot-bad: oklch(70% 0.19 25);
 }

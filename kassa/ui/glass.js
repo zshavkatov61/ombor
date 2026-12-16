@@ -16,7 +16,8 @@
  *   lite    — программная отрисовка (нет WebGL без потери скорости): без backdrop-filter вовсе,
  *             те же полупрозрачные заливки и ободок.
  * Для проверки уровень можно задать: localStorage["ombor.glass.tier"] = "refract" | "blur" | "lite".
- * Выключатель «Стекло и анимации» даёт уровень "plain": белые панели без размытия и движения.
+ * Выключатель «Стекло и анимации» даёт уровень "plain": непрозрачные панели без размытия и движения.
+ * Тему (светлая или тёмная) ставит theme.js на <html data-theme>; цвета материалов обеих тем в glass.css.
  */
 
 const root = document.documentElement;
@@ -261,8 +262,8 @@ function render(m) {
   const opacity = v("opacity");
   style.opacity = opacity === 1 ? "" : Math.max(opacity, 0).toFixed(3);
   if (m.ch.glow) style.setProperty("--glow", Math.max(v("glow"), 0).toFixed(3));
-  // Подсветка строки: цвет --tint-accent, только пока строка вздрагивает.
-  if (m.ch.tint) style.backgroundColor = `oklch(92% 0.05 32 / ${Math.max(v("tint"), 0).toFixed(3)})`;
+  // Подсветка строки: цвет --row-flash своей темы (glass.css), только пока строка вздрагивает.
+  if (m.ch.tint) style.backgroundColor = `color-mix(in oklab, var(--row-flash) ${(Math.min(Math.max(v("tint"), 0), 1) * 100).toFixed(1)}%, transparent)`;
 }
 
 /** Конец движения: значения на месте, встроенные стили убраны, will-change снят. */
@@ -296,7 +297,7 @@ function pulse(el, size = 1.02, tint = 0) {
 
 // --- Нажатие: кнопка чуть сжимается, из точки нажатия расходится свет ---
 
-const PRESSABLE = ".btn, .top nav button, .choice button, .link-state";
+const PRESSABLE = ".btn, .top nav button, .choice button, .link-state, .top .who";
 const held = new Set();
 
 document.addEventListener("pointerdown", (e) => safe(() => {
@@ -739,6 +740,7 @@ safe(() => {
   apply();
   refract(tabbar?.querySelector(".tab-glass"), REGULAR);
   refract(lens, LENS);
+  refract(document.getElementById("cashier"), REGULAR);
   refract(document.getElementById("net"), REGULAR);
   refract(document.getElementById("upd"), REGULAR);
   refract(document.getElementById("toast"), REGULAR);

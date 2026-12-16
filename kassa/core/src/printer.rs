@@ -228,15 +228,25 @@ pub fn shift_bytes(db: &Db, s: &Settings, shift: &Shift) -> Res<Vec<u8>> {
     Ok(page.finish())
 }
 
+/// «Проверить печать» в настройках: весь русский алфавит, Ўў и номер кодовой страницы. Буквы ровные —
+/// номер подходит; вместо них знаки или иероглифы — нужен другой номер. Қ, Ғ, Ҳ на листке не пишем:
+/// в CP866 их нет, они вышли бы как К, Г, Х и только запутали бы.
 pub fn test_bytes(s: &Settings) -> Vec<u8> {
     let mut page = Page::new(s);
     page.center("Ombor Касса");
     page.center("Проверка печати");
+    page.center(&format!("Кодовая страница {}", s.codepage));
     page.rule();
-    page.line("Русский: АБВГД абвгд ёЁ №1");
-    page.line("Ўзбекча: ўқғҳ, O'zbekcha: o' g' sh ch");
+    page.line("АБВГДЕЁЖЗИЙКЛМНОП");
+    page.line("РСТУФХЦЧШЩЪЫЬЭЮЯ");
+    page.line("абвгдеёжзийклмноп");
+    page.line("рстуфхцчшщъыьэюя");
+    page.line("Ўў  №123  1 234,50 сум");
+    page.wrap("Узбекские q, g', h печатаются как К, Г, Х: в CP866 их нет.");
+    page.rule();
     page.pair("Слева", "Справа");
     page.rule();
+    page.wrap("Буквы ровные: номер подходит. Вместо букв знаки: выберите в настройках другой номер.");
     page.finish()
 }
 
@@ -351,6 +361,33 @@ mod tests {
     fn encodes_russian_and_uzbek() {
         assert_eq!(cp866("Аяпр№ё"), [0x80, 0xEF, 0xAF, 0xE0, 0xFC, 0xF1]);
         assert_eq!(cp866("ўқ oʻ"), [0xF7, 0xAA, b' ', b'o', b'\'']);
+    }
+
+    #[test]
+    fn test_page_has_whole_alphabet() {
+        let s = Settings { width: 32, codepage: 59, ..Settings::default() };
+        let bytes = test_bytes(&s);
+        assert_eq!(bytes[..5], [0x1B, b'@', 0x1B, b't', 59]);
+        // А–Я, а–п, р–я, Ё ё, Ў ў: все буквы CP866, ни одного «?».
+        for b in (0x80..=0xAF).chain(0xE0..=0xF1).chain([0xF6, 0xF7]) {
+            assert!(bytes.contains(&b), "нет байта {b:#x}");
+        }
+        assert!(!bytes.contains(&b'?'));
+        // Видимые знаки строки: без ESC @, ESC t n, ESC a n и GS V n.
+        let visible = |line: &[u8]| {
+            let (mut count, mut i) = (0, 0);
+            while i < line.len() {
+                match line[i] {
+                    0x1B if line.get(i + 1) == Some(&b'@') => i += 2,
+                    0x1B | 0x1D => i += 3,
+                    _ => (count, i) = (count + 1, i + 1),
+                }
+            }
+            count
+        };
+        for line in bytes.split(|b| *b == b'\n') {
+            assert!(visible(line) <= 32, "{line:?}");
+        }
     }
 
     #[test]
