@@ -16,6 +16,7 @@
  *   lite    — программная отрисовка (нет WebGL без потери скорости): без backdrop-filter вовсе,
  *             те же полупрозрачные заливки и ободок.
  * Для проверки уровень можно задать: localStorage["ombor.glass.tier"] = "refract" | "blur" | "lite".
+ * Выключатель «Стекло и анимации» даёт уровень "plain": белые панели без размытия и движения.
  */
 
 const root = document.documentElement;
@@ -185,8 +186,10 @@ function detect() {
 
 function apply() {
   on = enabled();
-  tier = on ? detect() : "flat";
-  root.classList.toggle("glass", on);
+  // Выключено — простой вид: та же раскладка и мягкий фон, но непрозрачные белые панели без
+  // размытия, преломления и движения (уровень plain). Плоский вид без .glass больше не нужен.
+  tier = on ? detect() : "plain";
+  root.classList.add("glass");
   root.dataset.glass = tier;
   stopAll();
   for (const [el, r] of refractors) attach(el, r);

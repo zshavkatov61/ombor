@@ -8,7 +8,7 @@
 //! у краёв вместо преломления, мягкая внешняя тень. Размытие окна целиком (рабочий стол
 //! за окном) делает ОС: WindowBackgroundAppearance::Blurred / MicaBackdrop.
 
-use gpui_kit::component::{ActiveTheme as _, Theme};
+use gpui_kit::component::Theme;
 use gpui_kit::*;
 use std::time::{Duration, Instant};
 
@@ -85,10 +85,12 @@ impl Look {
                 theme.motion.duration_normal = settle(SMOOTH);
                 theme.motion.distance_short = rems(1.5);
             } else {
+                // Простой вид для слабых компьютеров: без прозрачности и движения, но не голый —
+                // белые панели на мягком фоне, у полей видимая рамка и без фокуса.
                 let defaults = Theme::default();
-                theme.background = hsla(0., 0., 0.97, 1.);
-                theme.input = defaults.input;
-                theme.border = defaults.border;
+                theme.background = hsla(0., 0., 1., 1.);
+                theme.input = hsla(0.66, 0.08, 0.78, 1.);
+                theme.border = hsla(0.66, 0.08, 0.86, 1.);
                 theme.table = defaults.table;
                 theme.table_even = defaults.table_even;
                 theme.table_head = defaults.table_head;
@@ -248,11 +250,16 @@ pub fn glass<E: Styled>(el: E, kind: Glass, radius: Pixels, cx: &App) -> E {
     if Look::get(cx).glass {
         el.bg(glass_fill(kind)).rounded(radius).border_1().border_color(hsla(0., 0., 1., 0.38)).shadow(glass_shadows(kind))
     } else {
-        let theme = cx.theme();
-        el.bg(if kind == Glass::Regular { theme.background } else { theme.secondary })
-            .rounded(px(8.))
-            .border_1()
-            .border_color(theme.border)
+        // Непрозрачная белая панель с тонкой рамкой и одной мягкой тенью: рисуется так же дёшево,
+        // как плоская, но держит вид стеклянного режима.
+        el.bg(hsla(0., 0., 1., 1.)).rounded(radius).border_1().border_color(hsla(0.66, 0.08, 0.88, 1.)).shadow(vec![shadow(
+            hsla(0.66, 0.3, 0.25, 0.08),
+            0.,
+            2.,
+            10.,
+            0.,
+            false,
+        )])
     }
 }
 
@@ -260,7 +267,12 @@ pub fn glass<E: Styled>(el: E, kind: Glass, radius: Pixels, cx: &App) -> E {
 pub fn backdrop(cx: &App) -> Div {
     let look = Look::get(cx);
     if !look.glass {
-        return div().absolute().inset_0().bg(cx.theme().background);
+        // Тот же градиент, только светлее и без пятен: один слой, без размытых теней.
+        return div().absolute().inset_0().bg(linear_gradient(
+            125.,
+            linear_color_stop(hsla(0.665, 0.30, 0.90, 1.), 0.),
+            linear_color_stop(hsla(0.065, 0.55, 0.92, 1.), 1.),
+        ));
     }
     let alpha = if look.window_blur { 0.72 } else { 1.0 };
     let blob = |color: Hsla, x: f32, y: f32, size: f32| {

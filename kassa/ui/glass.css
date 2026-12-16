@@ -1,5 +1,6 @@
 /*
- * «Стекло и анимации» (glass.js включает класс .glass на <html>; без него — прежний плоский вид).
+ * «Стекло и анимации» (glass.js ставит класс .glass на <html>; выключатель даёт уровень data-glass="plain":
+ * та же раскладка и фон, белые непрозрачные панели без размытия, преломления и движения).
  * Материалы и свет на ободке перенесены из rust-glass, https://github.com/MasterKPG/rust-glass
  * (Copyright rust-glass authors, MIT OR Apache-2.0):
  *   REGULAR (панель вкладок, «На связи», тост): размытие 4.2px, насыщенность 1.45, яркость фона 0.62–1.0,
@@ -229,4 +230,27 @@
 
 @media (prefers-reduced-motion: reduce) {
   .glass dialog::backdrop, .glass .link-state, .glass input[role=switch], .glass input[role=switch]::before { transition: none; }
+}
+
+/* --- Простой вид: «Стекло и анимации» выключено (слабый компьютер) ---
+   Раскладка и спокойный градиент те же (градиент рисуется один раз), материалы — непрозрачные
+   белые панели с тонкой рамкой и мягкой тенью; размытия, преломления, света нажатия и капли нет. */
+.glass[data-glass="plain"] :is(.tab-glass, .top .link-state, .top .btn, :where(#toast), .till > .left, .till > .right, .split > section, :where(#screen, .screen-ghost) > :is(.page, .blank), .settings > *, .center > form, .update-card, dialog) {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  background-color: #fff;
+  box-shadow: 0 0 0 1px oklch(90% 0.012 285), 0 2px 10px oklch(30% 0.03 285 / 0.08);
+}
+.glass[data-glass="plain"] :where(#toast) { background-color: var(--color-ink); color: #fff; }
+/* Цвет состояния связи остаётся: зелёный, жёлтый или красный, как в стекле. */
+.glass[data-glass="plain"] .top .link-state { background-color: var(--tint-success); }
+.glass[data-glass="plain"] .top .link-state.off { background-color: var(--tint-warn); }
+.glass[data-glass="plain"] .top .link-state.bad { background-color: var(--tint-error); }
+.glass[data-glass="plain"] :where(#toast).error { background-color: var(--color-error); }
+.glass[data-glass="plain"] :is(.tab-knob, .tab-lens) { display: none; }
+.glass[data-glass="plain"] .top nav button[aria-current] { background: var(--color-ink); color: #fff; }
+.glass[data-glass="plain"] :is(.btn, .top nav button, .choice button, .link-state)::after { display: none; }
+.glass[data-glass="plain"] .btn:not(.primary) { background-color: #fff; border-color: oklch(86% 0.012 285); }
+.glass[data-glass="plain"] input:not([type="checkbox"], [type="radio"]), .glass[data-glass="plain"] select, .glass[data-glass="plain"] textarea {
+  background-color: #fff; border-color: oklch(80% 0.015 285);
 }
