@@ -22,9 +22,15 @@
       {% endfor %}
     </nav>
     <div class="who">
-      <strong>{% if user.location %}{{ user.location }}{% else %}{{ user.company }}{% endif %}</strong>
-      <span class="muted">{{ user.role_label }}, {{ user.display_name }}</span>
-      <div class="who-links"><a href="{{ url('profile') }}"{% if request.url_name == "profile" %} aria-current="page"{% endif %}>Профиль</a><a href="{{ url('sessions') }}"{% if request.url_name == "sessions" %} aria-current="page"{% endif %}>Сессии</a><form method="post" action="{{ url('logout') }}"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}"><button class="link" type="submit">Выйти</button></form></div>
+      <a class="who-card" href="{{ url('profile') }}" title="Профиль: {{ user.display_name }}, {{ user.role_label|lower }}"{% if request.url_name == "profile" %} aria-current="page"{% endif %}>
+        <span class="avatar" style="--hue: {{ user.hue }}" aria-hidden="true">{{ user.initials }}</span>
+        <span class="who-text"><strong>{{ user.display_name }}</strong><span class="muted">{% if user.location %}{{ user.location }}{% else %}{{ user.company }}{% endif %}</span></span>
+        <svg class="who-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+      </a>
+      <div class="who-actions">
+        <a class="who-btn" href="{{ url('sessions') }}"{% if request.url_name == "sessions" %} aria-current="page"{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Сессии</a>
+        <form method="post" action="{{ url('logout') }}"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}"><button class="who-btn logout" type="submit"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l5-5-5-5M15 12H4"/></svg>Выйти</button></form>
+      </div>
     </div>
   </header>
   <main class="main">

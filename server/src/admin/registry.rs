@@ -1196,7 +1196,10 @@ static PRODUCT: Model = Model {
     plural: "товары",
     pk: Pk::BigInt,
     fields: &[
-        fk("company", "company_id", "компания", "companies.company", OnDelete::Cascade),
+        fk("company", "company_id", "компания", "companies.company", OnDelete::Cascade).help(
+            "Товар заводится в каталоге компании и сразу виден на всех её складах и в магазинах. \
+             Сколько его на складе, появляется после прихода.",
+        ),
         fk("category", "category_id", "категория", "catalog.category", OnDelete::SetNull).optional(),
         char("name", "название", 250),
         char("sku", "артикул", 60).blank(),

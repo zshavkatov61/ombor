@@ -166,6 +166,25 @@ pub struct UserView {
     /// Название места («» у аккаунта компании).
     pub location: String,
     pub company: String,
+    /// Кружок в меню: две буквы имени и оттенок, одинаковый для одного имени.
+    pub initials: String,
+    pub hue: u32,
+}
+
+/// Две буквы для кружка: первые буквы первых двух слов, иначе первые две буквы имени.
+pub fn initials(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let letters: String = match words.as_slice() {
+        [first, second, ..] => first.chars().take(1).chain(second.chars().take(1)).collect(),
+        [only] => only.chars().filter(|c| c.is_alphanumeric()).take(2).collect(),
+        [] => "?".into(),
+    };
+    letters.to_uppercase()
+}
+
+/// Оттенок кружка (0–359) из имени: у одного человека всегда один цвет.
+pub fn hue(name: &str) -> u32 {
+    name.chars().fold(7u32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as u32)) % 360
 }
 
 #[derive(Serialize)]
@@ -417,6 +436,8 @@ impl Cab {
             location_id: self.user.location_id,
             location: self.location.as_ref().map(|l| l.name.clone()).unwrap_or_default(),
             company: self.company.name.clone(),
+            initials: initials(self.user.display_name()),
+            hue: hue(self.user.display_name()),
         }
     }
 
@@ -714,4 +735,18 @@ impl From<&Location> for PlaceView {
 pub fn places_value(places: &[Location]) -> Value {
     let views: Vec<PlaceView> = places.iter().map(PlaceView::from).collect();
     Value::from(Serde(&views))
+}
+
+#[cfg(test)]
+mod who_tests {
+    use super::{hue, initials};
+
+    #[test]
+    fn initials_and_hue_for_the_menu_avatar() {
+        assert_eq!(initials("Кассир Бобур"), "КБ");
+        assert_eq!(initials("owner"), "OW");
+        assert_eq!(initials("  "), "?");
+        assert_eq!(hue("Демо Савдо"), hue("Демо Савдо"));
+        assert!(hue("Демо Савдо") < 360);
+    }
 }

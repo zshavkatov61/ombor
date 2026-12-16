@@ -21,11 +21,25 @@ h1 { font-size: var(--text-display-s); }
 .side nav a:hover { background: var(--color-paper-3); }
 .side nav a[aria-current] { background: var(--color-surface); color: var(--color-ink); box-shadow: 0 0 0 1px var(--color-rule); }
 .count { background: var(--color-accent); color: var(--color-accent-ink); border-radius: var(--radius-pill); padding: 0 var(--space-xs); font-size: var(--text-xs); line-height: 20px; }
-.who { margin-top: auto; padding: var(--space-sm) var(--space-xs) 0; border-top: 1px solid var(--color-rule); display: grid; gap: var(--space-2xs); }
-.who strong { font-weight: 600; overflow-wrap: anywhere; }
-.who-links { display: flex; flex-wrap: wrap; gap: var(--space-2xs) var(--space-md); align-items: center; }
-.who-links a { color: var(--color-ink-2); text-decoration-thickness: 1px; text-underline-offset: 0.16em; }
-.who-links a[aria-current] { color: var(--color-ink); font-weight: 600; }
+/* Кто вошёл: карточка с кружком инициалов (цвет из имени) и три кнопки с значками. */
+.who { margin-top: auto; padding-top: var(--space-sm); border-top: 1px solid var(--color-rule); display: grid; gap: var(--space-xs); }
+.who-card { display: flex; align-items: center; gap: var(--space-xs); padding: 8px; border-radius: 12px; color: inherit; text-decoration: none; }
+.who-card:hover, .who-card[aria-current] { background: var(--color-surface); box-shadow: 0 0 0 1px var(--color-rule); }
+.who .avatar { flex: none; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; font-weight: 600; font-size: 14px; letter-spacing: 0.02em;
+  color: oklch(28% 0.08 var(--hue)); background: oklch(88% 0.07 var(--hue)); box-shadow: inset 0 0 0 1px oklch(78% 0.08 var(--hue)); }
+.who-text { display: grid; min-width: 0; line-height: 1.25; }
+.who-text strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.who-text .muted { font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.who-chevron { flex: none; margin-left: auto; width: 16px; height: 16px; fill: none; stroke: var(--color-muted); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.who-actions .who-btn { flex: 1; justify-content: center; }
+.who-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.who-actions form { display: contents; }
+.who-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 10px; border: 1px solid var(--color-rule-2); border-radius: 999px; background: var(--color-surface);
+  color: var(--color-ink-2); font: inherit; font-size: var(--text-sm); text-decoration: none; cursor: pointer; }
+.who-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.who-btn:hover { color: var(--color-ink); background: var(--color-paper-3, var(--color-surface)); }
+.who-btn[aria-current] { color: var(--color-ink); border-color: var(--color-ink-2); }
+.who-btn.logout:hover { color: var(--color-error, #b3261e); border-color: currentColor; }
 .main { padding: var(--space-lg) var(--space-xl) var(--space-2xl); min-width: 0; }
 .main > * { max-width: 1440px; margin-inline: auto; }
 .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-sm); margin-bottom: var(--space-lg); }

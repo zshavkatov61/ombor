@@ -65,7 +65,9 @@ async fn profile_shows_who_and_where_for_every_role() {
         "<dt>Откуда</dt><dd>Safari, iPhone, IP 10.0.0.9</dd>",
         "<dt>Вошли</dt>",
         "<dt>Последний вход в кабинет</dt>",
-        "aria-current=\"page\">Профиль</a>",
+        // В меню профиль открывает карточка с кружком; на странице профиля она отмечена.
+        "class=\"who-card\" href=\"/profile/\"",
+        "aria-current=\"page\">\n        <span class=\"avatar\"",
         "name=\"old_password\" autocomplete=\"current-password\" required id=\"id_old_password\"",
         "<label for=\"id_new_password2\">Подтверждение нового пароля</label>",
         "<a href=\"/sessions/\">«Сессии»</a>",
@@ -86,8 +88,8 @@ async fn profile_shows_who_and_where_for_every_role() {
     assert!(page.contains("<dt>Роль</dt><dd>Компания</dd>"));
     assert!(page.contains("<dt>Имя</dt><dd><span class=\"muted\">не указано</span></dd>"));
     assert!(!page.contains("<dt>Магазин</dt>") && !page.contains("<dt>Склад</dt>"));
-    // Ссылка «Профиль» есть на всех страницах кабинета.
-    assert!(Browser::force_login(&w.boss).get("/").await.contains("<a href=\"/profile/\">Профиль</a>"));
+    // Карточка входа в меню (кружок с инициалами) ведёт в профиль со всех страниц кабинета.
+    assert!(Browser::force_login(&w.boss).get("/").await.contains("<a class=\"who-card\" href=\"/profile/\" title=\"Профиль: "));
 }
 
 /// Отметка «менеджер» у входа магазина (её ставит компания).
