@@ -33,7 +33,7 @@ async fn post_pairs(browser: &Browser, path: &str, pairs: &[(String, String)]) -
     browser.post(path, &refs).await
 }
 
-/// «Подключённые склады» — галочки: браузер шлёт каждый склад отдельным значением. В тестах
+/// «Подключённые склады» — два списка: браузер шлёт каждый выбранный склад отдельным значением. В тестах
 /// склады пишутся через запятую и здесь раскрываются в повторы, пустое значение — ни одного.
 fn many(pairs: &[(String, String)]) -> Vec<(String, String)> {
     let mut out = Vec::new();
@@ -318,7 +318,7 @@ async fn location_warehouses_through_raw_ids() {
     let change = format!("/admin/companies/location/{id}/change/");
     let form = browser.get(&change).await;
     for wh in [&w.wh1, &w.wh2] {
-        assert!(form.has(&format!("name=\"warehouses\" value=\"{}\" checked", wh.id)), "{}", form.body);
+        assert!(form.has(&format!("<option value=\"{}\" data-group=\"{}\" selected>", wh.id, wh.company_id)), "{}", form.body);
     }
     assert!(form.has(&format!("<a href=\"/admin/companies/company/{}/change/\">{}</a>", w.company.id, w.company.name)));
     let mut changed = pairs(&[("warehouses", &w.wh1.id.to_string())], "Магазин 3");
@@ -344,15 +344,13 @@ async fn store_links_only_to_warehouses_of_its_company() {
     let browser = root().await;
     let shop = format!("/admin/companies/location/{}/change/", w.shop1.id);
     let page = browser.get(&shop).await;
-    // Галочки: склады всех компаний с data-group компании (форма показывает только свои),
+    // Два списка: склады всех компаний с data-group компании (форма показывает только свои),
     // магазинов среди них нет; подключённый склад отмечен.
-    let check = |place: &Location| {
-        format!("data-group=\"{}\"><input type=\"checkbox\" name=\"warehouses\" value=\"{}\"", place.company_id, place.id)
-    };
+    let check = |place: &Location| format!("<option value=\"{}\" data-group=\"{}\"", place.id, place.company_id);
     for (place, shown) in [(&w.wh1, true), (&w.wh2, true), (&other.wh1, true), (&w.shop1, false), (&w.shop2, false)] {
         assert_eq!(page.body.contains(&check(place)), shown, "{} {}", place.name, place.id);
     }
-    assert!(page.has(&format!("name=\"warehouses\" value=\"{}\" checked", w.wh1.id)), "{}", page.body);
+    assert!(page.has(&format!("<option value=\"{}\" data-group=\"{}\" selected>", w.wh1.id, w.company.id)), "{}", page.body);
     assert!(!page.has("lookup_id_warehouses"));
 
     let wrong = "Магазин подключается только к складам своей компании.";
@@ -421,7 +419,7 @@ async fn used_place_keeps_kind_and_company() {
     );
     // Скрипт очистил скрытое поле складов, но форма с ошибкой показывает сохранённые связи:
     // вернув вид «Магазин», их не потеряют.
-    assert!(page.has(&format!("name=\"warehouses\" value=\"{}\" checked", w.wh1.id)), "{}", page.body);
+    assert!(page.has(&format!("<option value=\"{}\" data-group=\"{}\" selected>", w.wh1.id, w.company.id)), "{}", page.body);
     assert_eq!((place(w.wh2.id).kind.as_str(), place(w.wh1.id).company_id), ("warehouse", w.company.id));
     assert_eq!((place(w.shop1.id).kind.as_str(), warehouses_of(w.shop1.id)), ("store", vec![w.wh1.id]));
 

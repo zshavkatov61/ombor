@@ -247,13 +247,36 @@
       [leftBox, rightBox].forEach(function (b) {
         b.filter.addEventListener("input", function () {
           var term = b.filter.value.trim().toLowerCase();
-          $$("option", b.select).forEach(function (o) { o.hidden = term && o.text.toLowerCase().indexOf(term) === -1; });
+          $$("option", b.select).forEach(function (o) { o.hidden = o.getAttribute("data-out") === "1" || (term && o.text.toLowerCase().indexOf(term) === -1); });
         });
       });
       var form = source.closest("form");
       if (form) form.addEventListener("submit", function () {
         $$("option", chosen).forEach(function (o) { o.selected = true; });
       });
+      // Admin.grouped: показываются варианты одной группы (например, склады выбранной компании).
+      // Выбранные из другой группы уходят обратно в доступные и запоминаются: если группу
+      // вернут, они снова станут выбранными. group = null — скрыть всё (поле не нужно).
+      var kept = {};
+      source.omborSetGroup = function (group) {
+        $$("option", chosen).forEach(function (o) {
+          if (o.getAttribute("data-group") !== group) { kept[o.value] = true; available.appendChild(o); }
+        });
+        $$("option", available).forEach(function (o) {
+          if (group !== null && o.getAttribute("data-group") === group && kept[o.value]) { delete kept[o.value]; chosen.appendChild(o); }
+        });
+        var visible = 0;
+        [available, chosen].forEach(function (select) {
+          $$("option", select).forEach(function (o) {
+            var out = o.getAttribute("data-group") !== group;
+            o.setAttribute("data-out", out ? "1" : "0");
+            o.hidden = out;
+            if (!out) visible++;
+          });
+          sort(select);
+        });
+        return visible;
+      };
     });
 
     function box(heading, select, hint) {
@@ -409,30 +432,18 @@
   // Окно выбора показывает склады той же компании, как выбор в кабинете.
   function initPlaceLinks() {
     var kind = $('select[name="kind"]');
-    var box = $("#id_warehouses[data-checks]");
-    if (!kind || !box || !box.closest(".form-row")) return;
-    var row = box.closest(".form-row");
+    var source = $("#id_warehouses[data-dual]");
+    if (!kind || !source || !source.omborSetGroup || !source.closest(".form-row")) return;
+    var row = source.closest(".form-row");
     var company = $("#id_company");
-    var empty = box.querySelector("[data-checks-empty]");
-    var rows = Array.prototype.slice.call(box.querySelectorAll(".check-row"));
-    // Отметки, снятые при скрытии (вид «Склад» или другая компания), возвращаются, если
-    // пользователь передумал: случайное переключение не теряет выбор.
-    var kept = {};
+    var empty = row.querySelector("[data-dual-empty]");
     function sync() {
       var store = kind.value === "store";
-      row.classList.toggle("hidden", !store);
       var id = companyId(company);
-      var visible = 0;
-      rows.forEach(function (label) {
-        var input = label.querySelector("input");
-        var show = store && id !== "" && label.getAttribute("data-group") === id;
-        label.hidden = !show;
-        if (!show && input.checked) { kept[input.value] = true; input.checked = false; }
-        else if (show && kept[input.value]) { input.checked = true; delete kept[input.value]; }
-        if (show) visible++;
-      });
+      row.classList.toggle("hidden", !store);
+      var visible = source.omborSetGroup(store && id !== "" ? id : null);
       if (empty) {
-        empty.hidden = visible > 0;
+        empty.hidden = !store || visible > 0;
         empty.textContent = id === "" ? "Сначала выберите компанию." : "У этой компании пока нет складов: сначала добавьте склад.";
       }
     }

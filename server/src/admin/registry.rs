@@ -410,9 +410,9 @@ pub struct Admin {
     pub search_fields: &'static [&'static str],
     pub raw_id_fields: &'static [&'static str],
     pub filter_horizontal: &'static [&'static str],
-    /// Связи многие-ко-многим галочками: только подходящие строки, сгруппированные по столбцу,
-    /// чтобы форма показывала те, что подходят к выбранному значению другого поля.
-    pub checkboxes: &'static [Checks],
+    /// Связи многие-ко-многим двумя списками (как filter_horizontal), но только подходящие строки,
+    /// сгруппированные по столбцу: форма показывает те, что подходят к значению другого поля.
+    pub grouped: &'static [Grouped],
     pub readonly_fields: &'static [&'static str],
     /// Пусто: все редактируемые поля одним блоком.
     pub fieldsets: &'static [Fieldset],
@@ -437,7 +437,7 @@ const ADMIN: Admin = Admin {
     search_fields: &[],
     raw_id_fields: &[],
     filter_horizontal: &[],
-    checkboxes: &[],
+    grouped: &[],
     readonly_fields: &[],
     fieldsets: &[],
     add_fieldsets: &[],
@@ -450,11 +450,13 @@ const ADMIN: Admin = Admin {
     save_on_top: false,
 };
 
-/// Поле многие-ко-многим галочками: filter — условие на строки цели (алиас t), group — столбец
-/// цели, по которому форма прячет неподходящие галочки (data-group).
+/// Поле многие-ко-многим двумя списками: filter — условие на строки цели (алиас t), group — столбец
+/// цели, по которому форма прячет неподходящие варианты (data-group).
 #[derive(Clone, Copy, Debug)]
-pub struct Checks {
+pub struct Grouped {
     pub field: &'static str,
+    /// Как называть варианты в заголовках списков: «Доступные склады», «Выбранные склады».
+    pub title: &'static str,
     pub filter: &'static str,
     pub group: &'static str,
 }
@@ -840,7 +842,7 @@ static LOCATION: Model = Model {
             "from_location_id",
             "to_location_id",
         )
-        .help("Склады своей компании, с которых магазин заказывает товар. Можно отметить несколько."),
+        .help("Склады своей компании, с которых магазин заказывает товар. Можно выбрать несколько."),
         datetime("created_at", "создано").created(),
     ],
     repr: Repr::Sql("{t}.name"),
@@ -851,8 +853,8 @@ static LOCATION: Model = Model {
         list_filter: &[Filter::Field("kind"), Filter::Field("is_active")],
         search_fields: &["name", "company__name"],
         raw_id_fields: &["company"],
-        // Склады своей компании галочками, как в кабинете: номера через запятую путали.
-        checkboxes: &[Checks { field: "warehouses", filter: "t.kind = 'warehouse'", group: "company_id" }],
+        // Склады своей компании двумя списками, как связи в Django: номера через запятую путали.
+        grouped: &[Grouped { field: "warehouses", title: "склады", filter: "t.kind = 'warehouse'", group: "company_id" }],
         ..ADMIN
     }),
     extra: false,

@@ -35,7 +35,7 @@ pub struct Opt {
     value: String,
     label: String,
     selected: bool,
-    /// Для галочек: значение, по которому форма показывает только подходящие (data-group).
+    /// Для Admin.grouped: значение, по которому форма показывает только подходящие (data-group).
     group: String,
 }
 
@@ -44,6 +44,8 @@ pub struct Opt {
 pub struct Widget {
     name: String,
     label: String,
+    /// Заголовки двух списков связи («Доступные …»), если подпись поля для них длинная.
+    title: String,
     kind: &'static str,
     value: String,
     value2: String,
@@ -211,9 +213,9 @@ fn load_extras(
                     extras.fk_labels.insert(field.name, query::text_of(row.get("__repr")));
                 }
             }
-            Kind::M2m { to, .. } if !raw_id => match model.admin().checkboxes.iter().find(|c| c.field == field.name) {
-                Some(checks) => {
-                    extras.grouped.insert(field.name, query::grouped_choices(conn, to, checks.filter, checks.group)?);
+            Kind::M2m { to, .. } if !raw_id => match model.admin().grouped.iter().find(|c| c.field == field.name) {
+                Some(spec) => {
+                    extras.grouped.insert(field.name, query::grouped_choices(conn, to, spec.filter, spec.group)?);
                 }
                 None => {
                     extras.options.insert(field.name, query::choices(conn, to)?);
@@ -336,8 +338,9 @@ fn widget(model: &Model, field: &'static Field, form: &Form, extras: &Extras, pu
                 w.lookup = lookup_url(model, field, target, form);
             }
         }
-        Kind::M2m { .. } if model.admin().checkboxes.iter().any(|c| c.field == field.name) => {
-            w.kind = "checks";
+        Kind::M2m { .. } if let Some(spec) = model.admin().grouped.iter().find(|c| c.field == field.name) => {
+            w.kind = "dual";
+            w.title = spec.title.to_string();
             let chosen = match &raw {
                 Raw::Many(items) => items.clone(),
                 _ => Vec::new(),

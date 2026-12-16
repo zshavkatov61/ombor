@@ -400,7 +400,7 @@ pub fn choices(conn: &mut PgConnection, key: &str) -> QueryResult<Vec<(String, S
         .collect())
 }
 
-/// Варианты для галочек (Admin.checkboxes): только строки цели под условием filter, у каждой
+/// Варианты для Admin.grouped: только строки цели под условием filter, у каждой
 /// ещё значение столбца group, по которому форма прячет неподходящие. (pk, str, group).
 pub fn grouped_choices(
     conn: &mut PgConnection,

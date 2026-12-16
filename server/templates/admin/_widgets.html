@@ -20,14 +20,10 @@
   <strong class="rawid-label" data-label-for="id_{{ w.name }}">{% if w.link %}<a href="{{ w.link }}">{{ w.link_text }}</a>{% endif %}</strong>
 </div>
 {% elif w.kind == 'dual' %}
-<select name="{{ w.name }}" id="id_{{ w.name }}" multiple class="dual-source" data-dual data-title="{{ w.label|lower }}" size="10">
-  {% for o in w.options %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
+<select name="{{ w.name }}" id="id_{{ w.name }}" multiple class="dual-source" data-dual data-title="{{ (w.title or w.label)|lower }}" size="10">
+  {% for o in w.options %}<option value="{{ o.value }}"{% if o.group %} data-group="{{ o.group }}"{% endif %}{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
 </select>
-{% elif w.kind == 'checks' %}
-<div class="checks" id="id_{{ w.name }}" data-checks role="group" aria-label="{{ w.label }}">
-  {% for o in w.options %}<label class="check-row" data-group="{{ o.group }}"><input type="checkbox" name="{{ w.name }}" value="{{ o.value }}"{% if o.selected %} checked{% endif %}> <span>{{ o.label }}</span></label>{% endfor %}
-  <p class="checks-empty help" data-checks-empty hidden></p>
-</div>
+{% if w.options and w.options[0].group %}<p class="help dual-empty" data-dual-empty hidden></p>{% endif %}
 {% elif w.kind == 'select_many' %}
 <select name="{{ w.name }}" id="id_{{ w.name }}" multiple size="8">
   {% for o in w.options %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
