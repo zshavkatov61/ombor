@@ -1,0 +1,16 @@
+# Касса: логика без экрана (core) и окно на Tauri (src-tauri). Общие Cargo.lock и target/.
+[workspace]
+members = ["core", "src-tauri"]
+# Пробная касса на GPUI пока отдельный крейт со своими Cargo.lock и target/.
+exclude = ["gpui"]
+resolver = "3"
+
+[workspace.package]
+# Версия кассы, та же в src-tauri/tauri.conf.json. Её сообщают серверу и показывают на экране.
+version = "0.4.0"
+edition = "2024"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

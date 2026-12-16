@@ -1,0 +1,25 @@
+[package]
+name = "kassa-core"
+version.workspace = true
+edition.workspace = true
+description = "Касса Ombor без экрана: база, обмен с сервером, связь, печать"
+
+[lib]
+name = "kassa"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+# Системный TLS: сертификаты и обновления безопасности берутся из Windows.
+ureq = { version = "3", default-features = false, features = ["json", "native-tls"] }
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+serialport = { version = "4", default-features = false }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
+tokio-tungstenite = { version = "0.30.0", features = ["native-tls"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Printing", "Win32_Graphics_Gdi"] }

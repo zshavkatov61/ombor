@@ -28,8 +28,9 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let dir = args.next().expect("укажите папку для базы");
     let port = args.next().unwrap_or("8031".into());
-    let app = kassa::commands(mock_builder()).build(mock_context(noop_assets())).unwrap();
-    kassa::start(app.handle(), Path::new(&dir), false).unwrap();
+    kassa_tauri::share_runtime();
+    let app = kassa_tauri::commands(mock_builder()).build(mock_context(noop_assets())).unwrap();
+    kassa_tauri::start(app.handle(), Path::new(&dir), false).unwrap();
     let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
     let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui");
     let listener = TcpListener::bind(format!("127.0.0.1:{port}")).unwrap();

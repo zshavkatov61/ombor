@@ -108,8 +108,18 @@ nginx пропускает `/ws/` с заголовками Upgrade.
 
 ## Касса
 
+Касса — один Cargo workspace в `kassa/` (общие `Cargo.lock` и `target/`, версия в `kassa/Cargo.toml`):
+
+- `core/` (крейт `kassa-core`, в коде `kassa::…`) — вся касса без экрана: база, обмен с сервером, сокет,
+  печать, обновления. `kassa::app::Kassa` держит запущенную кассу, на каждую команду экрана у неё свой метод
+  с тем же ответом. О переменах она сообщает экрану через `Screen`, обновление ставит через `Updater`.
+- `src-tauri/` — окно на Tauri: команды экрана в одну строку вызывают `Kassa`, события уходят в экран через
+  `emit`, обновления скачивает и проверяет плагин updater.
+- `ui/` — экран (HTML, CSS, JS). `gpui/` — пробная касса на GPUI, пока отдельный крейт со своими `target/`
+  и `Cargo.lock`.
+
 ```sh
-cd kassa/src-tauri
+cd kassa
 cargo run                                   # окно кассы
 cargo run --example browser -- /tmp/kassa   # та же касса в браузере, http://127.0.0.1:8031
 cargo test
@@ -142,7 +152,7 @@ OMBOR_TEST_SERVER=http://localhost:8010 cargo test --test live   # касса п
 
 На Mac: `brew install llvm lld makensis`, `cargo install cargo-xwin`, `rustup target add x86_64-pc-windows-msvc`.
 
-1. Поднимите версию в `kassa/src-tauri/tauri.conf.json` и `kassa/src-tauri/Cargo.toml`.
+1. Поднимите версию в `kassa/src-tauri/tauri.conf.json` и `kassa/Cargo.toml`.
 2. `./kassa/build-windows.sh`. В `dist/` появятся `Ombor Kassa_<версия>_x64-setup.exe`, `.exe.sig` и
    `Ombor Kassa_<версия>_x64-portable.exe` (та же программа без установщика).
    Подпись делается ключом `~/.tauri/ombor-kassa.key`. Без него уже установленные кассы не примут ни одного
@@ -158,7 +168,7 @@ cd kassa
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 APPLE_SIGNING_IDENTITY=- TAURI_SIGNING_PRIVATE_KEY=$HOME/.tauri/ombor-kassa.key TAURI_SIGNING_PRIVATE_KEY_PASSWORD= \
   npx --yes @tauri-apps/cli@2 build --target universal-apple-darwin --bundles app,dmg
-# результат: src-tauri/target/universal-apple-darwin/release/bundle/dmg/Ombor Kassa_<версия>_universal.dmg
+# результат: target/universal-apple-darwin/release/bundle/dmg/Ombor Kassa_<версия>_universal.dmg
 #            и bundle/macos/Ombor Kassa.app (для zip: ditto -c -k --norsrc --keepParent "…/Ombor Kassa.app" app.zip)
 ```
 
@@ -166,7 +176,7 @@ APPLE_SIGNING_IDENTITY=- TAURI_SIGNING_PRIVATE_KEY=$HOME/.tauri/ombor-kassa.key 
 сделать без оформления окна через Finder:
 
 ```bash
-cd kassa/src-tauri/target/universal-apple-darwin/release/bundle
+cd kassa/target/universal-apple-darwin/release/bundle
 mkdir -p /tmp/dmgsrc && ditto "macos/Ombor Kassa.app" "/tmp/dmgsrc/Ombor Kassa.app"
 sh dmg/bundle_dmg.sh --skip-jenkins --volname "Ombor Kassa" --volicon dmg/icon.icns --app-drop-link 480 170 \
   --icon "Ombor Kassa.app" 180 170 --window-size 660 400 "dmg/Ombor Kassa_<версия>_universal.dmg" /tmp/dmgsrc
@@ -184,7 +194,7 @@ sh dmg/bundle_dmg.sh --skip-jenkins --volname "Ombor Kassa" --volicon dmg/icon.i
 
 Пока не выдаются: касса печатает «нефискальный чек». Чтобы чек проверялся на soliq.uz, касса должна подписывать
 его фискальным модулем и отправлять в ОФД, как касса из [госреестра](https://ofd.uz/ru/virtual-kassa-reestri).
-Место для подключения: `FiscalDriver` в `kassa/src-tauri/src/fiscal.rs`. ИКПУ, код упаковки, НДС и коды
+Место для подключения: `FiscalDriver` в `kassa/core/src/fiscal.rs`. ИКПУ, код упаковки, НДС и коды
 маркировки в товарах и чеках уже есть.
 
 ## Сервер
@@ -247,7 +257,7 @@ make format               # cargo fmt
 make dbshell              # psql в базу (с приставкой dev для dev-стека)
 ```
 
-Касса против dev-сервера с демо-данными: `make dev seed`, затем в `kassa/src-tauri`
+Касса против dev-сервера с демо-данными: `make dev seed`, затем в `kassa`
 `OMBOR_TEST_SERVER=http://localhost:8010 cargo test --test live`.
 
 ### Бой

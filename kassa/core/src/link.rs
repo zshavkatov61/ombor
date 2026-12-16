@@ -165,7 +165,7 @@ pub fn socket_url(server: &str) -> Option<String> {
 
 /// Запускает фоновую связь. on_event вызывается из задачи tokio и не должен блокироваться надолго.
 pub fn start(db: Arc<Mutex<Db>>, on_event: impl Fn(Event) + Send + Sync + 'static) {
-    tauri::async_runtime::spawn(async move {
+    crate::runtime().spawn(async move {
         let mut backoff = Duration::from_secs(1);
         loop {
             let (server, token) = {
@@ -276,10 +276,11 @@ mod tests {
     /// просто ждёт ответа, задача не выполняется до таймаута. Ответ должен прийти сразу.
     #[test]
     fn request_from_a_tokio_worker_is_answered_at_once() {
-        let address = tauri::async_runtime::block_on(async {
+        let runtime = crate::runtime();
+        let address = runtime.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
-            tauri::async_runtime::spawn(async move {
+            runtime.spawn(async move {
                 let (stream, _) = listener.accept().await.unwrap();
                 let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
                 while let Some(Ok(message)) = socket.next().await {
@@ -303,10 +304,9 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         let (server, took) = (server.clone(), Instant::now());
-        let answer = tauri::async_runtime::block_on(tauri::async_runtime::spawn(async move {
-            link().request(&server, "test-token", "GET", "stock", None, Duration::from_secs(5))
-        }))
-        .unwrap();
+        let request =
+            runtime.spawn(async move { link().request(&server, "test-token", "GET", "stock", None, Duration::from_secs(5)) });
+        let answer = runtime.block_on(request).unwrap();
         assert_eq!(answer, Sent::Answer(200, json!({"ok": true})));
         assert!(took.elapsed() < Duration::from_secs(2), "ответ ждали {:?}", took.elapsed());
     }

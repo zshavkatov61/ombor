@@ -2092,6 +2092,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "kassa-core"
+version = "0.4.0"
+dependencies = [
+ "chrono",
+ "futures-util",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "serialport",
+ "tokio",
+ "tokio-tungstenite",
+ "ureq",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "keyboard-types"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2632,21 +2649,12 @@ dependencies = [
 name = "ombor-kassa"
 version = "0.4.0"
 dependencies = [
- "chrono",
- "futures-util",
- "rusqlite",
- "serde",
+ "kassa-core",
  "serde_json",
- "serialport",
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
- "tokio",
- "tokio-tungstenite",
- "ureq",
- "uuid",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

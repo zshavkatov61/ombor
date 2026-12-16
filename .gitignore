@@ -45,7 +45,7 @@ firebase_credentials/
 *.orig
 
 # Ombor: касса (Rust/Tauri) и собранные установщики
-/kassa/src-tauri/target/
+/kassa/target/
 /kassa/src-tauri/gen/
 /dist/
 .hallmark/
