@@ -14,6 +14,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kassa::t;
 use serde::Deserialize;
 use std::collections::HashMap;
 
@@ -73,8 +74,8 @@ pub struct OrderView {
 
 impl OrderView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Название или штрихкод"));
-        let comment = cx.new(|cx| InputState::new(window, cx).placeholder("Комментарий для склада"));
+        let search = cx.new(|cx| InputState::new(window, cx));
+        let comment = cx.new(|cx| InputState::new(window, cx));
         let subs = vec![cx.subscribe_in(&search, window, |this, _, event: &InputEvent, window, cx| {
             if let InputEvent::Change = event {
                 this.load(window, cx);
@@ -196,7 +197,7 @@ impl OrderView {
         for item in &self.items {
             match ordered(&item.field.read(cx).value(), item.good.whole) {
                 Some(qty) => items.insert(item.good.id.to_string(), qty),
-                None => return toast::fail(format!("«{}»: проверьте количество", item.good.name), cx),
+                None => return toast::fail(t!("«{name}»: проверьте количество", name = item.good.name), cx),
             };
         }
         let (uuid, comment) = (self.uuid.clone(), self.comment.read(cx).value().to_string());
@@ -214,7 +215,7 @@ impl OrderView {
                         this.items.clear();
                         this.uuid = uuid::Uuid::new_v4().to_string();
                         this.comment.update(cx, |s, cx| s.set_value("", window, cx));
-                        toast::show(format!("Заявка №{} отправлена на склад", sent.number), cx);
+                        toast::show(t!("Заявка №{number} отправлена на склад", number = sent.number), cx);
                         // Не внутри update этого экрана: вкладка поставок открывается через окно кассы.
                         window.defer(cx, move |window, cx| shell::show_supply(sent.id, window, cx));
                     }
@@ -226,7 +227,7 @@ impl OrderView {
 
     fn render_goods(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.goods_loaded && self.goods.is_empty() {
-            return ui::blank(vec!["На складе такого нет".into()], cx).into_any_element();
+            return ui::blank(vec![t!("На складе такого нет").into()], cx).into_any_element();
         }
         let danger = cx.theme().danger;
         let hover = ui::row_hover(cx);
@@ -245,7 +246,7 @@ impl OrderView {
                     .cursor_pointer()
                     .hover(|el| el.bg(hover))
                     .child(div().flex_1().min_w_0().child(g.name.clone()))
-                    .child(div().w(px(120.)).flex_none().text_right().child(format!("{} {}", num::qty(g.there), g.unit)))
+                    .child(div().w(px(120.)).flex_none().text_right().child(num::with_unit(g.there, &g.unit)))
                     .child(
                         div()
                             .w(px(90.))
@@ -264,14 +265,14 @@ impl OrderView {
         if self.items.is_empty() {
             return v_flex()
                 .gap_3()
-                .child(ui::title("Заявка"))
-                .child(ui::muted("Нажмите на товар слева, чтобы добавить его в заявку.", cx))
+                .child(ui::title(t!("Заявка")))
+                .child(ui::muted(t!("Нажмите на товар слева, чтобы добавить его в заявку."), cx))
                 .into_any_element();
         }
         let border = ui::row_rule(cx);
         v_flex()
             .gap_3()
-            .child(ui::title("Заявка"))
+            .child(ui::title(t!("Заявка")))
             .child(v_flex().children(self.items.iter().map(|item| {
                 let id = item.good.id;
                 h_flex()
@@ -289,25 +290,25 @@ impl OrderView {
                                 div().w(px(96.)).child(
                                     look::input(Input::new(&item.field), cx)
                                         .id(("order-qty", id as u64))
-                                        .aria_label(format!("Заказать: {}", item.good.name)),
+                                        .aria_label(t!("Заказать: {name}", name = item.good.name)),
                                 ),
                             )
-                            .child(div().w(px(44.)).text_color(muted).child(item.good.unit.clone())),
+                            .child(div().w(px(48.)).text_color(muted).child(kassa::i18n::unit(&item.good.unit))),
                     )
                     .child(
                         Button::new(("order-remove", id as u64))
                             .outline()
                             .small()
-                            .label("Убрать")
+                            .label(t!("Убрать"))
                             .on_click(cx.listener(move |this, _, _, cx| this.remove(id, cx))),
                     )
             })))
-            .child(look::input(Input::new(&self.comment), cx).id("order-comment").aria_label("Комментарий для склада"))
+            .child(look::input(Input::new(&self.comment), cx).id("order-comment").aria_label(t!("Комментарий для склада")))
             .child(
                 h_flex().child(
                     Button::new("order-send")
                         .primary()
-                        .label("Отправить заявку")
+                        .label(t!("Отправить заявку"))
                         .loading(self.sending)
                         .disabled(self.sending)
                         .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
@@ -318,7 +319,9 @@ impl OrderView {
 }
 
 impl Render for OrderView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        ui::placeholder(&self.search, t!("Название или штрихкод"), window, cx);
+        ui::placeholder(&self.comment, t!("Комментарий для склада"), window, cx);
         let Some(warehouses) = self.warehouses.clone() else {
             return div().into_any_element();
         };
@@ -327,7 +330,9 @@ impl Render for OrderView {
                 .size_full()
                 .p_4()
                 .child(ui::panel(v_flex().w(px(560.)), cx).child(ui::blank(
-                    vec!["К магазину не подключён ни один склад. Это делает компания в веб-кабинете.".into()],
+                    vec![
+                        t!("К магазину не подключён ни один склад. Это делает компания в веб-кабинете или администратор.").into(),
+                    ],
                     cx,
                 )))
                 .into_any_element();
@@ -342,9 +347,9 @@ impl Render for OrderView {
             },
         );
         let head = ui::head(cx)
-            .child(div().flex_1().child("Товар"))
-            .child(div().w(px(120.)).text_right().child("На складе"))
-            .child(div().w(px(90.)).text_right().child("У нас"));
+            .child(div().flex_1().child(t!("Товар")))
+            .child(div().w(px(120.)).text_right().child(t!("На складе")))
+            .child(div().w(px(90.)).text_right().child(t!("У нас")));
         let goods = self.render_goods(cx);
         let draft = self.render_draft(cx);
         h_flex()
@@ -356,7 +361,7 @@ impl Render for OrderView {
             .child(
                 ui::panel(v_flex().w(relative(0.5)).h_full().p_4().gap_2(), cx)
                     .child(pick)
-                    .child(look::field(Input::new(&self.search).large().id("order-search").aria_label("Поиск на складе"), cx))
+                    .child(look::field(Input::new(&self.search).large().id("order-search").aria_label(t!("Поиск на складе")), cx))
                     .child(head)
                     .child(div().id("order-goods").flex_1().min_h_0().overflow_y_scroll().child(goods)),
             )

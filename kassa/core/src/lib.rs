@@ -6,6 +6,7 @@ pub mod app;
 pub mod db;
 pub mod fiscal;
 pub mod goods;
+pub mod i18n;
 pub mod link;
 pub mod num;
 pub mod printer;

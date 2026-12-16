@@ -64,6 +64,11 @@ pub fn qty(milli: i64) -> String {
     pretty(milli, QTY)
 }
 
+/// Количество с единицей на языке кассы: «1,5 кг», «2 dona» (`${qty(v)} ${unit(u)}` в app.js).
+pub fn with_unit(milli: i64, unit: &str) -> String {
+    format!("{} {}", qty(milli), kassa::i18n::unit(unit))
+}
+
 /// Сумма для поля ввода, как String(tiyin / 100) в app.js: «1500», «1500.5».
 pub fn field(tiyin: i64) -> String {
     let text = kassa::num::plain(tiyin, MONEY);
@@ -191,21 +196,9 @@ pub fn server_qty(text: Option<&str>) -> String {
     }
 }
 
-/// Разница со знаком: «−2 шт», «+0,5 кг» (signed в app.js).
+/// Разница со знаком: «−2 шт», «+0,5 кг» (signed в app.js), единица на языке кассы.
 pub fn signed(diff: i64, unit: &str) -> String {
-    format!("{}{} {unit}", if diff < 0 { "−" } else { "+" }, qty(diff.abs()))
-}
-
-/// «1 строку», «2 строки», «5 строк» (plural в app.js).
-pub fn plural<'a>(n: usize, one: &'a str, few: &'a str, many: &'a str) -> &'a str {
-    let (last, two) = (n % 10, n % 100);
-    if last == 1 && two != 11 {
-        one
-    } else if (2..=4).contains(&last) && !(12..=14).contains(&two) {
-        few
-    } else {
-        many
-    }
+    format!("{}{}", if diff < 0 { "−" } else { "+" }, with_unit(diff.abs(), unit))
 }
 
 /// Номер чека из поля поиска, как parseInt в app.js: цифры в начале строки. None — не число или не больше нуля.
@@ -305,20 +298,9 @@ mod tests {
         assert_eq!(server_qty(None), "");
         assert_eq!(signed(-2000, "шт"), "−2 шт");
         assert_eq!(signed(500, "кг"), "+0,5 кг");
-        let rows = |n| plural(n, "непроверенную строку", "непроверенные строки", "непроверенных строк");
-        assert_eq!(
-            [rows(1), rows(2), rows(5), rows(11), rows(12), rows(21), rows(22), rows(25)],
-            [
-                "непроверенную строку",
-                "непроверенные строки",
-                "непроверенных строк",
-                "непроверенных строк",
-                "непроверенных строк",
-                "непроверенную строку",
-                "непроверенные строки",
-                "непроверенных строк"
-            ]
-        );
+        // Единица — на языке кассы (в этой проверке русский).
+        assert_eq!(with_unit(1500, "кг"), "1,5 кг");
+        assert_eq!(kassa::i18n::with_locale(kassa::i18n::Locale::En, || signed(-2000, "шт")), "−2 pcs");
     }
 
     #[test]

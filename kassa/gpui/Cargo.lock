@@ -4155,7 +4155,7 @@ dependencies = [
 
 [[package]]
 name = "kassa-core"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "chrono",
  "futures-util",
@@ -4163,6 +4163,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serialport",
+ "sys-locale",
  "tokio",
  "tokio-tungstenite",
  "ureq",
@@ -5249,7 +5250,7 @@ dependencies = [
 
 [[package]]
 name = "ombor-kassa-gpui"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "base64 0.22.1",
  "chrono",

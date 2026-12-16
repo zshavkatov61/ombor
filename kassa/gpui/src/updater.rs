@@ -20,6 +20,7 @@
 
 use base64::Engine as _;
 use kassa::app::{Update, Updater};
+use kassa::t;
 use serde::Deserialize;
 use std::ffi::OsString;
 use std::io::Read as _;
@@ -156,21 +157,23 @@ pub fn ask(endpoint: &str) -> Result<Option<Release>, String> {
 
 /// Скачивает файл целиком. progress: сколько байт пришло этой частью и сколько всего.
 pub fn download(url: &str, progress: &mut dyn FnMut(usize, Option<u64>)) -> Result<Vec<u8>, String> {
-    let mut answer =
-        agent(Duration::from_secs(30 * 60)).get(url).call().map_err(|e| format!("не удалось скачать обновление: {e}"))?;
+    let mut answer = agent(Duration::from_secs(30 * 60))
+        .get(url)
+        .call()
+        .map_err(|e| t!("не удалось скачать обновление: {error}", error = e))?;
     let code = answer.status().as_u16();
     if code != 200 {
-        return Err(format!("сервер не отдал файл обновления (ответ {code})"));
+        return Err(t!("сервер не отдал файл обновления (ответ {status})", status = code));
     }
     let total = answer.body().content_length();
     if total.is_some_and(|t| t > MAX_SIZE) {
-        return Err("файл обновления слишком большой".into());
+        return Err(t!("файл обновления слишком большой"));
     }
     let mut reader = answer.body_mut().with_config().limit(MAX_SIZE).reader();
     let mut bytes = Vec::with_capacity(total.unwrap_or(0) as usize);
     let mut chunk = vec![0; 64 * 1024];
     loop {
-        let n = reader.read(&mut chunk).map_err(|e| format!("скачивание прервалось: {e}"))?;
+        let n = reader.read(&mut chunk).map_err(|e| t!("скачивание прервалось: {error}", error = e))?;
         if n == 0 {
             break;
         }
@@ -178,7 +181,7 @@ pub fn download(url: &str, progress: &mut dyn FnMut(usize, Option<u64>)) -> Resu
         progress(n, total);
     }
     if total.is_some_and(|t| t != bytes.len() as u64) {
-        return Err("файл обновления пришёл не целиком".into());
+        return Err(t!("файл обновления пришёл не целиком"));
     }
     Ok(bytes)
 }
@@ -190,12 +193,12 @@ pub fn verify(data: &[u8], signature: &str, key: &str) -> Result<(), String> {
     };
     let key = text(key)
         .and_then(|text| minisign_verify::PublicKey::decode(&text).ok())
-        .ok_or("ключ обновлений в программе повреждён")?;
+        .ok_or_else(|| t!("ключ обновлений в программе повреждён"))?;
     let signature = text(signature)
         .and_then(|text| minisign_verify::Signature::decode(&text).ok())
-        .ok_or("подпись обновления повреждена, обновление не поставлено")?;
+        .ok_or_else(|| t!("подпись обновления повреждена, обновление не поставлено"))?;
     key.verify(data, &signature, true)
-        .map_err(|_| "подпись обновления не сошлась: файл не от Ombor или повреждён, обновление не поставлено".into())
+        .map_err(|_| t!("подпись обновления не сошлась: файл не от Ombor или повреждён, обновление не поставлено"))
 }
 
 // ------------------------------------------------------------------ замена exe
@@ -243,8 +246,9 @@ fn put_back(exe: &Path) -> std::io::Result<()> {
 /// (записала signal), прежней пора закрыться. Ошибка — на месте снова прежняя версия.
 pub fn replace_and_start(exe: &Path, bytes: &[u8], args: &[OsString], signal: &Path, wait: Duration) -> Result<(), String> {
     let (new, old) = (sibling(exe, "new"), sibling(exe, "old"));
-    let folder =
-        |e: std::io::Error| format!("не удалось записать в папку программы {}: {e}", exe.parent().unwrap_or(exe).display());
+    let folder = |e: std::io::Error| {
+        t!("не удалось записать в папку программы {folder}: {error}", folder = exe.parent().unwrap_or(exe).display(), error = e)
+    };
     std::fs::write(&new, bytes).map_err(folder)?;
     let permissions = std::fs::metadata(exe).map_err(folder)?.permissions();
     std::fs::set_permissions(&new, permissions).map_err(folder)?;
@@ -264,12 +268,17 @@ pub fn replace_and_start(exe: &Path, bytes: &[u8], args: &[OsString], signal: &P
         let _ = remove(signal);
         match restored {
             Ok(()) => problem,
-            Err(e) => format!("{problem}; прежнюю версию вернуть не удалось ({e}), она лежит рядом: {}", old.display()),
+            Err(e) => t!(
+                "{problem}; прежнюю версию вернуть не удалось ({error}), она лежит рядом: {path}",
+                problem = problem,
+                error = e,
+                path = old.display()
+            ),
         }
     };
     let mut child = match Command::new(exe).args(args).env(SIGNAL, signal).stdin(Stdio::null()).spawn() {
         Ok(child) => child,
-        Err(e) => return Err(failed(format!("новая версия не запускается: {e}"))),
+        Err(e) => return Err(failed(t!("новая версия не запускается: {error}", error = e))),
     };
     let started = Instant::now();
     loop {
@@ -278,14 +287,14 @@ pub fn replace_and_start(exe: &Path, bytes: &[u8], args: &[OsString], signal: &P
             return Ok(());
         }
         match child.try_wait() {
-            Ok(Some(status)) => return Err(failed(format!("новая версия закрылась сразу после запуска ({status})"))),
+            Ok(Some(status)) => return Err(failed(t!("новая версия закрылась сразу после запуска ({status})", status = status))),
             Ok(None) if started.elapsed() > wait => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(failed("новая версия не ответила".into()));
+                return Err(failed(t!("новая версия не ответила")));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(e) => return Err(failed(format!("новая версия не отвечает: {e}"))),
+            Err(e) => return Err(failed(t!("новая версия не отвечает: {error}", error = e))),
         }
     }
 }
@@ -381,13 +390,13 @@ impl Updater for SelfUpdate {
     }
 
     fn install(&self, update: &Update, progress: &mut dyn FnMut(usize, Option<u64>)) -> Result<(), String> {
-        let release = held(&self.found).clone().filter(|r| r.version == update.version).ok_or("Обновлений нет")?;
+        let release = held(&self.found).clone().filter(|r| r.version == update.version).ok_or_else(|| t!("Обновлений нет"))?;
         let bytes = download(&release.url, progress)?;
         verify(&bytes, &release.signature, &self.key)?;
         if !supported() {
-            return Err("обновление поддерживается только на Windows".into());
+            return Err(t!("обновление поддерживается только на Windows"));
         }
-        let exe = std::env::current_exe().map_err(|e| format!("не найден файл программы: {e}"))?;
+        let exe = std::env::current_exe().map_err(|e| t!("не найден файл программы: {error}", error = e))?;
         let signal = self.dir.join(format!("update-{}.started", std::process::id()));
         let args: Vec<OsString> = std::env::args_os().skip(1).collect();
         replace_and_start(&exe, &bytes, &args, &signal, START_WAIT)?;

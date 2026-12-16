@@ -1,7 +1,9 @@
 //! Печать на чековых принтерах ESC/POS: по сети, через COM-порт или через принтер Windows.
 
 use crate::db::{Db, Receipt, Res, Shift};
+use crate::i18n::{translit::printable, unit};
 use crate::num::{self, MONEY, QTY};
+use crate::t;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::net::{TcpStream, ToSocketAddrs};
@@ -29,9 +31,11 @@ impl Default for Settings {
     }
 }
 
-/// В CP866 есть русские буквы и ў, но нет қ, ғ, ҳ: их заменяем похожими.
+/// В CP866 есть русские буквы и ў, но нет қ, ғ, ҳ: их заменяем похожими. Новую узбекскую латиницу
+/// (ş, ç, ğ, ö) печатаем привычной: sh, ch, g', o' (translit::printable).
 fn cp866(text: &str) -> Vec<u8> {
-    text.chars()
+    printable(text)
+        .chars()
         .map(|c| match c {
             ' '..='~' => c as u8,
             'А'..='Я' => (c as u32 - 'А' as u32) as u8 + 0x80,
@@ -77,6 +81,8 @@ impl Page {
 
     /// Перенос по словам, слишком длинное слово режется.
     fn wrap(&mut self, text: &str) {
+        // Ширина считается по тому, что напечатается: ş — это две буквы sh.
+        let text = printable(text);
         let mut line = String::new();
         for word in text.split_whitespace() {
             let mut word: Vec<char> = word.chars().collect();
@@ -106,6 +112,7 @@ impl Page {
 
     /// Подпись слева, значение справа.
     fn pair(&mut self, left: &str, right: &str) {
+        let (left, right) = (printable(left), printable(right));
         let space = self.width.saturating_sub(left.chars().count() + right.chars().count()).max(1);
         self.line(&format!("{left}{}{right}", " ".repeat(space)));
     }
@@ -148,7 +155,7 @@ fn header(page: &mut Page, db: &Db) -> Res<()> {
     }
     let tin = db.text("tin")?;
     if !tin.is_empty() {
-        page.center(&format!("ИНН {tin}"));
+        page.center(&t!("ИНН {tin}", tin = tin));
     }
     page.rule();
     Ok(())
@@ -161,40 +168,45 @@ pub fn receipt_bytes(db: &Db, s: &Settings, r: &Receipt) -> Res<Vec<u8>> {
     }
     header(&mut page, db)?;
     let sum = |v: i64| num::pretty(v, MONEY);
-    page.pair(&format!("{} №{}", if r.kind == "sale" { "Чек" } else { "Возврат" }, r.number), &pretty_time(&r.sold_at));
-    page.pair("Касса", &db.text("device")?);
-    page.pair("Кассир", &r.cashier);
+    let title = if r.kind == "sale" {
+        t!("Чек №{number}", number = r.number)
+    } else {
+        t!("Возврат №{number}", number = r.number)
+    };
+    page.pair(&title, &pretty_time(&r.sold_at));
+    page.pair(&t!("Касса"), &db.text("device")?);
+    page.pair(&t!("Кассир"), &r.cashier);
     page.rule();
     for item in &r.items {
         page.wrap(&item.name);
-        let count = format!("  {} {} x {}", num::pretty(item.qty, QTY), item.unit, sum(item.price));
+        let count = format!("  {} {} x {}", num::pretty(item.qty, QTY), unit(&item.unit), sum(item.price));
         page.pair(&count, &sum(num::line_total(item.price, item.qty)));
     }
     page.rule();
     if r.discount > 0 {
-        page.pair("Скидка", &format!("-{}", sum(r.discount)));
+        page.pair(&t!("Скидка"), &format!("-{}", sum(r.discount)));
     }
     page.big(true);
-    page.pair(if r.kind == "sale" { "ИТОГО" } else { "ВОЗВРАЩЕНО" }, &sum(r.total));
+    page.pair(&if r.kind == "sale" { t!("ИТОГО") } else { t!("ВОЗВРАЩЕНО") }, &sum(r.total));
     page.big(false);
     if r.card > 0 {
-        page.pair("Картой", &sum(r.card));
+        page.pair(&t!("Картой"), &sum(r.card));
     }
     if r.cash > 0 {
-        page.pair("Наличными", &sum(r.given));
+        page.pair(&t!("Наличными"), &sum(r.given));
         if r.given > r.cash {
-            page.pair("Сдача", &sum(r.given - r.cash));
+            page.pair(&t!("Сдача"), &sum(r.given - r.cash));
         }
     }
     page.rule();
     match &r.fiscal {
         Some(f) => {
-            page.pair("Терминал", &f.terminal);
-            page.pair("Фискальный чек", &f.number);
-            page.pair("Фискальный признак", &f.sign);
+            page.pair(&t!("Терминал"), &f.terminal);
+            page.pair(&t!("Фискальный чек"), &f.number);
+            page.pair(&t!("Фискальный признак"), &f.sign);
             page.qr(&f.url);
         }
-        None => page.center("НЕФИСКАЛЬНЫЙ ЧЕК"),
+        None => page.center(&t!("НЕФИСКАЛЬНЫЙ ЧЕК")),
     }
     Ok(page.finish())
 }
@@ -203,60 +215,62 @@ pub fn shift_bytes(db: &Db, s: &Settings, shift: &Shift) -> Res<Vec<u8>> {
     let mut page = Page::new(s);
     header(&mut page, db)?;
     let sum = |v: i64| num::pretty(v, MONEY);
-    page.center(&format!("Смена №{}", shift.number));
-    page.pair("Открыта", &pretty_time(&shift.opened_at));
+    page.center(&t!("Смена №{number}", number = shift.number));
+    page.pair(&t!("Открыта"), &pretty_time(&shift.opened_at));
     if let Some(closed) = &shift.closed_at {
-        page.pair("Закрыта", &pretty_time(closed));
+        page.pair(&t!("Закрыта"), &pretty_time(closed));
     }
-    page.pair("Кассир", &db.text("cashier")?);
+    page.pair(&t!("Кассир"), &db.text("cashier")?);
     page.rule();
-    page.pair("Чеков продажи", &shift.sales.to_string());
-    page.pair("  наличными", &sum(shift.cash_sales));
-    page.pair("  картой", &sum(shift.card_sales));
-    page.pair("Чеков возврата", &shift.returns.to_string());
-    page.pair("  наличными", &sum(shift.cash_returns));
-    page.pair("  картой", &sum(shift.card_returns));
+    let (cash, card) = (format!("  {}", t!("наличными")), format!("  {}", t!("картой")));
+    page.pair(&t!("Чеков продажи"), &shift.sales.to_string());
+    page.pair(&cash, &sum(shift.cash_sales));
+    page.pair(&card, &sum(shift.card_sales));
+    page.pair(&t!("Чеков возврата"), &shift.returns.to_string());
+    page.pair(&cash, &sum(shift.cash_returns));
+    page.pair(&card, &sum(shift.card_returns));
     page.rule();
-    page.pair("Было наличных", &sum(shift.opening_cash));
-    page.pair("Должно быть", &sum(shift.expected_cash));
+    page.pair(&t!("Было наличных"), &sum(shift.opening_cash));
+    page.pair(&t!("Должно быть"), &sum(shift.expected_cash));
     if let Some(cash) = shift.closing_cash {
-        page.pair("Пересчитано", &sum(cash));
-        page.pair("Разница", &sum(cash - shift.expected_cash));
+        page.pair(&t!("Пересчитано"), &sum(cash));
+        page.pair(&t!("Разница"), &sum(cash - shift.expected_cash));
     }
     page.rule();
-    page.center("НЕФИСКАЛЬНЫЙ ОТЧЁТ");
+    page.center(&t!("НЕФИСКАЛЬНЫЙ ОТЧЁТ"));
     Ok(page.finish())
 }
 
 /// «Проверить печать» в настройках: весь русский алфавит, Ўў и номер кодовой страницы. Буквы ровные —
 /// номер подходит; вместо них знаки или иероглифы — нужен другой номер. Қ, Ғ, Ҳ на листке не пишем:
-/// в CP866 их нет, они вышли бы как К, Г, Х и только запутали бы.
+/// в CP866 их нет, они вышли бы как К, Г, Х и только запутали бы. Подписи на языке кассы, буквы
+/// для проверки — всегда весь алфавит CP866.
 pub fn test_bytes(s: &Settings) -> Vec<u8> {
     let mut page = Page::new(s);
-    page.center("Ombor Касса");
-    page.center("Проверка печати");
-    page.center(&format!("Кодовая страница {}", s.codepage));
+    page.center(&t!("Ombor Касса"));
+    page.center(&t!("Проверка печати"));
+    page.center(&t!("Кодовая страница {number}", number = s.codepage));
     page.rule();
     page.line("АБВГДЕЁЖЗИЙКЛМНОП");
     page.line("РСТУФХЦЧШЩЪЫЬЭЮЯ");
     page.line("абвгдеёжзийклмноп");
     page.line("рстуфхцчшщъыьэюя");
     page.line("Ўў  №123  1 234,50 сум");
-    page.wrap("Узбекские q, g', h печатаются как К, Г, Х: в CP866 их нет.");
+    page.wrap(&t!("Узбекские q, g', h печатаются как К, Г, Х: в CP866 их нет."));
     page.rule();
-    page.pair("Слева", "Справа");
+    page.pair(&t!("Слева"), &t!("Справа"));
     page.rule();
-    page.wrap("Буквы ровные: номер подходит. Вместо букв знаки: выберите в настройках другой номер.");
+    page.wrap(&t!("Буквы ровные: номер подходит. Вместо букв знаки: выберите в настройках другой номер."));
     page.finish()
 }
 
 pub fn send(s: &Settings, bytes: &[u8]) -> Res<()> {
     match s.kind.as_str() {
-        "none" => Err("Принтер не настроен".into()),
+        "none" => Err(t!("Принтер не настроен")),
         "network" => {
             let target = if s.target.contains(':') { s.target.clone() } else { format!("{}:9100", s.target) };
-            let problem = |e: std::io::Error| format!("Принтер {target} не отвечает ({e})");
-            let address = target.to_socket_addrs().map_err(problem)?.next().ok_or("Неверный адрес принтера")?;
+            let problem = |e: std::io::Error| t!("Принтер {printer} не отвечает ({error})", printer = target, error = e);
+            let address = target.to_socket_addrs().map_err(problem)?.next().ok_or_else(|| t!("Неверный адрес принтера"))?;
             let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3)).map_err(problem)?;
             stream.set_write_timeout(Some(Duration::from_secs(5))).map_err(problem)?;
             stream.write_all(bytes).map_err(problem)
@@ -265,11 +279,11 @@ pub fn send(s: &Settings, bytes: &[u8]) -> Res<()> {
             let mut port = serialport::new(&s.target, s.baud)
                 .timeout(Duration::from_secs(5))
                 .open()
-                .map_err(|e| format!("Порт {} не открылся ({e})", s.target))?;
-            port.write_all(bytes).and_then(|_| port.flush()).map_err(|e| format!("Принтер не отвечает ({e})"))
+                .map_err(|e| t!("Порт {port} не открылся ({error})", port = s.target, error = e))?;
+            port.write_all(bytes).and_then(|_| port.flush()).map_err(|e| t!("Принтер не отвечает ({error})", error = e))
         }
         "windows" => spooler::send(&s.target, bytes),
-        other => Err(format!("Неизвестный вид принтера: {other}")),
+        other => Err(t!("Неизвестный вид принтера: {kind}", kind = other)),
     }
 }
 
@@ -282,6 +296,7 @@ pub fn available() -> serde_json::Value {
 #[cfg(windows)]
 mod spooler {
     //! Байты ESC/POS уходят в очередь печати Windows без обработки драйвером (RAW).
+    use crate::t;
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Graphics::Printing::*;
 
@@ -290,28 +305,28 @@ mod spooler {
     }
 
     pub fn send(name: &str, bytes: &[u8]) -> Result<(), String> {
-        let problem = |step: &str| {
+        let problem = |step: String| {
             let e = std::io::Error::last_os_error();
-            format!("Принтер «{name}»: {step} ({e})")
+            t!("Принтер «{printer}»: {step} ({error})", printer = name, step = step, error = e)
         };
-        let (printer, title, raw) = (wide(name), wide("Ombor чек"), wide("RAW"));
+        let (printer, title, raw) = (wide(name), wide(&t!("Ombor чек")), wide("RAW"));
         let mut handle = unsafe { std::mem::zeroed() };
         // SAFETY: строки завершены нулём и живут до конца функции, handle закрывается ниже.
         unsafe {
             if OpenPrinterW(printer.as_ptr(), &mut handle, null()) == 0 {
-                return Err(problem("не открывается"));
+                return Err(problem(t!("не открывается")));
             }
             let info =
                 DOC_INFO_1W { pDocName: title.as_ptr() as *mut _, pOutputFile: null_mut(), pDatatype: raw.as_ptr() as *mut _ };
             let mut result = Ok(());
             if StartDocPrinterW(handle, 1, &info) == 0 {
-                result = Err(problem("не принимает задание"));
+                result = Err(problem(t!("не принимает задание")));
             } else {
                 let mut written = 0;
                 let ok = StartPagePrinter(handle) != 0
                     && WritePrinter(handle, bytes.as_ptr() as *const _, bytes.len() as u32, &mut written) != 0;
                 if !ok || written as usize != bytes.len() {
-                    result = Err(problem("не печатает"));
+                    result = Err(problem(t!("не печатает")));
                 }
                 EndPagePrinter(handle);
                 EndDocPrinter(handle);
@@ -345,7 +360,7 @@ mod spooler {
 #[cfg(not(windows))]
 mod spooler {
     pub fn send(_: &str, _: &[u8]) -> Result<(), String> {
-        Err("Печать через принтер Windows работает только в Windows".into())
+        Err(crate::t!("Печать через принтер Windows работает только в Windows"))
     }
 
     pub fn list() -> Vec<String> {
@@ -388,6 +403,81 @@ mod tests {
         for line in bytes.split(|b| *b == b'\n') {
             assert!(visible(line) <= 32, "{line:?}");
         }
+    }
+
+    /// Чек и отчёт смены на языке кассы: продажа «Чай», 2 шт по 15 000, оплата наличными 50 000.
+    fn printed(locale: crate::i18n::Locale) -> (String, Vec<u8>) {
+        use crate::db::{Cart, CartLine};
+        use serde_json::json;
+        let mut db = Db::memory().unwrap();
+        let goods = json!([{"id": 1, "name": "Choy", "sku": "", "unit": "шт", "whole": true, "price": "15000.00", "barcodes": [], "active": true}]);
+        db.save_catalog(goods.as_array().unwrap(), "c1").unwrap();
+        db.save_stock(&json!({"store": {"1": "10.000"}, "warehouses": []})).unwrap();
+        for (key, value) in [("company", "Ombor MChJ"), ("store", "Chilonzor"), ("device", "Kassa 1"), ("tin", "123456789")] {
+            db.set(key, value).unwrap();
+        }
+        db.open_shift(0).unwrap();
+        let cart = Cart {
+            lines: vec![CartLine { product: 1, qty: 2000, mark: String::new() }],
+            discount: 0,
+            card: 0,
+            given: 5_000_000,
+            expected_total: 3_000_000,
+        };
+        let receipt = db.sell(&cart, &crate::fiscal::NoFiscal).unwrap();
+        let shift = db.close_shift(5_000_000).unwrap();
+        let s = Settings { width: 32, ..Settings::default() };
+        crate::i18n::with_locale(locale, || {
+            let mut bytes = receipt_bytes(&db, &s, &receipt).unwrap();
+            bytes.extend(shift_bytes(&db, &s, &shift).unwrap());
+            bytes.extend(test_bytes(&s));
+            // Только видимые знаки: ESC/GS-команды и их аргументы не текст.
+            let text: String = bytes
+                .iter()
+                .map(|b| match b {
+                    0x80..=0xAF => char::from_u32(0x410 + u32::from(*b) - 0x80).unwrap(),
+                    0xE0..=0xEF => char::from_u32(0x440 + u32::from(*b) - 0xE0).unwrap(),
+                    0xF6 => 'Ў',
+                    0xF7 => 'ў',
+                    0xFC => '№',
+                    b' '..=b'~' | b'\n' => *b as char,
+                    _ => '·',
+                })
+                .collect();
+            (text, bytes)
+        })
+    }
+
+    #[test]
+    fn new_latin_prints_as_classic_latin() {
+        let (text, bytes) = printed(crate::i18n::Locale::UzNew);
+        // Каталог uz-new: Çek, ştrix, töl… — на ленте sh, ch, g', o'.
+        assert!(text.contains("NOFISKAL CHEK"), "{text}");
+        assert!(text.contains("NOFISKAL HISOBOT"), "{text}");
+        assert!(text.contains("2 dona x 15 000"), "{text}");
+        assert!(text.contains("Qaytim"), "{text}");
+        assert!(text.contains("Chop etishni tekshirish"), "{text}");
+        assert!(text.contains("Bo'lishi kerak"), "{text}");
+        assert!(text.contains("STIR 123456789"), "{text}");
+        assert!(!bytes.contains(&b'?'), "{text}");
+    }
+
+    #[test]
+    fn uzbek_cyrillic_prints_without_missing_letters() {
+        let (text, bytes) = printed(crate::i18n::Locale::UzCyrl);
+        assert!(text.contains("НОФИСКАЛ ЧЕК"), "{text}");
+        // Ҳ в CP866 нет: ҲИСОБОТ печатается через Х.
+        assert!(text.contains("НОФИСКАЛ ХИСОБОТ"), "{text}");
+        assert!(text.contains("Кайтим"), "{text}");
+        assert!(text.contains("2 дона x 15 000"), "{text}");
+        assert!(!bytes.contains(&b'?'), "{text}");
+    }
+
+    #[test]
+    fn english_receipt() {
+        let (text, bytes) = printed(crate::i18n::Locale::En);
+        assert!(text.contains("NON-FISCAL RECEIPT") && text.contains("TOTAL") && text.contains("2 pcs x 15 000"), "{text}");
+        assert!(!bytes.contains(&b'?'), "{text}");
     }
 
     #[test]

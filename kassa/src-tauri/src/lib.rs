@@ -229,6 +229,18 @@ fn adjust(
     app.adjust(&kind, product, &qty, &reason, manager.as_ref(), &uuid)
 }
 
+/// Язык кассы, список языков и каталог переводов для экрана (ui/i18n.js).
+#[tauri::command(async)]
+fn language(app: App) -> Res<Value> {
+    app.language()
+}
+
+/// Смена языка: хранится на компьютере, сервер дальше отвечает на нём же.
+#[tauri::command(async)]
+fn set_language(app: App, locale: String) -> Res<Value> {
+    app.set_language(&locale)
+}
+
 #[tauri::command(async)]
 fn printer_settings(app: App) -> Res<Value> {
     app.printer_settings()
@@ -259,11 +271,13 @@ struct Plugin<R: Runtime> {
 impl<R: Runtime> Updater for Plugin<R> {
     fn check(&self, endpoint: &str) -> Result<Option<Update>, String> {
         use tauri_plugin_updater::UpdaterExt;
-        let url = endpoint.parse().map_err(|_| "Неверный адрес обновлений")?;
+        let url = endpoint.parse().map_err(|_| kassa::t!("Неверный адрес обновлений"))?;
         let found = self
             .handle
             .updater_builder()
             .endpoints(vec![url])
+            // Описание версии сервер пишет на языке кассы, как и всё остальное.
+            .and_then(|builder| builder.header("Accept-Language", kassa::api::language()))
             .and_then(|builder| builder.timeout(Duration::from_secs(30)).build())
             .and_then(|updater| tauri::async_runtime::block_on(updater.check()))
             .map_err(|e| e.to_string())?;
@@ -273,7 +287,8 @@ impl<R: Runtime> Updater for Plugin<R> {
     }
 
     fn install(&self, update: &Update, progress: &mut dyn FnMut(usize, Option<u64>)) -> Result<(), String> {
-        let found = held(&self.found).clone().filter(|u| u.version == update.version).ok_or("Обновлений нет")?;
+        let found =
+            held(&self.found).clone().filter(|u| u.version == update.version).ok_or_else(|| kassa::t!("Обновлений нет"))?;
         tauri::async_runtime::block_on(found.download_and_install(progress, || {})).map_err(|e| e.to_string())
     }
 }
@@ -333,6 +348,8 @@ pub fn commands<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         product_info,
         adjust_info,
         adjust,
+        language,
+        set_language,
         printer_settings,
         save_printer,
         test_print,

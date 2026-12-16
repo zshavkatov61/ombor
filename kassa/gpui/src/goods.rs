@@ -18,47 +18,49 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kassa::db::Product;
 use kassa::goods::{Card, Manager};
+use kassa::{msg, t};
 use serde::Deserialize;
 use std::time::Duration;
 
-/// Подсказки причин в окнах «Добавить» и «Списать»; можно написать и свою.
-const ADD_REASONS: [&str; 3] = ["Нашёлся при пересчёте", "Вернули без чека", "Ошибка в приходе"];
-const WRITEOFF_REASONS: [&str; 4] = ["Брак", "Порча", "Истёк срок", "Недостача при пересчёте"];
+/// Подсказки причин в окнах «Добавить» и «Списать»; можно написать и свою. Ключи перевода: причина
+/// уходит на сервер так, как её видит кассир, на языке кассы.
+const ADD_REASONS: [&str; 3] = [msg!("Нашёлся при пересчёте"), msg!("Вернули без чека"), msg!("Ошибка в приходе")];
+const WRITEOFF_REASONS: [&str; 4] = [msg!("Брак"), msg!("Порча"), msg!("Истёк срок"), msg!("Недостача при пересчёте")];
 
 /// Сколько строк отдаёт поиск в core (LIMIT 60).
 const SHOWN: usize = 60;
 
-pub fn reasons(kind: &str, warehouse: bool) -> Vec<&'static str> {
-    if kind == "add" {
-        ADD_REASONS.to_vec()
-    } else {
-        let mut list = WRITEOFF_REASONS.to_vec();
-        list.push(if warehouse { "Для нужд склада" } else { "Для нужд магазина" });
-        list
+/// Причины на языке кассы.
+pub fn reasons(kind: &str, warehouse: bool) -> Vec<String> {
+    let mut list: Vec<&str> = if kind == "add" { ADD_REASONS.to_vec() } else { WRITEOFF_REASONS.to_vec() };
+    if kind != "add" {
+        list.push(if warehouse { msg!("Для нужд склада") } else { msg!("Для нужд магазина") });
     }
+    list.into_iter().map(kassa::i18n::t).collect()
 }
 
 /// Подсказки к набранной причине (datalist): подходящие по началу слов и не равные набранному.
-pub fn suggested(all: &[&'static str], typed: &str) -> Vec<&'static str> {
+pub fn suggested(all: &[String], typed: &str) -> Vec<String> {
     let typed = typed.trim().to_lowercase();
-    all.iter().copied().filter(|r| typed.is_empty() || (r.to_lowercase().contains(&typed) && r.to_lowercase() != typed)).collect()
+    all.iter().filter(|r| typed.is_empty() || (r.to_lowercase().contains(&typed) && r.to_lowercase() != typed)).cloned().collect()
 }
 
-/// Что ввели в «Количество» (проверка до запроса, как в askAdjust). Ok — тысячные.
+/// Что ввели в «Количество» (проверка до запроса, как в askAdjust). Ok — тысячные, ошибка — ключ
+/// перевода (на экран через kassa::i18n::t).
 pub fn checked_amount(text: &str, whole: bool) -> Result<i64, &'static str> {
     match num::parse(text, num::QTY) {
         Some(value) if value != 0 && !(whole && value % 1000 != 0) => {
             // Сканер мог прочитать штрихкод прямо в это поле.
             if value >= 1_000_000_000 {
-                Err("Похоже на штрихкод. Введите количество")
+                Err(msg!("Похоже на штрихкод. Введите количество"))
             } else {
                 Ok(value)
             }
         }
         _ => Err(if whole {
-            "Нужно целое число больше нуля"
+            msg!("Нужно целое число больше нуля")
         } else {
-            "Нужно число больше нуля"
+            msg!("Нужно число больше нуля")
         }),
     }
 }
@@ -97,7 +99,7 @@ pub struct GoodsView {
 
 impl GoodsView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Название, артикул или штрихкод"));
+        let search = cx.new(|cx| InputState::new(window, cx));
         let subs = vec![cx.subscribe_in(&search, window, |this, search, event: &InputEvent, window, cx| match event {
             InputEvent::Change => this.on_typed(window, cx),
             InputEvent::PressEnter { .. } => this.on_enter(window, cx),
@@ -261,7 +263,7 @@ impl GoodsView {
                         this.found = list;
                         this.listed = Some(this.text(cx));
                         match this.found.first().map(|p| p.id) {
-                            None => toast::fail(format!("Не найдено: {text}"), cx),
+                            None => toast::fail(t!("Не найдено: {text}", text = text), cx),
                             Some(id) => {
                                 this.search.update(cx, |s, cx| s.select_all(window, cx));
                                 this.open(id, window, cx);
@@ -309,7 +311,7 @@ impl GoodsView {
             return;
         }
         if !Status::get(cx).online {
-            return toast::fail(kassa::goods::OFFLINE, cx);
+            return toast::fail(kassa::i18n::t(kassa::goods::OFFLINE), cx);
         }
         self.asking = Some(kind);
         cx.notify();
@@ -328,17 +330,18 @@ impl GoodsView {
                     Ok(answer) => answer,
                     Err(problem) => return toast::fail(problem, cx),
                 };
-                let title = if kind == "add" { "Добавить товар" } else { "Списать товар" };
+                let title = if kind == "add" { t!("Добавить товар") } else { t!("Списать товар") };
                 if !info.manager && !info.has_manager {
-                    let place = if Status::get(cx).warehouse() { "склада" } else { "магазина" };
-                    let confirm = ui::Confirm {
-                        title: title.into(),
-                        text: vec![format!(
-                            "Добавлять и списывать товар может только менеджер. У этого {place} менеджера нет: обратитесь к администраторам."
-                        )],
-                        ok: "Понятно",
-                        ..Default::default()
+                    let text = if Status::get(cx).warehouse() {
+                        t!(
+                            "Добавлять и списывать товар может только менеджер. У этого склада менеджера нет: обратитесь к администраторам."
+                        )
+                    } else {
+                        t!(
+                            "Добавлять и списывать товар может только менеджер. У этого магазина менеджера нет: обратитесь к администраторам."
+                        )
                     };
+                    let confirm = ui::Confirm { title, text: vec![text], ok: t!("Понятно"), ..Default::default() };
                     let back = goods.clone();
                     let close = goods.clone();
                     return ui::confirm(
@@ -365,7 +368,7 @@ impl GoodsView {
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let shop = !Status::get(cx).warehouse();
         if self.listed.is_some() && self.found.is_empty() {
-            return ui::blank(vec!["Ничего не нашлось".into()], cx).into_any_element();
+            return ui::blank(vec![t!("Ничего не нашлось").into()], cx).into_any_element();
         }
         let theme = cx.theme();
         let (muted, danger) = (theme.muted_foreground, theme.danger);
@@ -394,11 +397,12 @@ impl GoodsView {
                     )
                     .when(shop, |el| el.child(div().w(px(110.)).flex_none().text_right().child(num::money(p.price))))
                     .child(
-                        div().w(px(110.)).flex_none().text_right().when(p.stock <= 0, |el| el.text_color(danger)).child(format!(
-                            "{} {}",
-                            num::qty(p.stock),
-                            p.unit
-                        )),
+                        div()
+                            .w(px(110.))
+                            .flex_none()
+                            .text_right()
+                            .when(p.stock <= 0, |el| el.text_color(danger))
+                            .child(num::with_unit(p.stock, &p.unit)),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.list.focus(window, cx);
@@ -410,32 +414,30 @@ impl GoodsView {
 
     fn render_card(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(card) = &self.card else {
-            return ui::blank(vec!["Выберите товар в списке или отсканируйте его.".into()], cx).into_any_element();
+            return ui::blank(vec![t!("Выберите товар в списке или отсканируйте его.").into()], cx).into_any_element();
         };
         let p = &card.product;
         let danger = cx.theme().danger;
         let red = |qty: i64, el: Div| if qty <= 0 { el.text_color(danger) } else { el };
         let mut facts: Vec<(SharedString, AnyElement)> = vec![
-            ("Артикул".into(), if p.sku.is_empty() { "—".to_string() } else { p.sku.clone() }.into_any_element()),
-            ("Единица".into(), p.unit.clone().into_any_element()),
-            ("Цена продажи".into(), format!("{} сум", num::money(p.price)).into_any_element()),
+            (t!("Артикул").into(), if p.sku.is_empty() { "—".to_string() } else { p.sku.clone() }.into_any_element()),
+            (t!("Единица").into(), kassa::i18n::unit(&p.unit).into_any_element()),
+            (t!("Цена продажи").into(), t!("{sum} сум", sum = num::money(p.price)).into_any_element()),
             (
-                "Штрихкоды".into(),
-                if card.barcodes.is_empty() { "нет".to_string() } else { card.barcodes.join(", ") }.into_any_element(),
+                t!("Штрихкоды").into(),
+                if card.barcodes.is_empty() { t!("нет") } else { card.barcodes.join(", ") }.into_any_element(),
             ),
         ];
         if p.is_marked {
-            facts.push(("Маркировка".into(), "код с каждой штуки".into_any_element()));
+            facts.push((t!("Маркировка").into(), t!("код с каждой штуки").into_any_element()));
         }
         let stocks: Vec<(SharedString, AnyElement)> = card
             .warehouses
             .iter()
-            .map(|w| {
-                (w.name.clone().into(), red(w.qty, div()).child(format!("{} {}", num::qty(w.qty), p.unit)).into_any_element())
-            })
+            .map(|w| (w.name.clone().into(), red(w.qty, div()).child(num::with_unit(w.qty, &p.unit)).into_any_element()))
             .collect();
         let manager = Status::get(cx).manager;
-        let act = |kind: &'static str, label: &'static str, cx: &mut Context<Self>| {
+        let act = |kind: &'static str, label: String, cx: &mut Context<Self>| {
             Button::new(kind)
                 .label(label)
                 .loading(self.asking == Some(kind))
@@ -445,25 +447,28 @@ impl GoodsView {
         v_flex()
             .gap_3()
             .child(ui::title(p.name.clone()))
-            .child(h_flex().gap_1().text_lg().child("Здесь:").child(red(p.stock, div().font_semibold()).child(format!(
-                "{} {}",
-                num::qty(p.stock),
-                p.unit
-            ))))
-            .child(ui::dl(facts, 130., cx))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .text_lg()
+                    .child(t!("Здесь:"))
+                    .child(red(p.stock, div().font_semibold()).child(num::with_unit(p.stock, &p.unit))),
+            )
+            .child(ui::dl(facts, 140., cx))
             .when(!stocks.is_empty(), |el| {
-                el.child(div().pt_2().font_semibold().child("На складах")).child(ui::dl(stocks, 200., cx))
+                el.child(div().pt_2().font_semibold().child(t!("На складах"))).child(ui::dl(stocks, 200., cx))
             })
-            .child(h_flex().pt_2().gap_2().child(act("add", "Добавить", cx)).child(act("writeoff", "Списать", cx)))
+            .child(h_flex().pt_2().gap_2().child(act("add", t!("Добавить"), cx)).child(act("writeoff", t!("Списать"), cx)))
             .when(!manager, |el| {
-                el.child(ui::muted("Добавить и списать может менеджер: программа попросит его логин и пароль.", cx))
+                el.child(ui::muted(t!("Добавить и списать может менеджер: программа попросит его логин и пароль."), cx))
             })
             .into_any_element()
     }
 }
 
 impl Render for GoodsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        ui::placeholder(&self.search, t!("Название, артикул или штрихкод"), window, cx);
         let shop = !Status::get(cx).warehouse();
         let list = self.render_list(cx);
         let card = self.render_card(cx);
@@ -479,11 +484,11 @@ impl Render for GoodsView {
                     this.load(false, window, cx);
                 }
             }))
-            .child(look::field(Input::new(&self.search).large().id("goods-search").aria_label("Поиск товара"), cx));
+            .child(look::field(Input::new(&self.search).large().id("goods-search").aria_label(t!("Поиск товара")), cx));
         let head = ui::head(cx)
-            .child(div().flex_1().child("Товар"))
-            .when(shop, |el| el.child(div().w(px(110.)).text_right().child("Цена")))
-            .child(div().w(px(110.)).text_right().child("Здесь"));
+            .child(div().flex_1().child(t!("Товар")))
+            .when(shop, |el| el.child(div().w(px(110.)).text_right().child(t!("Цена"))))
+            .child(div().w(px(110.)).text_right().child(t!("Здесь")));
         h_flex()
             .id("goods")
             .size_full()
@@ -511,7 +516,7 @@ impl Render for GoodsView {
                             cx.stop_propagation();
                         }))
                         .child(list)
-                        .when(more, |el| el.child(ui::muted("Показаны первые 60, уточните поиск", cx).p_3())),
+                        .when(more, |el| el.child(ui::muted(t!("Показаны первые 60, уточните поиск"), cx).p_3())),
                 ),
             )
             .child(
@@ -530,7 +535,7 @@ pub struct AdjustForm {
     manager: bool,
     /// Один номер на окно: повтор после обрыва связи не проведёт изменение дважды.
     uuid: String,
-    reasons: Vec<&'static str>,
+    reasons: Vec<String>,
     amount: Entity<InputState>,
     reason: Entity<InputState>,
     login: Entity<InputState>,
@@ -615,7 +620,7 @@ impl AdjustForm {
         self.problem.clear();
         let qty = Self::value(&self.amount, cx);
         if let Err(problem) = checked_amount(&qty, self.card.product.whole) {
-            self.problem = problem.into();
+            self.problem = kassa::i18n::t(problem);
             self.select_amount(window, cx);
             cx.notify();
             return;
@@ -635,11 +640,8 @@ impl AdjustForm {
                 match result {
                     Ok(done) => {
                         let unit = &this.card.product.unit;
-                        let text = format!(
-                            "Остаток обновлён: было {} {unit}, стало {} {unit}",
-                            num::qty(done.before),
-                            num::qty(done.after)
-                        );
+                        let (was, now) = (num::with_unit(done.before, unit), num::with_unit(done.after, unit));
+                        let text = t!("Остаток обновлён: было {was}, стало {now}", was = was, now = now);
                         window.close_dialog(cx);
                         toast::show(text, cx);
                         let id = this.card.product.id;
@@ -652,10 +654,12 @@ impl AdjustForm {
                         shell::refresh(window, cx);
                     }
                     Err(problem) => {
-                        // Пароль стёрт: менеджеру ввести его снова; «не менеджер» — значит, не тот логин.
+                        // Пароль стёрт: менеджеру ввести его снова. Ответ называет место («… не менеджер
+                        // «Магазин»») на любом языке — значит, вошёл не менеджер этого места, не тот логин.
+                        let store = Status::get(cx).store.clone();
                         let field = if this.manager {
                             &this.amount
-                        } else if problem.contains("не менеджер") {
+                        } else if !store.is_empty() && problem.contains(&store) {
                             &this.login
                         } else {
                             &this.password
@@ -673,16 +677,16 @@ impl AdjustForm {
 impl Render for AdjustForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = &self.card.product;
-        let title = if self.kind == "add" { "Добавить товар" } else { "Списать товар" };
+        let title = if self.kind == "add" { t!("Добавить товар") } else { t!("Списать товар") };
         let typed = Self::value(&self.reason, cx);
         let this = cx.entity().downgrade();
         let chips =
             h_flex().gap_1().flex_wrap().children(suggested(&self.reasons, &typed).into_iter().enumerate().map(|(ix, text)| {
                 let this = this.clone();
-                Button::new(("reason", ix)).small().outline().label(text).on_click(move |_, window, cx| {
+                Button::new(("reason", ix)).small().outline().label(text.clone()).on_click(move |_, window, cx| {
                     this.update(cx, |form, cx| {
                         form.reason.update(cx, |f, cx| {
-                            f.set_value(text, window, cx);
+                            f.set_value(text.clone(), window, cx);
                             f.focus(window, cx);
                         });
                         cx.notify();
@@ -696,15 +700,15 @@ impl Render for AdjustForm {
             .gap_3()
             .child(ui::title(title))
             .child(div().child(p.name.clone()))
-            .child(ui::muted(format!("Сейчас: {} {}", num::qty(p.stock), p.unit), cx))
+            .child(ui::muted(t!("Сейчас: {qty}", qty = num::with_unit(p.stock, &p.unit)), cx))
             .child(ui::field(
-                format!("Количество, {}", p.unit),
+                t!("Количество, {unit}", unit = kassa::i18n::unit(&p.unit)),
                 look::input(Input::new(&self.amount), cx).large().id("adjust-qty"),
                 None,
                 cx,
             ))
             .child(ui::field(
-                "Причина",
+                t!("Причина"),
                 v_flex().gap_1p5().child(look::input(Input::new(&self.reason), cx).id("adjust-reason")).child(chips),
                 None,
                 cx,
@@ -717,10 +721,15 @@ impl Render for AdjustForm {
                         .rounded(px(14.))
                         .border_1()
                         .border_color(border)
-                        .child(div().font_semibold().child("Подтверждение менеджера"))
-                        .child(ui::muted("Остатки меняет менеджер: попросите его ввести логин и пароль.", cx))
-                        .child(ui::field("Логин", look::input(Input::new(&self.login), cx).id("adjust-login"), None, cx))
-                        .child(ui::field("Пароль", look::input(Input::new(&self.password), cx).id("adjust-password"), None, cx)),
+                        .child(div().font_semibold().child(t!("Подтверждение менеджера")))
+                        .child(ui::muted(t!("Остатки меняет менеджер: попросите его ввести логин и пароль."), cx))
+                        .child(ui::field(t!("Логин"), look::input(Input::new(&self.login), cx).id("adjust-login"), None, cx))
+                        .child(ui::field(
+                            t!("Пароль"),
+                            look::input(Input::new(&self.password), cx).id("adjust-password"),
+                            None,
+                            cx,
+                        )),
                 )
             })
             .child(ui::problem(&self.problem, cx))
@@ -730,12 +739,12 @@ impl Render for AdjustForm {
                     .child(
                         Button::new("adjust-submit")
                             .primary()
-                            .label("Провести")
+                            .label(t!("Провести"))
                             .loading(busy)
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     )
-                    .child(Button::new("adjust-cancel").label("Отмена").disabled(busy).on_click(cx.listener(
+                    .child(Button::new("adjust-cancel").label(t!("Отмена")).disabled(busy).on_click(cx.listener(
                         |this, _, window, cx| {
                             window.close_dialog(cx);
                             this.goods.update(cx, |g, cx| g.focus_scan(window, cx)).ok();
@@ -753,8 +762,8 @@ mod tests {
     #[test]
     fn reasons_and_suggestions() {
         assert_eq!(reasons("add", false), ["Нашёлся при пересчёте", "Вернули без чека", "Ошибка в приходе"]);
-        assert_eq!(reasons("writeoff", false).last(), Some(&"Для нужд магазина"));
-        assert_eq!(reasons("writeoff", true).last(), Some(&"Для нужд склада"));
+        assert_eq!(reasons("writeoff", false).last().map(String::as_str), Some("Для нужд магазина"));
+        assert_eq!(reasons("writeoff", true).last().map(String::as_str), Some("Для нужд склада"));
         let all = reasons("writeoff", false);
         assert_eq!(suggested(&all, "").len(), 5);
         assert_eq!(suggested(&all, "пор"), ["Порча"]);

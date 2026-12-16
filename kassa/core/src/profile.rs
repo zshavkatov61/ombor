@@ -6,20 +6,22 @@
 
 use crate::api::Fail;
 use crate::db::{Db, Res};
+use crate::{msg, t};
 use serde_json::{Value, json};
 
-pub const OFFLINE_NOTE: &str = "Нет связи: данные с прошлого входа";
-const REFUSED_NOTE: &str = "Сервер не прислал профиль: данные с прошлого входа";
+/// Ключи перевода; на экран — kassa::i18n::t(…).
+pub const OFFLINE_NOTE: &str = msg!("Нет связи: данные с прошлого входа");
+const REFUSED_NOTE: &str = msg!("Сервер не прислал профиль: данные с прошлого входа");
 /// Смену пароля проверяет сервер, без связи её не сделать.
-pub const PASSWORD_OFFLINE: &str = "Нет связи с сервером: пароль меняется только на связи";
+pub const PASSWORD_OFFLINE: &str = msg!("Нет связи с сервером: пароль меняется только на связи");
 
 /// Как назвать вошедшего, так же, как сервер: «Кассир» или «Менеджер» в магазине,
 /// «Сотрудник склада» или «Менеджер» на складе.
-pub fn role_label(role: &str, manager: bool) -> &'static str {
+pub fn role_label(role: &str, manager: bool) -> String {
     match (role, manager) {
-        (_, true) => "Менеджер",
-        ("warehouse", false) => "Сотрудник склада",
-        _ => "Кассир",
+        (_, true) => t!("Менеджер"),
+        ("warehouse", false) => t!("Сотрудник склада"),
+        _ => t!("Кассир"),
     }
 }
 
@@ -51,7 +53,7 @@ impl Local {
 
     fn json(&self, note: &str) -> Value {
         json!({
-            "online": false, "note": note,
+            "online": false, "note": crate::i18n::t(note),
             "name": self.name, "username": "", "role": self.role, "role_label": role_label(&self.role, self.manager),
             "manager": self.manager, "place": self.place, "place_kind": self.role, "company": self.company,
             "device": self.device, "server": self.server, "logged_in_at": null, "last_login": null,
@@ -84,14 +86,14 @@ pub fn password_body(old: &str, new: &str) -> Value {
 /// Ошибка смены пароля для окна: тексты сервера как есть, без связи объясняем, почему нельзя.
 pub fn password_fail(problem: Fail) -> String {
     match problem {
-        Fail::Offline(_) => PASSWORD_OFFLINE.into(),
+        Fail::Offline(_) => crate::i18n::t(PASSWORD_OFFLINE),
         other => other.text(),
     }
 }
 
 /// Что сказать после смены: ответ сервера, а если он пустой, то своими словами.
 pub fn changed(answer: &Value) -> String {
-    answer["detail"].as_str().filter(|text| !text.is_empty()).unwrap_or("Пароль изменён.").to_string()
+    answer["detail"].as_str().filter(|text| !text.is_empty()).map_or_else(|| t!("Пароль изменён."), str::to_string)
 }
 
 #[cfg(test)]

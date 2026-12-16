@@ -16,6 +16,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kassa::sync::Pending;
+use kassa::t;
 
 /// Открывает окно смены сервера. typed: адрес, уже введённый в прошлый раз.
 pub fn ask(typed: String, window: &mut Window, cx: &mut App) {
@@ -35,10 +36,10 @@ pub fn ask(typed: String, window: &mut Window, cx: &mut App) {
 
 fn lost(pending: &Pending) -> Vec<String> {
     [
-        pending.shift.then(|| "открытая смена".to_string()),
-        (pending.sales > 0).then(|| format!("чеков: {}", pending.sales)),
-        (pending.shifts > 0).then(|| format!("смен: {}", pending.shifts)),
-        (pending.docs > 0).then(|| format!("приходов: {}", pending.docs)),
+        pending.shift.then(|| t!("открытая смена")),
+        (pending.sales > 0).then(|| t!("чеков: {count}", count = pending.sales)),
+        (pending.shifts > 0).then(|| t!("смен: {count}", count = pending.shifts)),
+        (pending.docs > 0).then(|| t!("приходов: {count}", count = pending.docs)),
     ]
     .into_iter()
     .flatten()
@@ -108,7 +109,7 @@ impl ServerForm {
                     Ok(Ok(_)) => {
                         window.close_dialog(cx);
                         shell::server_changed(window, cx);
-                        toast::show("Сервер сменён. Войдите заново", cx);
+                        toast::show(t!("Сервер сменён. Войдите заново"), cx);
                     }
                     Ok(Err(now)) if !had_lost => {
                         // Неотправленное появилось, пока окно было открыто: показываем его заново.
@@ -116,9 +117,7 @@ impl ServerForm {
                         window.close_dialog(cx);
                         open(typed, now, window, cx);
                     }
-                    Ok(Err(_)) => {
-                        this.problem = "Отметьте, что неотправленное можно удалить, или дождитесь связи с сервером".into()
-                    }
+                    Ok(Err(_)) => this.problem = t!("Отметьте, что неотправленное можно удалить, или дождитесь связи с сервером"),
                     Err(problem) => this.problem = problem,
                 }
                 cx.notify();
@@ -133,23 +132,24 @@ impl Render for ServerForm {
         let busy = self.busy;
         v_flex()
             .gap_3()
-            .child(ui::title("Сменить сервер"))
+            .child(ui::title(t!("Сменить сервер")))
             .child(ui::muted(
-                "Программа выйдет и удалит с компьютера каталог, остатки и историю этого сервера. На сервере останется \
-                 только то, что уже отправлено. Копия данных сохранится в папке программы.",
+                t!(
+                    "Программа выйдет и удалит с компьютера каталог, остатки и историю этого сервера. На сервере останется только то, что уже отправлено. Копия данных сохранится в папке программы."
+                ),
                 cx,
             ))
-            .child(format!("Сейчас: {}", if current.is_empty() { "не задан" } else { &current }))
+            .child(t!("Сейчас: {server}", server = if current.is_empty() { t!("не задан") } else { current }))
             .child(ui::field(
-                "Новый адрес сервера",
+                t!("Новый адрес сервера"),
                 look::input(Input::new(&self.field), cx).large().id("server-address"),
-                Some("Например, https://ombor.mintora.uz"),
+                Some(t!("Например, https://ombor.mintora.uz")),
                 cx,
             ))
             .when(!self.lost.is_empty(), |form| {
                 form.child(
                     Checkbox::new("server-force")
-                        .label(format!("Удалить и всё равно сменить сервер: {}", self.lost.join(", ")))
+                        .label(t!("Удалить и всё равно сменить сервер: {what}", what = lost(&self.pending).join(", ")))
                         .checked(self.force)
                         .on_click(cx.listener(|this, checked: &bool, _, cx| {
                             this.force = *checked;
@@ -158,10 +158,10 @@ impl Render for ServerForm {
                 )
             })
             .when(self.pending.shift, |form| {
-                form.child(ui::muted("Лучше сначала закрыть смену: тогда она уйдёт на прежний сервер.", cx))
+                form.child(ui::muted(t!("Лучше сначала закрыть смену: тогда она уйдёт на прежний сервер."), cx))
             })
             .when(self.pending.draft > 0, |form| {
-                form.child(ui::muted(format!("Черновик прихода тоже удалится (строк: {}).", self.pending.draft), cx))
+                form.child(ui::muted(t!("Черновик прихода тоже удалится (строк: {count}).", count = self.pending.draft), cx))
             })
             .child(ui::problem(&self.problem, cx))
             .child(
@@ -170,14 +170,14 @@ impl Render for ServerForm {
                     .child(
                         Button::new("server-submit")
                             .primary()
-                            .label("Сменить и выйти")
+                            .label(t!("Сменить и выйти"))
                             .loading(busy)
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     )
                     .child(
                         Button::new("server-cancel")
-                            .label("Отмена")
+                            .label(t!("Отмена"))
                             .disabled(busy)
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     ),

@@ -2,6 +2,7 @@
 
 use crate::fiscal::{FiscalDriver, FiscalMark};
 use crate::num::{self, MONEY, QTY};
+use crate::t;
 use chrono::{Local, SecondsFormat};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -15,7 +16,7 @@ pub type Res<T> = Result<T, String>;
 pub const STORE: i64 = 0;
 
 pub(crate) fn sql(e: rusqlite::Error) -> String {
-    format!("Ошибка базы кассы: {e}")
+    t!("Ошибка базы кассы: {error}", error = e)
 }
 
 pub fn now() -> String {
@@ -168,13 +169,13 @@ pub(crate) fn product(row: &Row) -> rusqlite::Result<Product> {
 
 pub(crate) fn check_qty(name: &str, unit: &str, whole: bool, qty: i64) -> Res<()> {
     if qty <= 0 {
-        return Err(format!("«{name}»: количество должно быть больше нуля"));
+        return Err(t!("«{name}»: количество должно быть больше нуля", name = name));
     }
     if qty > 9_999_999_000 {
-        return Err(format!("«{name}»: слишком большое количество"));
+        return Err(t!("«{name}»: слишком большое количество", name = name));
     }
     if whole && qty % 1000 != 0 {
-        return Err(format!("«{name}» продаётся целыми: {unit}"));
+        return Err(t!("«{name}» продаётся целыми: {unit}", name = name, unit = crate::i18n::unit(unit)));
     }
     Ok(())
 }
@@ -233,7 +234,7 @@ impl Db {
     }
 
     /// Смена сервера: забыть вход, место, каталог, остатки, смены, чеки, приходы и проверки
-    /// поставок прежнего сервера. Остаются номер компьютера и настройки принтера. Что ещё не
+    /// поставок прежнего сервера. Остаются номер компьютера, настройки принтера и язык. Что ещё не
     /// отправлено, проверяет вызывающий (sync::change_server).
     pub fn forget_server(&mut self, server: &str) -> Res<()> {
         let tx = self.conn.transaction().map_err(sql)?;
@@ -241,7 +242,7 @@ impl Db {
             "DELETE FROM sale_items; DELETE FROM sales; DELETE FROM shifts;
              DELETE FROM doc_lines; DELETE FROM docs; DELETE FROM supply_checks;
              DELETE FROM stock; DELETE FROM warehouses; DELETE FROM barcodes; DELETE FROM products;
-             DELETE FROM settings WHERE key NOT IN ('device_uuid', 'printer');",
+             DELETE FROM settings WHERE key NOT IN ('device_uuid', 'printer', 'language');",
         )
         .map_err(sql)?;
         tx.execute("INSERT INTO settings VALUES ('server', ?1)", [server]).map_err(sql)?;
@@ -267,7 +268,7 @@ impl Db {
         let tx = self.conn.transaction().map_err(sql)?;
         for p in rows {
             let text = |key: &str| p[key].as_str().unwrap_or_default().to_string();
-            let id = p["id"].as_i64().ok_or("Сервер прислал товар без номера")?;
+            let id = p["id"].as_i64().ok_or_else(|| t!("Сервер прислал товар без номера"))?;
             let (name, sku) = (text("name"), text("sku"));
             // LOWER() в SQLite не знает кириллицу, поэтому строка поиска готовится здесь.
             let search = format!("{name} {sku}").to_lowercase();
@@ -308,7 +309,7 @@ impl Db {
             let mut insert = tx.prepare("INSERT INTO stock VALUES (?, ?, ?)").map_err(sql)?;
             let mut fill = |place: i64, map: &Value| -> Res<()> {
                 for (id, qty) in map.as_object().into_iter().flatten() {
-                    let id: i64 = id.parse().map_err(|_| "Неверный номер товара")?;
+                    let id: i64 = id.parse().map_err(|_| t!("Неверный номер товара"))?;
                     let qty = num::parse(qty.as_str().unwrap_or_default(), QTY)?;
                     insert.execute([place, id, qty]).map_err(sql)?;
                 }
@@ -317,7 +318,7 @@ impl Db {
             // «own»: остаток своего места (магазина или склада); старый сервер присылал «store».
             fill(STORE, if data["own"].is_object() { &data["own"] } else { &data["store"] })?;
             for w in data["warehouses"].as_array().into_iter().flatten() {
-                let id = w["id"].as_i64().ok_or("Неверный номер склада")?;
+                let id = w["id"].as_i64().ok_or_else(|| t!("Неверный номер склада"))?;
                 fill(id, &w["stock"])?;
             }
         }
@@ -461,15 +462,15 @@ impl Db {
     }
 
     fn need_shift(&self) -> Res<Shift> {
-        self.current_shift()?.ok_or_else(|| "Сначала откройте смену".into())
+        self.current_shift()?.ok_or_else(|| t!("Сначала откройте смену"))
     }
 
     pub fn open_shift(&self, cash: i64) -> Res<Shift> {
         if cash < 0 {
-            return Err("Сумма не может быть отрицательной".into());
+            return Err(t!("Сумма не может быть отрицательной"));
         }
         if self.current_shift()?.is_some() {
-            return Err("Смена уже открыта".into());
+            return Err(t!("Смена уже открыта"));
         }
         self.conn
             .execute(
@@ -483,7 +484,7 @@ impl Db {
 
     pub fn close_shift(&self, cash: i64) -> Res<Shift> {
         if cash < 0 {
-            return Err("Сумма не может быть отрицательной".into());
+            return Err(t!("Сумма не может быть отрицательной"));
         }
         let shift = self.need_shift()?;
         self.conn
@@ -492,7 +493,7 @@ impl Db {
                 params![now(), cash, shift.uuid],
             )
             .map_err(sql)?;
-        self.shift_where("h.uuid = ?", &[&shift.uuid])?.ok_or_else(|| "Смена не найдена".into())
+        self.shift_where("h.uuid = ?", &[&shift.uuid])?.ok_or_else(|| t!("Смена не найдена"))
     }
 
     // --- Чеки ---
@@ -500,7 +501,7 @@ impl Db {
     pub fn sell(&mut self, cart: &Cart, fiscal: &dyn FiscalDriver) -> Res<Receipt> {
         let shift = self.need_shift()?;
         if cart.lines.is_empty() {
-            return Err("В чеке нет товаров".into());
+            return Err(t!("В чеке нет товаров"));
         }
         let mut items: Vec<Item> = vec![];
         for (line, pos) in cart.lines.iter().zip(1..) {
@@ -509,13 +510,13 @@ impl Db {
                 .query_row(&format!("{PRODUCT} WHERE p.active = 1 AND p.id = ?"), [line.product], product)
                 .optional()
                 .map_err(sql)?
-                .ok_or("Товар сняли с продажи, уберите его из чека")?;
+                .ok_or_else(|| t!("Товар сняли с продажи, уберите его из чека"))?;
             check_qty(&p.name, &p.unit, p.whole, line.qty)?;
             if p.is_marked && (line.mark.is_empty() || line.qty != 1000) {
-                return Err(format!("«{}»: отсканируйте код маркировки с каждой штуки", p.name));
+                return Err(t!("«{name}»: отсканируйте код маркировки с каждой штуки", name = p.name));
             }
             if !line.mark.is_empty() && items.iter().any(|i| i.mark == line.mark) {
-                return Err(format!("«{}»: этот код маркировки уже в чеке", p.name));
+                return Err(t!("«{name}»: этот код маркировки уже в чеке", name = p.name));
             }
             items.push(Item {
                 pos,
@@ -533,21 +534,21 @@ impl Db {
         let gross: Vec<i64> = items.iter().map(|i| i.total).collect();
         let sum: i64 = gross.iter().sum();
         if cart.discount < 0 || cart.discount > sum {
-            return Err("Скидка больше суммы чека".into());
+            return Err(t!("Скидка больше суммы чека"));
         }
         for (item, part) in items.iter_mut().zip(num::spread_discount(&gross, cart.discount)) {
             item.total -= part;
         }
         let total = sum - cart.discount;
         if total != cart.expected_total {
-            return Err("Цены обновились. Проверьте чек и примите оплату ещё раз".into());
+            return Err(t!("Цены обновились. Проверьте чек и примите оплату ещё раз"));
         }
         if cart.card < 0 || cart.card > total {
-            return Err("По карте нельзя принять больше суммы чека".into());
+            return Err(t!("По карте нельзя принять больше суммы чека"));
         }
         let cash = total - cart.card;
         if cart.given < cash {
-            return Err(format!("Не хватает {} сум", num::pretty(cash - cart.given, MONEY)));
+            return Err(t!("Не хватает {sum} сум", sum = num::pretty(cash - cart.given, MONEY)));
         }
         let given = if cash == 0 { 0 } else { cart.given };
         self.save("sale", None, shift.uuid, items, cart.discount, cash, cart.card, given, fiscal)
@@ -557,13 +558,13 @@ impl Db {
         let shift = self.need_shift()?;
         let sale = self.receipt(origin)?;
         if sale.kind != "sale" {
-            return Err("Вернуть можно только продажу".into());
+            return Err(t!("Вернуть можно только продажу"));
         }
         let mut items: Vec<Item> = vec![];
         for line in lines.iter().filter(|l| l.qty != 0) {
-            let from = sale.items.iter().find(|i| i.pos == line.pos).ok_or("В чеке нет такой строки")?;
+            let from = sale.items.iter().find(|i| i.pos == line.pos).ok_or_else(|| t!("В чеке нет такой строки"))?;
             if items.iter().any(|i| i.origin_pos == Some(line.pos)) {
-                return Err("Строка указана дважды".into());
+                return Err(t!("Строка указана дважды"));
             }
             let whole: bool = from.qty % 1000 == 0
                 && self
@@ -574,7 +575,11 @@ impl Db {
                     .unwrap_or(false);
             check_qty(&from.name, &from.unit, whole, line.qty)?;
             if line.qty > from.returnable {
-                return Err(format!("«{}»: можно вернуть не больше {}", from.name, num::pretty(from.returnable, QTY)));
+                return Err(t!(
+                    "«{name}»: можно вернуть не больше {qty}",
+                    name = from.name,
+                    qty = num::pretty(from.returnable, QTY)
+                ));
             }
             let returned: i64 = self
                 .conn
@@ -601,13 +606,13 @@ impl Db {
             });
         }
         if items.is_empty() {
-            return Err("Выберите, что возвращают".into());
+            return Err(t!("Выберите, что возвращают"));
         }
         let total: i64 = items.iter().map(|i| i.total).sum();
         let discount = items.iter().map(|i| num::line_total(i.price, i.qty)).sum::<i64>() - total;
         let (cash, card) = if to_card { (0, total) } else { (total, 0) };
         if cash > shift.expected_cash {
-            return Err(format!("В кассе только {} сум наличными", num::pretty(shift.expected_cash, MONEY)));
+            return Err(t!("В кассе только {sum} сум наличными", sum = num::pretty(shift.expected_cash, MONEY)));
         }
         self.save("return", Some(origin.into()), shift.uuid, items, discount, cash, card, cash, fiscal)
     }
@@ -711,7 +716,7 @@ impl Db {
             )
             .optional()
             .map_err(sql)?
-            .ok_or("Чек не найден")?;
+            .ok_or_else(|| t!("Чек не найден"))?;
         let mut statement = self
             .conn
             .prepare(
@@ -1040,6 +1045,7 @@ mod tests {
         let uuid = shifts[0]["uuid"].as_str().unwrap().to_string();
         db.mark_sent(&shifts, &json!({"shifts": {uuid: null}, "sales": {sale.uuid.clone(): null}})).unwrap();
         db.draft_add(1, 2000).unwrap();
+        db.set("language", "uz-Cyrl").unwrap();
         let db = std::sync::Mutex::new(db);
         let pending = crate::sync::pending(&crate::sync::lock(&db)).unwrap();
         assert_eq!((pending.shift, pending.lost(), pending.draft), (false, 0, 1));
@@ -1047,6 +1053,8 @@ mod tests {
         let db = crate::sync::lock(&db);
         assert_eq!(db.text("server").unwrap(), "http://192.168.1.10:8010");
         assert_eq!(db.draft_lines().unwrap(), 0);
+        // Язык — настройка этого компьютера, а не прежнего сервера.
+        assert_eq!(db.text("language").unwrap(), "uz-Cyrl");
     }
 
     #[test]

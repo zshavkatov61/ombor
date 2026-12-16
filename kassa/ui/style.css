@@ -21,6 +21,9 @@ main { flex: 1; min-height: 0; overflow: auto; }
 .tab-glass, .tab-knob, .tab-lens { display: none; }
 .top nav button { min-height: 40px; padding: 0 var(--space-md); white-space: nowrap; border: 0; border-radius: var(--radius-input); background: none; color: var(--color-ink-2); cursor: pointer; }
 .top nav button:hover { background: var(--color-paper-3); }
+/* Узкое окно (до 1180 px) и длинные подписи (узбекский, особенно кириллица): вкладки плотнее,
+   чтобы шапка помещалась и в самое узкое окно кассы, 1000 px. */
+@media (max-width: 1180px) { .top nav button { padding: 0 var(--space-xs); } }
 .top nav button[aria-current] { background: var(--color-surface); color: var(--color-ink); box-shadow: 0 0 0 1px var(--color-rule); }
 /* Правый край шапки: [значок] магазин / касса · [кружок] кассир · ● связь. Всё в одну строку:
    длинные названия сжимаются с многоточием (первым место, до одного значка, потом имя кассира),
@@ -64,7 +67,8 @@ main { flex: 1; min-height: 0; overflow: auto; }
 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
 .btn.primary { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-accent-ink); }
 .btn.primary:hover:not(:disabled) { background: color-mix(in oklab, var(--color-accent) 88%, var(--color-accent-ink)); }
-.btn.huge { min-height: 64px; font-size: var(--text-lg); width: 100%; }
+/* Большая кнопка переносит длинную подпись на вторую строку (узбекский и английский длиннее русского). */
+.btn.huge { min-height: 64px; font-size: var(--text-lg); width: 100%; white-space: normal; text-align: center; line-height: 1.2; padding-block: var(--space-2xs); text-wrap: balance; }
 .btn.wide { width: 100%; }
 .btn kbd { font: inherit; font-weight: 400; opacity: 0.7; }
 .link { border: 0; background: none; padding: var(--space-2xs); color: var(--color-ink-2); text-decoration: underline; text-underline-offset: 0.16em; cursor: pointer; }
@@ -88,6 +92,11 @@ input[role=switch]:checked::before { transform: translateX(18px); }
 .form { display: grid; gap: var(--space-md); align-content: start; }
 .row { display: flex; gap: var(--space-xs); align-items: center; flex-wrap: wrap; }
 .center { min-height: 100%; display: grid; place-content: center; grid-template-columns: minmax(0, 380px); gap: var(--space-lg); padding: var(--space-lg); }
+/* Экран входа: язык в правом верхнем углу, выбрать его можно до входа. */
+.login { position: relative; min-height: 100%; display: grid; }
+.lang-pick { position: absolute; top: var(--space-md); inset-inline-end: var(--space-md); z-index: 1; display: inline-flex; align-items: center; gap: var(--space-2xs); padding-inline-start: var(--space-sm); border: 1px solid var(--color-rule-2); border-radius: var(--radius-pill); background: var(--color-surface); color: var(--color-ink-2); }
+.lang-pick svg { flex: none; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.lang-pick select { width: auto; min-height: 36px; border: 0; border-radius: var(--radius-pill); background: transparent; padding-block: 0; padding-inline: 0 var(--space-sm); color: var(--color-ink); }
 .problem { color: var(--color-error); min-height: 1lh; }
 
 table { width: 100%; border-collapse: collapse; }

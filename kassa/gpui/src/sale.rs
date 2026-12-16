@@ -17,11 +17,14 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kassa::db::{Cart, CartLine, Found, Product};
+use kassa::t;
 use serde::Deserialize;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
 const ROW_H: f32 = 60.;
+/// Колонка с кнопкой «Убрать»: «Olib tashlash» и «Олиб ташлаш» длиннее русского.
+const REMOVE_W: f32 = 118.;
 
 /// Строка чека. id не меняется, пока строка в чеке: по нему находят её поле количества.
 struct Line {
@@ -88,8 +91,7 @@ pub struct SaleView {
 
 impl SaleView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let scan =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Сканируйте товар или введите название").clean_on_escape());
+        let scan = cx.new(|cx| InputState::new(window, cx).clean_on_escape());
         let opening = cx.new(|cx| InputState::new(window, cx));
         let mut subs = vec![cx.subscribe_in(&scan, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { .. } => this.on_enter(window, cx),
@@ -250,7 +252,7 @@ impl SaleView {
 
     fn ask_shift_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.lines.is_empty() {
-            return toast::fail("Сначала пробейте или очистите чек", cx);
+            return toast::fail(t!("Сначала пробейте или очистите чек"), cx);
         }
         let sale = cx.entity().downgrade();
         bridge::run(
@@ -393,7 +395,7 @@ impl SaleView {
         match looked {
             Looked::Found(found) => self.add(found.product, found.mark, amount, window, cx),
             Looked::Similar(mut similar) if similar.len() == 1 => self.add(similar.remove(0), String::new(), amount, window, cx),
-            Looked::Similar(similar) if similar.is_empty() => toast::fail(format!("Не найдено: {text}"), cx),
+            Looked::Similar(similar) if similar.is_empty() => toast::fail(t!("Не найдено: {text}", text = text), cx),
             Looked::Similar(similar) => {
                 if self.scan.read(cx).value().is_empty() {
                     self.scan.update(cx, |scan, cx| scan.set_value(text, window, cx));
@@ -440,10 +442,10 @@ impl SaleView {
         let amount = amount.unwrap_or(1000);
         if product.is_marked {
             if mark.is_empty() {
-                return toast::fail(format!("«{}»: отсканируйте квадратный код маркировки", product.name), cx);
+                return toast::fail(t!("«{name}»: отсканируйте квадратный код маркировки", name = product.name), cx);
             }
             if self.lines.iter().any(|l| l.mark == mark) {
-                return toast::fail("Этот код маркировки уже в чеке", cx);
+                return toast::fail(t!("Этот код маркировки уже в чеке"), cx);
             }
             let id = self.push_line(product, 1000, mark, window, cx);
             self.touched(id);
@@ -495,9 +497,9 @@ impl SaleView {
             Some(value) if value != 0 && !(line.product.whole && value % 1000 != 0) => line.qty = value,
             _ => toast::fail(
                 if line.product.whole {
-                    "Нужно целое число больше нуля"
+                    t!("Нужно целое число больше нуля")
                 } else {
-                    "Нужно число больше нуля"
+                    t!("Нужно число больше нуля")
                 },
                 cx,
             ),
@@ -634,14 +636,15 @@ impl SaleView {
                     .min_w_0()
                     .child(div().truncate().child(p.name.clone()))
                     .when(short, |el| {
-                        el.child(div().text_xs().text_color(danger).child(format!(
-                            "По учёту осталось {} {}",
-                            num::qty(p.stock),
-                            p.unit
-                        )))
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(danger)
+                                .child(t!("По учёту осталось {qty}", qty = num::with_unit(p.stock, &p.unit))),
+                        )
                     })
                     .when(!line.mark.is_empty(), |el| {
-                        el.child(div().text_xs().text_color(muted).child("Маркировка отсканирована"))
+                        el.child(div().text_xs().text_color(muted).child(t!("Маркировка отсканирована")))
                     });
                 let row = h_flex()
                     .id(("line", id))
@@ -670,18 +673,18 @@ impl SaleView {
                                     .child(
                                         look::input(Input::new(&line.input), cx)
                                             .id(("qty", id))
-                                            .aria_label(format!("Количество: {}", p.name)),
+                                            .aria_label(t!("Количество: {name}", name = p.name)),
                                     ),
                             )
-                            .child(div().w(px(44.)).text_color(muted).child(p.unit.clone())),
+                            .child(div().w(px(48.)).text_color(muted).child(kassa::i18n::unit(&p.unit))),
                     )
                     .child(div().w(px(130.)).text_right().child(num::money(num::line_total(p.price, line.qty))))
                     .child(
-                        div().w(px(86.)).flex().justify_end().child(
+                        div().w(px(REMOVE_W)).flex().justify_end().child(
                             Button::new(("remove", id))
                                 .outline()
                                 .small()
-                                .label("Убрать")
+                                .label(t!("Убрать"))
                                 .on_click(cx.listener(move |this, _, window, cx| this.remove(id, window, cx))),
                         ),
                     );
@@ -708,17 +711,17 @@ impl SaleView {
                 .p_8()
                 .gap_2()
                 .text_color(muted)
-                .child(div().text_lg().child("Чек пуст. Отсканируйте первый товар."))
-                .child("Чтобы пробить несколько штук, введите 3* и отсканируйте.")
+                .child(div().text_lg().child(t!("Чек пуст. Отсканируйте первый товар.")))
+                .child(t!("Чтобы пробить несколько штук, введите 3* и отсканируйте."))
                 .into_any_element();
         }
         let header = ui::head(cx)
             .h(px(37.))
-            .child(div().flex_1().child("Товар"))
-            .child(div().w(px(110.)).text_right().child("Цена"))
-            .child(div().w(px(170.)).text_right().child("Количество"))
-            .child(div().w(px(130.)).text_right().child("Сумма"))
-            .child(div().w(px(86.)));
+            .child(div().flex_1().child(t!("Товар")))
+            .child(div().w(px(110.)).text_right().child(t!("Цена")))
+            .child(div().w(px(170.)).text_right().child(t!("Количество")))
+            .child(div().w(px(130.)).text_right().child(t!("Сумма")))
+            .child(div().w(px(REMOVE_W)));
         v_flex()
             .size_full()
             .child(header)
@@ -735,7 +738,7 @@ impl SaleView {
         let theme = cx.theme();
         let (danger, muted, active_bg) = (theme.danger, theme.muted_foreground, look::colors(cx).hits_on);
         let items: Vec<AnyElement> = if self.hits.is_empty() {
-            vec![div().p_3().text_color(muted).child("Такого товара нет").into_any_element()]
+            vec![div().p_3().text_color(muted).child(t!("Такого товара нет")).into_any_element()]
         } else {
             self.hits
                 .iter()
@@ -752,11 +755,11 @@ impl SaleView {
                         .hover(|el| el.bg(active_bg))
                         .child(div().flex_1().min_w_0().truncate().child(p.name.clone()))
                         .child(
-                            div().w(px(110.)).text_right().text_color(if p.stock <= 0 { danger } else { muted }).child(format!(
-                                "{} {}",
-                                num::qty(p.stock),
-                                p.unit
-                            )),
+                            div()
+                                .w(px(110.))
+                                .text_right()
+                                .text_color(if p.stock <= 0 { danger } else { muted })
+                                .child(num::with_unit(p.stock, &p.unit)),
                         )
                         .child(div().w(px(130.)).text_right().child(num::money(p.price)))
                         .on_mouse_down(
@@ -797,7 +800,7 @@ impl SaleView {
             .text_color(p.accent_ink)
             .when(enabled, |el| el.shadow(look::primary_shadow(&p)).hover(|el| el.bg(p.accent.mix_oklab(p.accent_ink, 0.88))))
             .when(!enabled, |el| el.opacity(0.55))
-            .child(div().text_size(px(19.2)).font_medium().child("Оплата"))
+            .child(div().text_size(px(19.2)).font_medium().child(t!("Оплата")))
             .child(div().text_size(px(19.2)).opacity(0.7).child("F9"));
         div()
             .id("pay")
@@ -842,15 +845,15 @@ impl SaleView {
             .justify_center()
             .child(
                 look::glass(v_flex().w(px(440.)).gap_5().p_8(), Glass::Thick, px(20.), cx)
-                    .child(div().text_size(px(28.)).line_height(px(34.)).font_semibold().child("Смена закрыта"))
+                    .child(div().text_size(px(28.)).line_height(px(34.)).font_semibold().child(t!("Смена закрыта")))
                     .child(ui::field(
-                        "Наличных в кассе сейчас, сум",
+                        t!("Наличных в кассе сейчас, сум"),
                         look::input(Input::new(&self.opening), cx).large().id("shift-cash"),
                         None,
                         cx,
                     ))
                     .child(
-                        ui::huge("shift-open", "Открыть смену", self.opening_busy, false, cx)
+                        ui::huge("shift-open", t!("Открыть смену"), self.opening_busy, false, cx)
                             .on_click(cx.listener(|this, _, window, cx| this.open_shift(window, cx))),
                     ),
             )
@@ -859,10 +862,11 @@ impl SaleView {
 }
 
 impl Render for SaleView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(shift) = Status::get(cx).shift.clone() else {
             return self.render_shift_open(cx);
         };
+        ui::placeholder(&self.scan, t!("Сканируйте товар или введите название"), window, cx);
         let gross = self.gross();
         let total = self.total();
         let empty = self.lines.is_empty();
@@ -886,7 +890,7 @@ impl Render for SaleView {
                 this.hits_shown = false;
                 cx.notify();
             }))
-            .child(look::field(Input::new(&self.scan).large().id("scan").aria_label("Товар"), cx))
+            .child(look::field(Input::new(&self.scan).large().id("scan").aria_label(t!("Товар")), cx))
             .children(hits);
 
         // Как .till в app.js: слева панель со сканером и чеком, справа итоги и оплата.
@@ -905,20 +909,24 @@ impl Render for SaleView {
                 look::glass(v_flex().w(px(360.)).h_full().gap_4().p_6(), Glass::Thick, px(20.), cx)
                     .child(ui::facts(
                         vec![
-                            ("Позиций", self.lines.len().to_string()),
-                            ("Сумма", num::money(gross)),
-                            ("Скидка", if self.discount > 0 { format!("−{}", num::money(self.discount)) } else { "0".into() }),
+                            (t!("Позиций"), self.lines.len().to_string()),
+                            (t!("Сумма"), num::money(gross)),
+                            (
+                                t!("Скидка"),
+                                if self.discount > 0 { format!("−{}", num::money(self.discount)) } else { "0".into() },
+                            ),
                         ],
                         cx,
                     ))
                     .child(
                         h_flex()
                             .gap_2()
+                            .flex_wrap()
                             .child(
                                 Button::new("discount")
                                     .h(px(40.))
                                     .px_4()
-                                    .label("Скидка")
+                                    .label(t!("Скидка"))
                                     .disabled(empty)
                                     .on_click(cx.listener(|this, _, window, cx| this.ask_discount(window, cx))),
                             )
@@ -926,19 +934,19 @@ impl Render for SaleView {
                                 Button::new("clear")
                                     .h(px(40.))
                                     .px_4()
-                                    .label("Очистить чек")
+                                    .label(t!("Очистить чек"))
                                     .disabled(empty)
                                     .on_click(cx.listener(|this, _, window, cx| this.clear_cart(window, cx))),
                             ),
                     )
                     .child(div().flex_1())
-                    .child(ui::due("К оплате, сум", num::money(total), cx))
+                    .child(ui::due(t!("К оплате, сум"), num::money(total), cx))
                     .child(pay)
                     .child(
                         Button::new("shift-close")
                             .h(px(40.))
                             .px_4()
-                            .label(format!("Закрыть смену №{}", shift.number))
+                            .label(t!("Закрыть смену №{number}", number = shift.number))
                             .w_full()
                             .on_click(cx.listener(|this, _, window, cx| this.ask_shift_close(window, cx))),
                     ),
@@ -968,7 +976,7 @@ impl DiscountForm {
         let gross = sale.read(cx).gross();
         match num::discount(gross, &text, percent) {
             None => {
-                toast::fail("Скидка не может быть больше суммы чека", cx);
+                toast::fail(t!("Скидка не может быть больше суммы чека"), cx);
                 false
             }
             Some(amount) => {
@@ -990,10 +998,10 @@ impl Render for DiscountForm {
         let pick = this.clone();
         v_flex()
             .gap_4()
-            .child(ui::title("Скидка на чек"))
+            .child(ui::title(t!("Скидка на чек")))
             .child(ui::choice(
                 "discount-kind",
-                &[(true, "В процентах"), (false, "В сумах")],
+                vec![(true, t!("В процентах")), (false, t!("В сумах"))],
                 self.percent,
                 move |percent, window, cx| {
                     pick.update(cx, |form, cx| {
@@ -1005,8 +1013,8 @@ impl Render for DiscountForm {
                 },
                 cx,
             ))
-            .child(look::input(Input::new(&self.field), cx).large().id("discount-value").aria_label("Размер скидки"))
-            .child(Button::new("discount-apply").primary().large().label("Применить").on_click(move |_, window, cx| {
+            .child(look::input(Input::new(&self.field), cx).large().id("discount-value").aria_label(t!("Размер скидки")))
+            .child(Button::new("discount-apply").primary().large().label(t!("Применить")).on_click(move |_, window, cx| {
                 let done = this.update(cx, |form, cx| form.submit(window, cx)).unwrap_or(true);
                 if done {
                     window.close_dialog(cx);
@@ -1125,9 +1133,9 @@ impl Render for PaymentForm {
         let amounts = self.amounts(cx);
         let left = amounts.map(|a| a.left());
         let (label, value) = match left {
-            None => ("Проверьте суммы", "—".to_string()),
-            Some(left) if left < 0 => ("Не хватает, сум", num::money(-left)),
-            Some(left) => ("Сдача, сум", num::money(left)),
+            None => (t!("Проверьте суммы"), "—".to_string()),
+            Some(left) if left < 0 => (t!("Не хватает, сум"), num::money(-left)),
+            Some(left) => (t!("Сдача, сум"), num::money(left)),
         };
         let ready = left.is_some_and(|l| l >= 0);
         let pick = this.clone();
@@ -1136,10 +1144,10 @@ impl Render for PaymentForm {
         let muted = cx.theme().muted_foreground;
         v_flex()
             .gap_4()
-            .child(ui::due("К оплате, сум", num::money(self.due), cx))
+            .child(ui::due(t!("К оплате, сум"), num::money(self.due), cx))
             .child(ui::choice(
                 "pay-way",
-                &[(Way::Cash, "Наличные"), (Way::Card, "Карта"), (Way::Mixed, "Вместе")],
+                vec![(Way::Cash, t!("Наличные")), (Way::Card, t!("Карта")), (Way::Mixed, t!("Вместе"))],
                 self.way,
                 move |way, window, cx| {
                     pick.update(cx, |form, cx| form.set_way(way, window, cx)).ok();
@@ -1147,11 +1155,11 @@ impl Render for PaymentForm {
                 cx,
             ))
             .when(self.way == Way::Mixed, |el| {
-                el.child(ui::field("Картой", look::input(Input::new(&self.card), cx).large().id("pay-card"), None, cx))
+                el.child(ui::field(t!("Картой"), look::input(Input::new(&self.card), cx).large().id("pay-card"), None, cx))
             })
             .when(self.way != Way::Card, |el| {
                 el.child(ui::field(
-                    "Получено наличными",
+                    t!("Получено наличными"),
                     look::input(Input::new(&self.cash), cx).large().id("pay-cash"),
                     None,
                     cx,
@@ -1176,12 +1184,12 @@ impl Render for PaymentForm {
             })
             .map(|el| {
                 if self.way == Way::Card {
-                    el.child(div().text_color(muted).child("Проведите оплату на терминале, затем пробейте чек."))
+                    el.child(div().text_color(muted).child(t!("Проведите оплату на терминале, затем пробейте чек.")))
                 } else {
                     el.child(ui::due(label, value, cx))
                 }
             })
-            .child(ui::huge("pay-submit", "Пробить чек", self.busy, !ready, cx).track_focus(&self.submit_focus).on_click(
+            .child(ui::huge("pay-submit", t!("Пробить чек"), self.busy, !ready, cx).track_focus(&self.submit_focus).on_click(
                 move |_, window, cx| {
                     submit.update(cx, |form, cx| form.submit(window, cx)).ok();
                 },
@@ -1211,16 +1219,16 @@ impl Render for DoneForm {
         let r = &self.sold.receipt;
         let sale = r.kind == "sale";
         let title = if sale {
-            format!("Чек №{} пробит", r.number)
+            t!("Чек №{number} пробит", number = r.number)
         } else {
-            format!("Возврат №{} оформлен", r.number)
+            t!("Возврат №{number} оформлен", number = r.number)
         };
         let (label, value) = if sale {
-            ("Сдача, сум", r.given - r.cash)
+            (t!("Сдача, сум"), r.given - r.cash)
         } else if r.card > 0 {
-            ("Верните на карту, сум", r.total)
+            (t!("Верните на карту, сум"), r.total)
         } else {
-            ("Отдайте покупателю, сум", r.total)
+            (t!("Отдайте покупателю, сум"), r.total)
         };
         let uuid = r.uuid.clone();
         let print_error = self.sold.print_error.clone();
@@ -1229,34 +1237,35 @@ impl Render for DoneForm {
             .child(ui::title(title))
             .child(ui::due(label, num::money(value), cx))
             .when_some(print_error, |el, problem| {
-                el.child(div().text_color(cx.theme().danger).child(format!("Чек сохранён, но не напечатан. {problem}"))).child(
-                    Button::new("reprint").label("Напечатать ещё раз").loading(self.busy).disabled(self.busy).on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            if this.busy {
-                                return;
-                            }
-                            this.busy = true;
-                            cx.notify();
-                            let uuid = uuid.clone();
-                            bridge::run(
-                                window,
-                                cx,
-                                move |kassa| kassa.reprint(&uuid),
-                                |this, result, _, cx| {
-                                    this.busy = false;
-                                    match result {
-                                        Ok(()) => toast::show("Напечатано", cx),
-                                        Err(problem) => toast::fail(problem, cx),
-                                    }
-                                    cx.notify();
-                                },
-                            );
-                        }),
-                    ),
-                )
+                el.child(div().text_color(cx.theme().danger).child(t!("Чек сохранён, но не напечатан. {error}", error = problem)))
+                    .child(
+                        Button::new("reprint").label(t!("Напечатать ещё раз")).loading(self.busy).disabled(self.busy).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                if this.busy {
+                                    return;
+                                }
+                                this.busy = true;
+                                cx.notify();
+                                let uuid = uuid.clone();
+                                bridge::run(
+                                    window,
+                                    cx,
+                                    move |kassa| kassa.reprint(&uuid),
+                                    |this, result, _, cx| {
+                                        this.busy = false;
+                                        match result {
+                                            Ok(()) => toast::show(t!("Напечатано"), cx),
+                                            Err(problem) => toast::fail(problem, cx),
+                                        }
+                                        cx.notify();
+                                    },
+                                );
+                            }),
+                        ),
+                    )
             })
             .child(
-                ui::huge("done-next", if sale { "Следующий покупатель" } else { "Готово" }, false, false, cx)
+                ui::huge("done-next", if sale { t!("Следующий покупатель") } else { t!("Готово") }, false, false, cx)
                     .track_focus(&self.next)
                     .on_click(|_, window, cx| {
                         window.close_dialog(cx);
@@ -1306,12 +1315,16 @@ impl ShiftClose {
                 let difference = shift.closing_cash.unwrap_or(0) - shift.expected_cash;
                 window.close_dialog(cx);
                 let result = match difference {
-                    0 => "касса сошлась".to_string(),
-                    d if d > 0 => format!("излишек {} сум", num::money(d)),
-                    d => format!("недостача {} сум", num::money(-d)),
+                    0 => t!("касса сошлась"),
+                    d if d > 0 => t!("излишек {sum} сум", sum = num::money(d)),
+                    d => t!("недостача {sum} сум", sum = num::money(-d)),
                 };
-                let printed = print_error.as_ref().map(|p| format!(" Отчёт не напечатан: {p}")).unwrap_or_default();
-                let text = format!("Смена №{} закрыта, {result}.{printed}", shift.number);
+                let printed = print_error
+                    .as_ref()
+                    .map(|p| format!(" {}", t!("Отчёт не напечатан: {error}", error = p)))
+                    .unwrap_or_default();
+                let text =
+                    format!("{}{printed}", t!("Смена №{number} закрыта, {result}.", number = shift.number, result = result));
                 if print_error.is_some() || difference < 0 {
                     toast::fail(text, cx)
                 } else {
@@ -1328,25 +1341,25 @@ impl Render for ShiftClose {
         let s = &self.shift;
         v_flex()
             .gap_4()
-            .child(ui::title(format!("Смена №{}", s.number)))
+            .child(ui::title(t!("Смена №{number}", number = s.number)))
             .child(ui::facts(
                 vec![
-                    ("Чеков", s.sales.to_string()),
-                    ("Наличными", num::money(s.cash_sales)),
-                    ("Картой", num::money(s.card_sales)),
-                    ("Возвраты", num::money(s.cash_returns + s.card_returns)),
-                    ("Должно быть наличных", num::money(s.expected_cash)),
+                    (t!("Чеков"), s.sales.to_string()),
+                    (t!("Наличными"), num::money(s.cash_sales)),
+                    (t!("Картой"), num::money(s.card_sales)),
+                    (t!("Возвраты"), num::money(s.cash_returns + s.card_returns)),
+                    (t!("Должно быть наличных"), num::money(s.expected_cash)),
                 ],
                 cx,
             ))
             .child(ui::field(
-                "Пересчитайте наличные, сум",
+                t!("Пересчитайте наличные, сум"),
                 look::input(Input::new(&self.field), cx).large().id("shift-counted"),
                 None,
                 cx,
             ))
             .child(
-                ui::huge("shift-close-submit", "Закрыть смену", self.busy, false, cx)
+                ui::huge("shift-close-submit", t!("Закрыть смену"), self.busy, false, cx)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
             )
     }

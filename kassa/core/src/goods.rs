@@ -7,16 +7,18 @@
 use crate::api::Fail;
 use crate::db::{Db, Product, Res, check_qty, sql};
 use crate::num::{self, QTY};
+use crate::{msg, t};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// Изменение остатка проводит сервер, без связи его не сделать.
-pub const OFFLINE: &str = "Нет связи с сервером: остатки меняются только на связи.";
+/// Ключ перевода: на экран — kassa::i18n::t(OFFLINE).
+pub const OFFLINE: &str = msg!("Нет связи с сервером: остатки меняются только на связи.");
 
 /// Ошибка запроса к серверу для окна изменения остатка: без связи объясняем, почему нельзя.
 pub fn fail(problem: Fail) -> String {
     match problem {
-        Fail::Offline(_) => OFFLINE.into(),
+        Fail::Offline(_) => crate::i18n::t(OFFLINE),
         other => other.text(),
     }
 }
@@ -58,17 +60,17 @@ pub fn change(db: &Db, kind: &str, product: i64, qty: &str, reason: &str, manage
     let sign = match kind {
         "add" => 1,
         "writeoff" => -1,
-        _ => return Err("Неизвестный вид изменения".into()),
+        _ => return Err(t!("Неизвестный вид изменения")),
     };
     let p = db.product_by_id(product)?;
     let amount = num::parse(qty, QTY)?;
     check_qty(&p.name, &p.unit, p.whole, amount)?;
     let reason: String = reason.trim().chars().take(300).collect();
     if reason.is_empty() {
-        return Err("Укажите причину".into());
+        return Err(t!("Укажите причину"));
     }
     // Один номер на окно: повтор после обрыва связи сервер второй раз не проведёт.
-    let uuid = uuid::Uuid::parse_str(uuid.trim()).map_err(|_| "Неверный номер документа")?;
+    let uuid = uuid::Uuid::parse_str(uuid.trim()).map_err(|_| t!("Неверный номер документа"))?;
     let mut body = json!({
         "uuid": uuid.to_string(), "kind": kind, "reason": reason,
         "items": [{"product": product, "qty": num::plain(amount, QTY)}],
@@ -76,7 +78,7 @@ pub fn change(db: &Db, kind: &str, product: i64, qty: &str, reason: &str, manage
     if let Some(manager) = manager {
         let username = manager.username.trim();
         if username.is_empty() || manager.password.is_empty() {
-            return Err("Нужны логин и пароль менеджера".into());
+            return Err(t!("Нужны логин и пароль менеджера"));
         }
         body["manager"] = json!({"username": username, "password": manager.password});
     }

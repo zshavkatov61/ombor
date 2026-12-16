@@ -15,6 +15,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kassa::t;
 use serde::Deserialize;
 
 /// Профиль, как его отдаёт касса (Kassa::profile).
@@ -46,23 +47,23 @@ pub struct Profile {
 
 impl Profile {
     /// Строки профиля: пустые не показываются (fact() в askProfile).
-    pub fn facts(&self) -> Vec<(&'static str, String)> {
+    pub fn facts(&self) -> Vec<(String, String)> {
         let shop = self.place_kind != "warehouse";
         let last_login = match (self.online, &self.last_login) {
             (false, _) => String::new(),
             (true, Some(at)) => num::time(at),
-            (true, None) => "не было".into(),
+            (true, None) => t!("не было"),
         };
         let rows = [
-            ("Имя", if self.name.is_empty() { "не указано".to_string() } else { self.name.clone() }),
-            ("Логин", self.username.clone()),
-            ("Роль", self.role_label.clone()),
-            (if shop { "Магазин" } else { "Склад" }, self.place.clone()),
-            ("Компания", self.company.clone()),
-            (if shop { "Касса" } else { "Компьютер" }, self.device.clone()),
-            ("Вошли в программу", self.logged_in_at.as_deref().map(num::time).unwrap_or_default()),
-            ("Последний вход в кабинет", last_login),
-            ("Сервер", self.server.clone()),
+            (t!("Имя"), if self.name.is_empty() { t!("не указано") } else { self.name.clone() }),
+            (t!("Логин"), self.username.clone()),
+            (t!("Роль"), self.role_label.clone()),
+            (if shop { t!("Магазин") } else { t!("Склад") }, self.place.clone()),
+            (t!("Компания"), self.company.clone()),
+            (if shop { t!("Касса") } else { t!("Компьютер") }, self.device.clone()),
+            (t!("Вошли в программу"), self.logged_in_at.as_deref().map(num::time).unwrap_or_default()),
+            (t!("Последний вход в кабинет"), last_login),
+            (t!("Сервер"), self.server.clone()),
         ];
         rows.into_iter().filter(|(_, value)| !value.is_empty()).collect()
     }
@@ -157,16 +158,17 @@ impl Render for ProfileForm {
         // Тот же кружок, что вверху, крупнее; рядом заголовок и логин (.who-head).
         let name = if p.name.is_empty() { bridge::Status::get(cx).cashier.clone() } else { p.name.clone() };
         let head = h_flex().gap_3().items_center().child(ui::avatar(&name, 44.)).child(
-            v_flex().min_w_0().child(ui::title("Профиль")).when(!p.username.is_empty(), |el| {
+            v_flex().min_w_0().child(ui::title(t!("Профиль"))).when(!p.username.is_empty(), |el| {
                 el.child(div().text_sm().text_color(cx.theme().muted_foreground).truncate().child(p.username.clone()))
             }),
         );
         v_flex()
             .gap_4()
             .child(head)
-            .when(!p.note.is_empty(), |el| el.child(div().px_4().py_2().rounded(px(8.)).bg(paper).child(p.note.clone())))
+            // Пометка core (profile::OFFLINE_NOTE и другие) — ключ перевода или уже переведённый текст.
+            .when(!p.note.is_empty(), |el| el.child(div().px_4().py_2().rounded(px(8.)).bg(paper).child(kassa::i18n::t(&p.note))))
             .child(ui::facts_column(p.facts(), 212., cx))
-            .when(!online, |el| el.child(ui::muted("Пароль меняется только на связи с сервером.", cx)))
+            .when(!online, |el| el.child(ui::muted(t!("Пароль меняется только на связи с сервером."), cx)))
             .child(ui::problem(&self.problem, cx))
             .child(
                 h_flex()
@@ -176,7 +178,7 @@ impl Render for ProfileForm {
                             .h(px(40.))
                             .px_4()
                             .primary()
-                            .label("Сменить пароль")
+                            .label(t!("Сменить пароль"))
                             .disabled(!online || self.leaving)
                             .on_click(|_, window, cx| {
                                 // Одно окно за раз, как в app.js: окно пароля сменяет профиль.
@@ -188,7 +190,7 @@ impl Render for ProfileForm {
                         Button::new("profile-logout")
                             .h(px(40.))
                             .px_4()
-                            .label("Выйти")
+                            .label(t!("Выйти"))
                             .loading(self.leaving)
                             .disabled(self.leaving)
                             .on_click(cx.listener(|this, _, window, cx| this.log_out(window, cx))),
@@ -197,7 +199,7 @@ impl Render for ProfileForm {
                         Button::new("profile-close")
                             .h(px(40.))
                             .px_4()
-                            .label("Закрыть")
+                            .label(t!("Закрыть"))
                             .disabled(self.leaving)
                             .track_focus(&self.close)
                             .on_click(|_, window, cx| {
@@ -268,7 +270,7 @@ impl PasswordForm {
         self.problem.clear();
         let (old, new, again) = (value(&self.old, cx), value(&self.fresh, cx), value(&self.again, cx));
         if new != again {
-            self.problem = "Введенные пароли не совпадают".into();
+            self.problem = t!("Введенные пароли не совпадают");
             self.clear(window, cx);
             self.focus_old(window, cx);
             cx.notify();
@@ -286,7 +288,7 @@ impl PasswordForm {
                 match result {
                     Ok(done) => {
                         window.close_dialog(cx);
-                        toast::show(format!("{done} На других компьютерах и в кабинете войдите с новым паролем."), cx);
+                        toast::show(format!("{done} {}", t!("На других компьютерах и в кабинете войдите с новым паролем.")), cx);
                         shell::focus_scan(window, cx);
                     }
                     Err(problem) => {
@@ -305,26 +307,26 @@ impl Render for PasswordForm {
         let busy = self.busy;
         v_flex()
             .gap_3()
-            .child(ui::title("Сменить пароль"))
+            .child(ui::title(t!("Сменить пароль")))
             .child(ui::field(
-                "Старый пароль",
-                look::input(Input::new(&self.old), cx).large().id("password-old").aria_label("Старый пароль"),
+                t!("Старый пароль"),
+                look::input(Input::new(&self.old), cx).large().id("password-old").aria_label(t!("Старый пароль")),
                 None,
                 cx,
             ))
             .child(ui::field(
-                "Новый пароль",
-                look::input(Input::new(&self.fresh), cx).large().id("password-new").aria_label("Новый пароль"),
-                Some("Не короче 8 символов, не только цифры"),
+                t!("Новый пароль"),
+                look::input(Input::new(&self.fresh), cx).large().id("password-new").aria_label(t!("Новый пароль")),
+                Some(t!("Не короче 8 символов, не только цифры")),
                 cx,
             ))
             .child(ui::field(
-                "Новый пароль ещё раз",
-                look::input(Input::new(&self.again), cx).large().id("password-again").aria_label("Новый пароль ещё раз"),
+                t!("Новый пароль ещё раз"),
+                look::input(Input::new(&self.again), cx).large().id("password-again").aria_label(t!("Новый пароль ещё раз")),
                 None,
                 cx,
             ))
-            .child(ui::muted("Другие ваши сессии в программе и в кабинете завершатся, здесь вход останется.", cx))
+            .child(ui::muted(t!("Другие ваши сессии в программе и в кабинете завершатся, здесь вход останется."), cx))
             .child(ui::problem(&self.problem, cx))
             .child(
                 h_flex()
@@ -334,12 +336,12 @@ impl Render for PasswordForm {
                             .h(px(40.))
                             .px_4()
                             .primary()
-                            .label("Сменить пароль")
+                            .label(t!("Сменить пароль"))
                             .loading(busy)
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     )
-                    .child(Button::new("password-cancel").h(px(40.)).px_4().label("Отмена").disabled(busy).on_click(
+                    .child(Button::new("password-cancel").h(px(40.)).px_4().label(t!("Отмена")).disabled(busy).on_click(
                         |_, window, cx| {
                             window.close_dialog(cx);
                             shell::focus_scan(window, cx);
@@ -363,7 +365,7 @@ mod tests {
             "logged_in_at": "2026-12-16T05:00:00+00:00", "last_login": null, "server": "http://127.0.0.1:8097"
         }))
         .unwrap();
-        let names: Vec<&str> = profile.facts().iter().map(|(name, _)| *name).collect();
+        let names: Vec<String> = profile.facts().into_iter().map(|(name, _)| name).collect();
         assert_eq!(
             names,
             ["Имя", "Логин", "Роль", "Магазин", "Компания", "Касса", "Вошли в программу", "Последний вход в кабинет", "Сервер"]
@@ -382,13 +384,14 @@ mod tests {
         .unwrap();
         assert_eq!(
             profile.facts(),
-            vec![
-                ("Имя", "не указано".to_string()),
-                ("Роль", "Сотрудник склада".into()),
-                ("Склад", "Склад".into()),
-                ("Компьютер", "Склад 1".into()),
-                ("Сервер", "http://x".into()),
+            [
+                ("Имя", "не указано"),
+                ("Роль", "Сотрудник склада"),
+                ("Склад", "Склад"),
+                ("Компьютер", "Склад 1"),
+                ("Сервер", "http://x")
             ]
+            .map(|(name, value)| (name.to_string(), value.to_string()))
         );
     }
 }

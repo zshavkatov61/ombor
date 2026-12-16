@@ -22,6 +22,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kassa::db::Found;
 use kassa::supply::Problem;
+use kassa::{msg, t, tn};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -93,17 +94,31 @@ struct Transfers {
     transfers: Vec<Transfer>,
 }
 
+/// Колонка «Отгружено»: «Joʻnatilgan», «Жўнатилган» — одно слово, переносить его нельзя. Комментарий
+/// строки проверки на столько же уже, ширина таблицы та же.
+const SHIPPED_W: f32 = 96.;
+const NOTE_W: f32 = 124.;
+/// Название товара в проверке не уже этого.
+const PRODUCT_MIN: f32 = 130.;
+/// В узком окне (до 1180 px, самое узкое — 1000) отметки расхождения переносятся в две строки, а
+/// комментарий сужается: так видны все кнопки строки. Правая панель там тоже уже.
+const PROBLEM_MIN: f32 = 116.;
+const NOTE_MIN: f32 = 48.;
+const NARROW: f32 = 1180.;
+
 /// Отметки расхождения, как на сервере. Меньше отгруженного: недостача, брак или не тот товар.
 pub const LESS: [&str; 3] = ["short", "damaged", "wrong"];
 
-pub fn problem_name(kind: &str) -> &'static str {
-    match kind {
-        "short" => "Недостача",
-        "damaged" => "Брак",
-        "wrong" => "Не тот товар",
-        "extra" => "Лишнее",
-        _ => "",
-    }
+/// Название отметки на языке кассы.
+pub fn problem_name(kind: &str) -> String {
+    let key = match kind {
+        "short" => msg!("Недостача"),
+        "damaged" => msg!("Брак"),
+        "wrong" => msg!("Не тот товар"),
+        "extra" => msg!("Лишнее"),
+        _ => return String::new(),
+    };
+    kassa::i18n::t(key)
 }
 
 fn less_kind(kind: &str) -> &'static str {
@@ -181,7 +196,8 @@ fn is_code(text: &str) -> bool {
 pub fn progress(lines: &[Counted]) -> (String, bool) {
     let done: Vec<&Counted> = lines.iter().filter(|l| l.checked()).collect();
     let off = done.iter().filter(|l| l.got != Some(l.shipped)).count();
-    (format!("Проверено {} из {} · расхождений: {off}", done.len(), lines.len()), done.len() == lines.len())
+    let text = t!("Проверено {done} из {total} · расхождений: {off}", done = done.len(), total = lines.len(), off = off);
+    (text, done.len() == lines.len())
 }
 
 /// Сохранённый ход проверки (supply_check) в строки, комментарии, общий комментарий и коды
@@ -256,8 +272,8 @@ pub fn by_name(names: &[String], text: &str) -> Result<usize, String> {
         .collect();
     match like.as_slice() {
         [one] => Ok(*one),
-        [] => Err(format!("Не найдено: {text}")),
-        _ => Err(format!("«{text}»: подходит несколько товаров, уточните")),
+        [] => Err(t!("Не найдено: {text}", text = text)),
+        _ => Err(t!("«{text}»: подходит несколько товаров, уточните", text = text)),
     }
 }
 
@@ -368,9 +384,7 @@ impl SupplyView {
                     return;
                 }
                 match answer {
-                    Err(problem) => {
-                        this.screen = Screen::Failed(format!("{problem}. Поставки можно принять, когда появится интернет."))
-                    }
+                    Err(problem) => this.screen = Screen::Failed(problem),
                     Ok(answer) if answer.transfers.is_empty() => this.screen = Screen::Empty,
                     Ok(answer) => {
                         this.transfers = answer.transfers;
@@ -447,7 +461,7 @@ impl SupplyView {
                 this.cancelling = false;
                 match done {
                     Ok(done) => {
-                        toast::show("Заявка отменена", cx);
+                        toast::show(t!("Заявка отменена"), cx);
                         this.draw(done["id"].as_i64(), true, window, cx);
                     }
                     Err(problem) => toast::fail(problem, cx),
@@ -508,7 +522,7 @@ impl SupplyView {
                         v_flex()
                             .w(px(96.))
                             .flex_none()
-                            .child(div().font_medium().child(format!("№{}", t.number)))
+                            .child(div().font_medium().child(t!("№{number}", number = t.number)))
                             .child(div().text_xs().text_color(muted).child(num::time(&t.created_at))),
                     )
                     .child(
@@ -517,7 +531,7 @@ impl SupplyView {
                                 .gap_1()
                                 .flex_wrap()
                                 .child(ui::tag(t.status_label.clone(), ui::Tint::of_status(&t.status), cx))
-                                .when(t.unsettled > 0, |el| el.child(ui::tag("Есть расхождения", ui::Tint::Bad, cx))),
+                                .when(t.unsettled > 0, |el| el.child(ui::tag(t!("Есть расхождения"), ui::Tint::Bad, cx))),
                         ),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -535,12 +549,14 @@ impl SupplyView {
         let (minus, more) = (ui::minus(cx), ui::more(cx));
         let done = t.status == "received";
         let mut facts: Vec<(SharedString, AnyElement)> = vec![
-            ((if t.incoming { "Откуда" } else { "Куда" }).into(), t.partner.clone().into_any_element()),
-            ("Создано".into(), num::time(&t.created_at).into_any_element()),
+            ((if t.incoming { t!("Откуда") } else { t!("Куда") }).into(), t.partner.clone().into_any_element()),
+            (t!("Создано").into(), num::time(&t.created_at).into_any_element()),
         ];
-        for (name, value) in
-            [("Комментарий", &t.comment), ("Причина отказа", &t.reject_reason), ("Комментарий к приёмке", &t.receive_note)]
-        {
+        for (name, value) in [
+            (t!("Комментарий"), &t.comment),
+            (t!("Причина отказа"), &t.reject_reason),
+            (t!("Комментарий к приёмке"), &t.receive_note),
+        ] {
             if !value.is_empty() {
                 facts.push((name.into(), value.clone().into_any_element()));
             }
@@ -548,22 +564,25 @@ impl SupplyView {
         let cell = |w: f32| div().w(px(w)).flex_none();
         let head = if done {
             ui::head(cx)
-                .child(div().flex_1().child("Товар"))
-                .child(cell(80.).text_right().child("Отгружено"))
-                .child(cell(80.).text_right().child("Принято"))
-                .child(cell(112.).child("Расхождение"))
-                .child(cell(112.).child("Комментарий"))
-                .child(cell(150.).child(if t.incoming { "Решение склада" } else { "Решение" }))
+                .child(div().flex_1().child(t!("Товар")))
+                .child(cell(SHIPPED_W).text_right().child(t!("Отгружено")))
+                .child(cell(SHIPPED_W).text_right().child(t!("Принято")))
+                .child(cell(112.).child(t!("Расхождение")))
+                .child(cell(112.).child(t!("Комментарий")))
+                .child(cell(150.).child(if t.incoming { t!("Решение склада") } else { t!("Решение") }))
         } else {
             ui::head(cx)
-                .child(div().flex_1().child("Товар"))
-                .child(cell(100.).text_right().child("Заказано"))
-                .child(cell(100.).text_right().child("Отгружено"))
-                .child(cell(100.).text_right().child("Принято"))
+                .child(div().flex_1().child(t!("Товар")))
+                .child(cell(100.).text_right().child(t!("Заказано")))
+                .child(cell(100.).text_right().child(t!("Отгружено")))
+                .child(cell(100.).text_right().child(t!("Принято")))
         };
         let rows = t.items.iter().map(|i| {
-            let name =
-                v_flex().flex_1().min_w_0().child(i.name.clone()).child(div().text_xs().text_color(muted).child(i.unit.clone()));
+            let name = v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(i.name.clone())
+                .child(div().text_xs().text_color(muted).child(kassa::i18n::unit(&i.unit)));
             let row = h_flex().px_3().py_1p5().gap_3().items_center().border_t_1().border_color(border).child(name);
             if !done {
                 return row
@@ -583,16 +602,16 @@ impl SupplyView {
                     .bg(ui::Tint::Warn.color(cx))
                     .text_sm()
                     .child(if t.incoming {
-                        "ждёт решения склада"
+                        t!("ждёт решения склада")
                     } else {
-                        "ждёт решения в кабинете"
+                        t!("ждёт решения в кабинете")
                     })
                     .into_any_element()
             } else {
                 div().into_any_element()
             };
-            row.child(cell(80.).text_right().child(num::server_qty(i.shipped.as_deref())))
-                .child(cell(80.).text_right().child(num::server_qty(i.received.as_deref())))
+            row.child(cell(SHIPPED_W).text_right().child(num::server_qty(i.shipped.as_deref())))
+                .child(cell(SHIPPED_W).text_right().child(num::server_qty(i.received.as_deref())))
                 .child(cell(112.).child(i.problem_label.clone()).when(diff != 0, |el| {
                     el.child(div().text_xs().text_color(if diff < 0 { minus } else { more }).child(num::signed(diff, &i.unit)))
                 }))
@@ -607,15 +626,15 @@ impl SupplyView {
                     .gap_2()
                     .items_center()
                     .flex_wrap()
-                    .child(ui::title(format!("№{}", t.number)))
+                    .child(ui::title(t!("№{number}", number = t.number)))
                     .child(ui::tag(t.status_label.clone(), ui::Tint::of_status(&t.status), cx))
-                    .when(t.unsettled > 0, |el| el.child(ui::tag("Есть расхождения", ui::Tint::Bad, cx))),
+                    .when(t.unsettled > 0, |el| el.child(ui::tag(t!("Есть расхождения"), ui::Tint::Bad, cx))),
             )
             .child(ui::dl(facts, 190., cx))
             .child(v_flex().child(head).children(rows))
             .when(t.incoming && t.unsettled > 0, |el| {
                 el.child(ui::muted(
-                    "Склад решит, что делать с недостачей: вернуть товар себе на остаток или списать как потерю.",
+                    t!("Склад решит, что делать с недостачей: вернуть товар себе на остаток или списать как потерю."),
                     cx,
                 ))
             })
@@ -623,7 +642,7 @@ impl SupplyView {
                 el.child(
                     h_flex().child(
                         Button::new("transfer-cancel")
-                            .label("Отменить заявку")
+                            .label(t!("Отменить заявку"))
                             .loading(self.cancelling)
                             .disabled(self.cancelling)
                             .on_click(cx.listener(move |this, _, window, cx| this.cancel(id, window, cx))),
@@ -641,10 +660,11 @@ impl Render for SupplyView {
         };
         match &self.screen {
             Screen::Check(check) => return check.clone().into_any_element(),
-            Screen::Loading => return page(ui::blank(vec!["Загружаю…".into()], cx).into_any_element(), cx),
+            Screen::Loading => return page(ui::blank(vec![t!("Загружаю…").into()], cx).into_any_element(), cx),
             Screen::Failed(problem) => {
-                let body = ui::blank(vec![problem.clone().into()], cx)
-                    .child(h_flex().child(Button::new("supply-retry").label("Попробовать ещё раз").on_click(cx.listener(
+                let text = t!("{error}. Поставки можно принять, когда появится интернет.", error = problem);
+                let body = ui::blank(vec![text.into()], cx)
+                    .child(h_flex().child(Button::new("supply-retry").label(t!("Попробовать ещё раз")).on_click(cx.listener(
                         |this, _, window, cx| {
                             let (selected, auto) = this.last;
                             this.draw(selected, auto, window, cx);
@@ -654,11 +674,11 @@ impl Render for SupplyView {
                 return page(body, cx);
             }
             Screen::Empty => {
-                let body = ui::blank(vec!["Заявок и поставок ещё не было.".into()], cx)
+                let body = ui::blank(vec![t!("Заявок и поставок ещё не было.").into()], cx)
                     .child(
                         h_flex().child(
                             Button::new("supply-order")
-                                .label("Заказать со склада")
+                                .label(t!("Заказать со склада"))
                                 .on_click(|_, window, cx| shell::show_tab(shell::Tab::Order, window, cx)),
                         ),
                     )
@@ -671,7 +691,10 @@ impl Render for SupplyView {
         let selected = self.selected.and_then(|id| self.transfers.iter().find(|t| t.id == id)).cloned();
         let details: AnyElement = match selected {
             _ if self.waiting => ui::blank(
-                vec!["Поставка ждёт проверки. Нажмите на неё, чтобы начать или продолжить: посчитанное хранится на этом компьютере.".into()],
+                vec![
+                    t!("Поставка ждёт проверки. Нажмите на неё, чтобы начать или продолжить: посчитанное хранится на этом компьютере.")
+                        .into(),
+                ],
                 cx,
             )
             .into_any_element(),
@@ -748,8 +771,7 @@ impl CheckView {
         cx: &mut Context<Self>,
     ) -> Self {
         let (restored, note_text, marks) = restore(&transfer.items, saved);
-        let scan = cx
-            .new(|cx| InputState::new(window, cx).placeholder("Сканируйте товар из поставки, чтобы посчитать").clean_on_escape());
+        let scan = cx.new(|cx| InputState::new(window, cx).clean_on_escape());
         let note = cx.new(|cx| InputState::new(window, cx).default_value(note_text));
         let mut subs = vec![
             cx.subscribe_in(&scan, window, |this, _, event: &InputEvent, window, cx| {
@@ -978,12 +1000,12 @@ impl CheckView {
             Some(found) => {
                 let products: Vec<i64> = self.lines.iter().map(|l| l.item.product).collect();
                 let Some(ix) = line_for(&products, &self.counts(), found.product.id) else {
-                    return toast::fail(format!("{}: этого товара нет в поставке", found.product.name), cx);
+                    return toast::fail(t!("{name}: этого товара нет в поставке", name = found.product.name), cx);
                 };
                 if !found.mark.is_empty() {
                     // Код маркировки один на штуку: тот же код второй раз не считается.
                     if self.marks.contains(&found.mark) {
-                        return toast::fail("Этот код маркировки уже посчитан", cx);
+                        return toast::fail(t!("Этот код маркировки уже посчитан"), cx);
                     }
                     self.marks.push(found.mark);
                     amount = 1000;
@@ -1009,14 +1031,17 @@ impl CheckView {
         }
         let add = if amount == 0 { 1000 } else { amount };
         if whole && add % 1000 != 0 {
-            return toast::fail(format!("«{}» считается целыми: {}", line.item.name, line.item.unit), cx);
+            return toast::fail(
+                t!("«{name}» считается целыми: {unit}", name = line.item.name, unit = kassa::i18n::unit(&line.item.unit)),
+                cx,
+            );
         }
         let (before, shipped, name) = (line.count.got.unwrap_or(0), line.count.shipped, line.item.name.clone());
         self.take(ix, before + add, window, cx);
         self.pulses += 1;
         self.pulse = Some((ix, self.pulses, Instant::now()));
         if before <= shipped && before + add > shipped {
-            toast::fail(format!("{name}: уже больше, чем отгружено"), cx);
+            toast::fail(t!("{name}: уже больше, чем отгружено", name = name), cx);
         }
     }
 
@@ -1028,12 +1053,14 @@ impl CheckView {
         if n == 0 {
             return;
         }
-        let words = num::plural(n, "непроверенную строку", "непроверенные строки", "непроверенных строк");
         let confirm = ui::Confirm {
-            title: format!("Отметить {n} {words} как «сходится»?"),
-            muted: vec!["В них встанет столько, сколько отгрузил склад.".into()],
-            ok: "Отметить",
-            cancel: Some("Отмена"),
+            title: tn!(
+                n,
+                "Отметить {n} непроверенную строку как «сходится»?|Отметить {n} непроверенные строки как «сходится»?|Отметить {n} непроверенных строк как «сходится»?"
+            ),
+            muted: vec![t!("В них встанет столько, сколько отгрузил склад.")],
+            ok: t!("Отметить"),
+            cancel: Some(t!("Отмена")),
             ..Default::default()
         };
         let (me, back) = (cx.entity().downgrade(), cx.entity().downgrade());
@@ -1063,10 +1090,10 @@ impl CheckView {
 
     fn ask_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let confirm = ui::Confirm {
-            title: "Начать проверку заново?".into(),
-            text: vec!["Всё, что посчитали и отметили в этой поставке, сотрётся.".into()],
-            ok: "Начать заново",
-            cancel: Some("Отмена"),
+            title: t!("Начать проверку заново?"),
+            text: vec![t!("Всё, что посчитали и отметили в этой поставке, сотрётся.")],
+            ok: t!("Начать заново"),
+            cancel: Some(t!("Отмена")),
             ..Default::default()
         };
         let (me, back) = (cx.entity().downgrade(), cx.entity().downgrade());
@@ -1104,7 +1131,7 @@ impl CheckView {
             return;
         }
         if self.lines.iter().any(|l| !l.count.checked()) {
-            return toast::fail("Сначала проверьте все строки", cx);
+            return toast::fail(t!("Сначала проверьте все строки"), cx);
         }
         let off: Vec<String> = self
             .lines
@@ -1112,18 +1139,18 @@ impl CheckView {
             .filter(|l| l.count.got != Some(l.count.shipped))
             .map(|l| {
                 let diff = l.count.diff().unwrap_or(0).abs();
-                format!("{}: {} — {} {}", problem_name(l.count.kind), l.item.name, num::qty(diff), l.item.unit)
+                format!("{}: {} — {}", problem_name(l.count.kind), l.item.name, num::with_unit(diff, &l.item.unit))
             })
             .collect();
         if off.is_empty() {
             return self.send(None, window, cx);
         }
         let confirm = ui::Confirm {
-            title: "Принять с расхождениями?".into(),
+            title: t!("Принять с расхождениями?"),
             list: off,
-            muted: vec!["Склад увидит расхождения и решит, что с ними делать.".into()],
-            ok: "Принять с расхождениями",
-            cancel: Some("Вернуться к проверке"),
+            muted: vec![t!("Склад увидит расхождения и решит, что с ними делать.")],
+            ok: t!("Принять с расхождениями"),
+            cancel: Some(t!("Вернуться к проверке")),
             ..Default::default()
         };
         let (me, back) = (cx.entity().downgrade(), cx.entity().downgrade());
@@ -1166,9 +1193,9 @@ impl CheckView {
                     Ok(done) => {
                         toast::show(
                             if marked {
-                                "Товар принят, расхождения ушли складу"
+                                t!("Товар принят, расхождения ушли складу")
                             } else {
-                                "Товар принят на остаток"
+                                t!("Товар принят на остаток")
                             },
                             cx,
                         );
@@ -1205,7 +1232,7 @@ impl CheckView {
         let (minus, more) = (ui::minus(cx), ui::more(cx));
         let Some(diff) = line.count.diff() else { return div().into_any_element() };
         if diff == 0 {
-            return div().text_color(muted).child("сходится").into_any_element();
+            return div().text_color(muted).child(t!("сходится")).into_any_element();
         }
         let shown = num::signed(diff, &line.item.unit);
         if diff > 0 {
@@ -1213,7 +1240,7 @@ impl CheckView {
         }
         v_flex()
             .gap_0p5()
-            .child(h_flex().gap_0p5().children(LESS.into_iter().map(|kind| {
+            .child(h_flex().gap_0p5().flex_wrap().children(LESS.into_iter().map(|kind| {
                 let chosen = line.count.kind == kind;
                 Button::new(SharedString::from(format!("less-{ix}-{kind}")))
                     .xsmall()
@@ -1238,7 +1265,7 @@ impl CheckView {
             let item = &line.item;
             let field = look::input(Input::new(&line.field), cx)
                 .id(("take", ix))
-                .aria_label(format!("Принять: {}", item.name))
+                .aria_label(t!("Принять: {name}", name = item.name))
                 .when(line.count.bad, |el| el.border_color(danger).bg(tint_bad));
             let row = h_flex()
                 .id(("check-line", ix))
@@ -1252,11 +1279,11 @@ impl CheckView {
                 .child(
                     v_flex()
                         .flex_1()
-                        .min_w_0()
+                        .min_w(px(PRODUCT_MIN))
                         .child(item.name.clone())
-                        .child(div().text_xs().text_color(muted).child(item.unit.clone())),
+                        .child(div().text_xs().text_color(muted).child(kassa::i18n::unit(&item.unit))),
                 )
-                .child(div().w(px(80.)).flex_none().text_right().child(num::qty(line.count.shipped)))
+                .child(div().w(px(SHIPPED_W)).flex_none().text_right().child(num::qty(line.count.shipped)))
                 .child(
                     h_flex()
                         .w(px(186.))
@@ -1274,16 +1301,17 @@ impl CheckView {
                         .child(
                             Button::new(("same", ix))
                                 .small()
-                                .label("Сходится")
+                                .label(t!("Сходится"))
                                 .track_focus(&line.same)
                                 .on_click(cx.listener(move |this, _, window, cx| this.same(ix, window, cx))),
                         ),
                 )
-                .child(div().w(px(224.)).flex_none().child(problem))
+                .child(div().w(px(224.)).flex_shrink(1.).min_w(px(PROBLEM_MIN)).child(problem))
                 .child(
                     div()
-                        .w(px(140.))
-                        .flex_none()
+                        .w(px(NOTE_W))
+                        .flex_shrink(1.)
+                        .min_w(px(NOTE_MIN))
                         .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                             this.focus_scan(window, cx);
                             cx.stop_propagation();
@@ -1291,7 +1319,7 @@ impl CheckView {
                         .child(
                             look::input(Input::new(&line.comment), cx)
                                 .id(("memo", ix))
-                                .aria_label(format!("Комментарий: {}", item.name)),
+                                .aria_label(t!("Комментарий: {name}", name = item.name)),
                         ),
                 );
             let row = match self.pulse {
@@ -1312,71 +1340,87 @@ impl CheckView {
 }
 
 impl Render for CheckView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        ui::placeholder(&self.scan, t!("Сканируйте товар из поставки, чтобы посчитать"), window, cx);
         let t = &self.transfer;
         let (text, ready) = progress(&self.counts());
         let rest = self.lines.iter().any(|l| l.count.empty());
         let rows = self.render_lines(cx);
         let mut facts: Vec<(SharedString, AnyElement)> = vec![
-            ("Откуда".into(), t.partner.clone().into_any_element()),
-            ("Создано".into(), num::time(&t.created_at).into_any_element()),
+            (t!("Откуда").into(), t.partner.clone().into_any_element()),
+            (t!("Создано").into(), num::time(&t.created_at).into_any_element()),
         ];
         if !t.comment.is_empty() {
-            facts.push(("Комментарий".into(), t.comment.clone().into_any_element()));
+            facts.push((t!("Комментарий").into(), t.comment.clone().into_any_element()));
         }
         let head = ui::head(cx)
-            .child(div().flex_1().child("Товар"))
-            .child(div().w(px(80.)).text_right().child("Отгружено"))
-            .child(div().w(px(186.)).child("Принять"))
-            .child(div().w(px(224.)).child("Расхождение"))
-            .child(div().w(px(140.)).child("Комментарий"));
+            .child(div().flex_1().min_w(px(PRODUCT_MIN)).child(t!("Товар")))
+            .child(div().w(px(SHIPPED_W)).flex_none().text_right().child(t!("Отгружено")))
+            .child(div().w(px(186.)).flex_none().child(t!("Принять")))
+            .child(div().w(px(224.)).flex_shrink(1.).min_w(px(PROBLEM_MIN)).child(t!("Расхождение")))
+            .child(div().w(px(NOTE_W)).flex_shrink(1.).min_w(px(NOTE_MIN)).truncate().child(t!("Комментарий")));
         // Как в app.js: заголовок, сканер, пояснение и строки — на одной панели.
         let left = ui::panel(v_flex().flex_1().min_w_0().h_full().p_4().gap_3(), cx)
             .child(
                 h_flex()
                     .gap_3()
                     .items_center()
-                    .child(Button::new("check-back").link().label("← Все поставки").on_click(cx.listener(|this, _, window, cx| this.back(window, cx))))
-                    .child(ui::title(format!("Проверка поставки №{}", t.number))),
+                    .child(
+                        Button::new("check-back")
+                            .link()
+                            .label(t!("← Все поставки"))
+                            .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
+                    )
+                    .child(ui::title(t!("Проверка поставки №{number}", number = t.number))),
             )
             .child(
-                div().child(look::field(Input::new(&self.scan).large().id("check-scan").aria_label("Товар из поставки"), cx)),
+                div().child(look::field(
+                    Input::new(&self.scan).large().id("check-scan").aria_label(t!("Товар из поставки")),
+                    cx,
+                )),
             )
             .child(ui::muted(
-                "«Принять» — сколько годного товара кладёте на остаток. Брак и чужой товар не считайте: если не сходится, выберите почему.",
+                t!(
+                    "«Принять» — сколько годного товара кладёте на остаток. Брак и чужой товар не считайте: если не сходится, выберите почему."
+                ),
                 cx,
             ))
             .child(
+                // Узкое окно (1000 px): название не сжимается в столбик букв, правый край таблицы
+                // (комментарий) обрезается, как у таблицы в окне на Tauri.
                 v_flex()
                     .flex_1()
                     .min_h_0()
+                    .overflow_hidden()
                     .child(head)
                     .child(div().id("check-lines").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).children(rows)),
             );
-        let accept = ui::huge("check-accept", "Принять товар", self.sending, !ready, cx)
+        let accept = ui::huge("check-accept", t!("Принять товар"), self.sending, !ready, cx)
             .track_focus(&self.accept_focus)
             .on_click(cx.listener(|this, _, window, cx| this.accept(window, cx)));
-        let right = ui::panel(v_flex().w(px(300.)).flex_none().h_full().p_6().gap_4(), cx)
-            .child(ui::dl(facts, 112., cx))
+        let narrow = f32::from(window.viewport_size().width) < NARROW;
+        let side = if narrow { 280. } else { 300. };
+        let right = ui::panel(v_flex().w(px(side)).flex_none().h_full().p_6().gap_4(), cx)
+            .child(ui::dl(facts, if narrow { 100. } else { 120. }, cx))
             .child(div().font_medium().child(text))
             .child(
                 Button::new("check-rest")
                     .h(px(40.))
-                    .label("Остальное сходится")
+                    .label(t!("Остальное сходится"))
                     .w_full()
                     .disabled(!rest || self.sending)
                     .on_click(cx.listener(|this, _, window, cx| this.ask_rest(window, cx))),
             )
-            .child(ui::field("Комментарий к приёмке", look::input(Input::new(&self.note), cx).id("check-note"), None, cx))
-            .child(ui::muted("Посчитанное сохраняется на этом компьютере: можно прерваться и вернуться позже.", cx))
+            .child(ui::field(t!("Комментарий к приёмке"), look::input(Input::new(&self.note), cx).id("check-note"), None, cx))
+            .child(ui::muted(t!("Посчитанное сохраняется на этом компьютере: можно прерваться и вернуться позже."), cx))
             .child(div().flex_1())
             .child(accept)
-            .child(ui::muted("F9: принять, F2: к сканеру", cx))
+            .child(ui::muted(t!("F9: принять, F2: к сканеру"), cx))
             .child(
                 h_flex().child(
                     Button::new("check-restart")
                         .link()
-                        .label("Начать заново")
+                        .label(t!("Начать заново"))
                         .disabled(self.sending)
                         .on_click(cx.listener(|this, _, window, cx| this.ask_restart(window, cx))),
                 ),

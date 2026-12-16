@@ -6,6 +6,8 @@
 //! папки данных от второй копии.
 //! Часть 4: тема (светлая, тёмная, как в системе), верхняя строка справа как в окне на Tauri,
 //! кодовая страница принтера выпадающим списком.
+//! Часть 5: языки (ru, en, uz, uz-Cyrl, uz-new): выбор на входе и в настройках, все тексты через
+//! kassa::t! и каталоги kassa/i18n, общие с окном на Tauri.
 //!
 //! Переменные окружения:
 //!   KASSA_DATA_DIR=путь      папка с базой вместо «Ombor Kassa GPUI» в папке данных пользователя
@@ -25,6 +27,7 @@ mod bridge;
 mod docs;
 mod goods;
 mod history;
+mod language;
 mod lock;
 mod login;
 mod look;
@@ -63,13 +66,20 @@ const STORE_SVG: &str = concat!(
     r#"<path d="M3 9.5 5 4.5h14l2 5"/><path d="M3 9.5a3 3 0 0 0 6 0a3 3 0 0 0 6 0a3 3 0 0 0 6 0"/>"#,
     r#"<path d="M10 20v-4.5h4V20"/></svg>"#
 );
+/// Шар с меридианом и экватором: выбор языка на входе (globe в PLACE_ICONS app.js).
+const GLOBE_SVG: &str = concat!(
+    r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" "#,
+    r#"stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18"/>"#,
+    r#"<path d="M3.6 9h16.8"/><path d="M3.6 15h16.8"/><path d="M12 3c-2.6 2.6-3.6 5.6-3.6 9s1 6.4 3.6 9"/>"#,
+    r#"<path d="M12 3c2.6 2.6 3.6 5.6 3.6 9s-1 6.4-3.6 9"/></svg>"#
+);
 const WAREHOUSE_SVG: &str = concat!(
     r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" "#,
     r#"stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20V9.3L12 4l9 5.3V20"/>"#,
     r#"<path d="M7 20v-7.5h10V20"/><path d="M7 15.5h10"/><path d="M7 18h10"/></svg>"#
 );
 
-/// Значки Lucide из gpui-kit и два своих (место вверху).
+/// Значки Lucide из gpui-kit и три своих (место вверху, язык на входе).
 struct Assets;
 
 impl AssetSource for Assets {
@@ -77,6 +87,7 @@ impl AssetSource for Assets {
         match path {
             shell::STORE_ICON => Ok(Some(Cow::Borrowed(STORE_SVG.as_bytes()))),
             shell::WAREHOUSE_ICON => Ok(Some(Cow::Borrowed(WAREHOUSE_SVG.as_bytes()))),
+            language::GLOBE_ICON => Ok(Some(Cow::Borrowed(GLOBE_SVG.as_bytes()))),
             _ => gpui_kit::assets::Assets.load(path),
         }
     }
@@ -146,9 +157,12 @@ fn init_app(cx: &mut App) -> Look {
 }
 
 /// Вторая копия на той же папке данных: кроме этого окна ничего не открывается, база не трогается.
+/// Язык кассы хранится в её базе, а базу держит первая копия: окно на языке системы (если касса
+/// его знает, иначе по-русски).
 struct AlreadyOpen {
     timing: Rc<Timing>,
     first: bool,
+    locale: kassa::i18n::Locale,
 }
 
 impl Render for AlreadyOpen {
@@ -158,16 +172,18 @@ impl Render for AlreadyOpen {
             window.on_next_frame(|_, cx| cx.quit());
         }
         let muted = cx.theme().muted_foreground;
+        let tr = |msgid: &str| kassa::i18n::translate(self.locale, msgid, None, &[]);
+        let text = kassa::msg!("Она работает в другом окне на этом компьютере. Вторую копию открыть нельзя: у них одна база.");
         div().size_full().relative().text_color(cx.theme().foreground).child(look::backdrop(window, cx)).child(
             div().size_full().flex().items_center().justify_center().child(
                 look::glass(v_flex().w(px(420.)).gap_3().p_6(), look::Glass::Thick, px(20.), cx)
-                    .child(ui::title("Касса уже открыта"))
+                    .child(ui::title(tr(kassa::msg!("Касса уже открыта"))))
+                    .child(div().text_color(muted).child(tr(text)))
                     .child(
-                        div().text_color(muted).child(
-                            "Она работает в другом окне на этом компьютере. Вторую копию открыть нельзя: у них одна база.",
+                        h_flex().child(
+                            Button::new("close").primary().label(tr(kassa::msg!("Закрыть"))).on_click(|_, _, cx| cx.quit()),
                         ),
-                    )
-                    .child(h_flex().child(Button::new("close").primary().label("Закрыть").on_click(|_, _, cx| cx.quit()))),
+                    ),
             ),
         )
     }
@@ -188,7 +204,10 @@ fn show_already_open(timing: Rc<Timing>) {
                 ..Default::default()
             },
             cx,
-            move |_, cx| cx.new(|_| AlreadyOpen { timing, first: true }),
+            move |_, cx| {
+                let locale = kassa::i18n::system_locale().unwrap_or(kassa::i18n::Locale::Ru);
+                cx.new(|_| AlreadyOpen { timing, first: true, locale })
+            },
         )
         .detach_and_log_err(cx);
         cx.activate(true);

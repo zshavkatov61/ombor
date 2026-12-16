@@ -13,13 +13,17 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kassa::receive::Doc;
+use kassa::t;
 
 /// Надпись и цвет метки состояния, как status() и tag() в drawDocs.
 pub fn state(doc: &Doc) -> (String, ui::Tint) {
     match doc.state.as_str() {
-        "sent" => (doc.number.map_or("Проведён".into(), |n| format!("Проведён, №{n}")), ui::Tint::Good),
-        "queued" => ("Ждёт связи".into(), ui::Tint::Warn),
-        _ => (format!("Не принят: {}", doc.error.as_deref().filter(|e| !e.is_empty()).unwrap_or("ошибка")), ui::Tint::Bad),
+        "sent" => (doc.number.map_or_else(|| t!("Проведён"), |n| t!("Проведён, №{number}", number = n)), ui::Tint::Good),
+        "queued" => (t!("Ждёт связи"), ui::Tint::Warn),
+        _ => {
+            let error = doc.error.clone().filter(|e| !e.is_empty()).unwrap_or_else(|| t!("ошибка"));
+            (t!("Не принят: {error}", error = error), ui::Tint::Bad)
+        }
     }
 }
 
@@ -91,17 +95,18 @@ impl Render for DocsView {
                 .size_full()
                 .p_4()
                 .child(
-                    ui::panel(v_flex().w(px(560.)), cx).child(ui::blank(vec!["Проведённые приходы появятся здесь.".into()], cx)),
+                    ui::panel(v_flex().w(px(560.)), cx)
+                        .child(ui::blank(vec![t!("Проведённые приходы появятся здесь.").into()], cx)),
                 )
                 .into_any_element();
         }
         let muted = cx.theme().muted_foreground;
         let hover = ui::row_hover(cx);
         let head = ui::head(cx)
-            .child(div().w(px(110.)).child("Время"))
-            .child(div().flex_1().child("Поставщик"))
-            .child(div().w(px(70.)).text_right().child("Строк"))
-            .child(div().w(px(380.)).child("Состояние"))
+            .child(div().w(px(110.)).child(t!("Время")))
+            .child(div().flex_1().child(t!("Поставщик")))
+            .child(div().w(px(70.)).text_right().child(t!("Строк")))
+            .child(div().w(px(380.)).child(t!("Состояние")))
             .child(div().w(px(100.)));
         let rows = self.docs.iter().enumerate().map(|(ix, doc)| {
             let (text, tint) = state(doc);
@@ -125,7 +130,7 @@ impl Render for DocsView {
                 )
                 .child(div().flex_1().min_w_0().truncate().map(|el| {
                     if doc.supplier.is_empty() {
-                        el.text_color(muted).child("не указан")
+                        el.text_color(muted).child(t!("не указан"))
                     } else {
                         el.child(doc.supplier.clone())
                     }
@@ -138,7 +143,7 @@ impl Render for DocsView {
                     el.child(
                         Button::new(("doc-fix", ix))
                             .link()
-                            .label("Исправить")
+                            .label(t!("Исправить"))
                             .on_click(cx.listener(move |this, _, window, cx| this.reopen(uuid.clone(), window, cx))),
                     )
                 }))
@@ -149,7 +154,7 @@ impl Render for DocsView {
             .p(px(12.))
             .child(
                 ui::panel(v_flex().size_full().p_4().gap_1(), cx)
-                    .child(ui::title("Приходы").pb_2())
+                    .child(ui::title(t!("Приходы")).pb_2())
                     .child(head)
                     .child(div().id("docs-list").flex_1().min_h_0().overflow_y_scroll().child(v_flex().children(rows))),
             )

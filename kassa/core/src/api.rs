@@ -2,6 +2,7 @@
 
 use crate::db::Res;
 use crate::link::{Sent, WAIT, link};
+use crate::t;
 use serde_json::Value;
 use std::time::Duration;
 use ureq::Agent;
@@ -27,6 +28,12 @@ impl Fail {
 /// Версию касса сообщает в каждом запросе: после обновления она не входит заново.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Язык кассы для сервера: ошибки и подписи он присылает на нём. Ровно один из кодов
+/// ru, en, uz, uz-Cyrl, uz-new (kassa::i18n).
+pub fn language() -> &'static str {
+    crate::i18n::locale().code()
+}
+
 pub struct Api {
     agent: Agent,
     base: String,
@@ -39,7 +46,7 @@ pub struct Api {
 pub fn check_server(address: &str) -> Res<String> {
     let address = address.trim();
     if address.chars().any(char::is_whitespace) {
-        return Err("В адресе сервера не должно быть пробелов".into());
+        return Err(t!("В адресе сервера не должно быть пробелов"));
     }
     let (scheme, rest) = match address.split_once("://") {
         Some((scheme, rest)) => (Some(scheme.to_ascii_lowercase()), rest),
@@ -48,15 +55,15 @@ pub fn check_server(address: &str) -> Res<String> {
     let rest = rest.trim_end_matches('/');
     let host = rest.split(['/', ':', '?', '#']).next().unwrap_or_default();
     if host.is_empty() {
-        return Err("Укажите адрес сервера".into());
+        return Err(t!("Укажите адрес сервера"));
     }
     let local = host.eq_ignore_ascii_case("localhost")
         || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback() || ip.is_private());
     match scheme.as_deref() {
         Some("https") => Ok(format!("https://{rest}")),
         Some("http") if local => Ok(format!("http://{rest}")),
-        Some("http") => Err("Для этого адреса нужен https://".into()),
-        Some(_) => Err("Адрес сервера начинается с https://".into()),
+        Some("http") => Err(t!("Для этого адреса нужен https://")),
+        Some(_) => Err(t!("Адрес сервера начинается с https://")),
         None if local => Ok(format!("http://{rest}")),
         None => Ok(format!("https://{rest}")),
     }
@@ -104,7 +111,11 @@ impl Api {
         if let Sent::Answer(status, body) = link().request(&self.base, &self.token, "GET", path, None, WAIT) {
             return answer(status, Ok(body));
         }
-        let mut request = self.agent.get(format!("{}/api/v1/{path}", self.base)).header("X-Kassa-Version", VERSION);
+        let mut request = self
+            .agent
+            .get(format!("{}/api/v1/{path}", self.base))
+            .header("X-Kassa-Version", VERSION)
+            .header("Accept-Language", language());
         if !self.token.is_empty() {
             request = request.header("Authorization", format!("Token {}", self.token));
         }
@@ -116,10 +127,14 @@ impl Api {
     pub fn post(&self, path: &str, body: &Value) -> Result<Value, Fail> {
         match link().request(&self.base, &self.token, "POST", path, Some(body), WAIT) {
             Sent::Answer(status, body) => return answer(status, Ok(body)),
-            Sent::Lost => return Err(Fail::Offline("Связь прервалась, сервер мог не получить запрос".into())),
+            Sent::Lost => return Err(Fail::Offline(t!("Связь прервалась, сервер мог не получить запрос"))),
             Sent::NotSent => {}
         }
-        let mut request = self.agent.post(format!("{}/api/v1/{path}", self.base)).header("X-Kassa-Version", VERSION);
+        let mut request = self
+            .agent
+            .post(format!("{}/api/v1/{path}", self.base))
+            .header("X-Kassa-Version", VERSION)
+            .header("Accept-Language", language());
         if !self.token.is_empty() {
             request = request.header("Authorization", format!("Token {}", self.token));
         }
@@ -127,7 +142,7 @@ impl Api {
     }
 
     fn read(&self, sent: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Value, Fail> {
-        let mut response = sent.map_err(|e| Fail::Offline(format!("Нет связи с сервером ({e})")))?;
+        let mut response = sent.map_err(|e| Fail::Offline(t!("Нет связи с сервером ({error})", error = e)))?;
         let status = response.status().as_u16();
         let body = response.body_mut().with_config().limit(64 << 20).read_json::<Value>().map_err(|e| e.to_string());
         answer(status, body)
@@ -138,11 +153,14 @@ impl Api {
 fn answer(status: u16, body: Result<Value, String>) -> Result<Value, Fail> {
     match (status, body) {
         (200..=299, Ok(body)) => Ok(body),
-        (200..=299, Err(e)) => Err(Fail::Offline(format!("Связь прервалась ({e})"))),
-        (500.., _) => Err(Fail::Offline(format!("Сервер временно не работает ({status})"))),
+        (200..=299, Err(e)) => Err(Fail::Offline(t!("Связь прервалась ({error})", error = e))),
+        (500.., _) => Err(Fail::Offline(t!("Сервер временно не работает ({status})", status = status))),
         (_, body) => {
             let body = body.unwrap_or_default();
-            let text = body["error"].as_str().or(body["detail"].as_str()).unwrap_or("Сервер отклонил запрос");
+            let text = match body["error"].as_str().or(body["detail"].as_str()) {
+                Some(text) => text.to_string(),
+                None => t!("Сервер отклонил запрос"),
+            };
             let text = text.trim_end_matches('.').to_string();
             Err(if status == 401 { Fail::Denied(text) } else { Fail::Refused(text) })
         }

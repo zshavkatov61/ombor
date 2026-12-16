@@ -6,7 +6,9 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, StyledExt as _, WindowExt as _,
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     dialog::DialogEntrance,
-    h_flex, v_flex,
+    h_flex,
+    input::InputState,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -18,7 +20,7 @@ pub fn title(text: impl Into<SharedString>) -> Div {
 }
 
 /// Поле с подписью сверху и подсказкой снизу (label.field в app.js).
-pub fn field(label: impl Into<SharedString>, input: impl IntoElement, hint: Option<&'static str>, cx: &App) -> Div {
+pub fn field(label: impl Into<SharedString>, input: impl IntoElement, hint: Option<String>, cx: &App) -> Div {
     let muted = cx.theme().muted_foreground;
     v_flex()
         .gap_1()
@@ -37,6 +39,15 @@ pub fn problem(text: &str, cx: &App) -> Div {
     div().min_h(px(22.)).text_color(cx.theme().danger).child(SharedString::from(text.to_string()))
 }
 
+/// Подсказка в пустом поле на языке кассы: ставится при отрисовке экрана, поэтому после смены языка
+/// поле показывает её уже на новом (меняется, только если текст другой).
+pub fn placeholder(input: &Entity<InputState>, text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+    let text = text.into();
+    if input.read(cx).presentation().placeholder() != &text {
+        input.update(cx, |input, cx| input.set_placeholder(text, window, cx));
+    }
+}
+
 /// «К оплате, сум» и большая сумма (div.due).
 pub fn due(label: impl Into<SharedString>, value: impl Into<SharedString>, cx: &App) -> Div {
     v_flex()
@@ -45,7 +56,7 @@ pub fn due(label: impl Into<SharedString>, value: impl Into<SharedString>, cx: &
 }
 
 /// Список «название — значение» (dl.facts и dl.sum).
-pub fn facts(rows: Vec<(&'static str, String)>, cx: &App) -> Div {
+pub fn facts(rows: Vec<(String, String)>, cx: &App) -> Div {
     let muted = cx.theme().muted_foreground;
     v_flex().gap_1().children(rows.into_iter().map(move |(name, value)| {
         h_flex()
@@ -58,7 +69,7 @@ pub fn facts(rows: Vec<(&'static str, String)>, cx: &App) -> Div {
 }
 
 /// Сведения столбиком (dl.facts): названия слева приглушённые, значения ровным столбцом справа от них.
-pub fn facts_column(rows: Vec<(&'static str, String)>, label_w: f32, cx: &App) -> Div {
+pub fn facts_column(rows: Vec<(String, String)>, label_w: f32, cx: &App) -> Div {
     let muted = cx.theme().muted_foreground;
     v_flex().gap_1().children(rows.into_iter().map(move |(name, value)| {
         h_flex()
@@ -74,7 +85,7 @@ pub fn facts_column(rows: Vec<(&'static str, String)>, label_w: f32, cx: &App) -
 /// тенью (.choice и кнопки с aria-pressed в app.js и glass.css).
 pub fn choice<T: Copy + PartialEq + 'static>(
     id: &'static str,
-    options: &[(T, &'static str)],
+    options: Vec<(T, String)>,
     selected: T,
     on_select: impl Fn(T, &mut Window, &mut App) + 'static,
     cx: &App,
@@ -91,9 +102,8 @@ pub fn choice<T: Copy + PartialEq + 'static>(
     } else {
         vec![look::shadow(if p.dark { p.rule_2 } else { p.rule }, 0., 0., 0., 1., false)]
     };
-    h_flex().p(px(2.)).gap(px(2.)).rounded(px(12.)).bg(p.choice_track).children(options.iter().enumerate().map(
+    h_flex().p(px(2.)).gap(px(2.)).rounded(px(12.)).bg(p.choice_track).children(options.into_iter().enumerate().map(
         move |(ix, (value, label))| {
-            let value = *value;
             let chosen = value == selected;
             let on_select = on_select.clone();
             Button::new((id, ix))
@@ -104,7 +114,7 @@ pub fn choice<T: Copy + PartialEq + 'static>(
                         .hover(p.glass_hover)
                         .active(p.glass_hover),
                 )
-                .label(*label)
+                .label(label)
                 .flex_1()
                 .min_w_0()
                 .h(px(38.))
@@ -318,8 +328,8 @@ pub struct Confirm {
     pub text: Vec<String>,
     pub list: Vec<String>,
     pub muted: Vec<String>,
-    pub ok: &'static str,
-    pub cancel: Option<&'static str>,
+    pub ok: String,
+    pub cancel: Option<String>,
 }
 
 type Act = Rc<dyn Fn(WeakEntity<ConfirmForm>, &mut Window, &mut App)>;
@@ -383,13 +393,13 @@ impl Render for ConfirmForm {
                             .h(px(40.))
                             .px_4()
                             .primary()
-                            .label(c.ok)
+                            .label(c.ok.clone())
                             .loading(self.busy)
                             .disabled(self.busy)
                             .track_focus(&self.ok_focus)
                             .on_click(cx.listener(|this, _, window, cx| this.press(window, cx))),
                     )
-                    .when_some(c.cancel, |el, cancel| {
+                    .when_some(c.cancel.clone(), |el, cancel| {
                         el.child(Button::new("confirm-cancel").h(px(40.)).px_4().label(cancel).disabled(self.busy).on_click(
                             move |_, window, cx| {
                                 window.close_dialog(cx);

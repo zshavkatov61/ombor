@@ -54,7 +54,7 @@ pub fn offer(db: &Db, version: &str, notes: &str, at: DateTime<Local>) -> Res<Of
 /// «Напомнить позже» доступно один раз на каждую версию.
 pub fn postpone(db: &Db, version: &str) -> Res<()> {
     if db.text("update_postponed")? == version {
-        return Err("Обновление уже откладывали. Обновите кассу, чтобы продолжить работу.".into());
+        return Err(crate::t!("Обновление уже откладывали. Обновите кассу, чтобы продолжить работу."));
     }
     db.set("update_postponed", version)?;
     db.set("update_postponed_at", &now())

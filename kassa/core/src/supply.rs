@@ -5,6 +5,7 @@
 //! программы не заставит считать заново. Что внутри data, решает экран, здесь это просто JSON.
 
 use crate::db::{Db, Res, now, quantities, sql};
+use crate::t;
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -38,7 +39,7 @@ pub fn receive_body(counted: &HashMap<String, i64>, problems: &HashMap<String, P
     for (id, problem) in problems {
         let kind = problem.kind.trim();
         if !kind.is_empty() && !KINDS.contains(&kind) {
-            return Err("Неизвестная отметка расхождения".into());
+            return Err(t!("Неизвестная отметка расхождения"));
         }
         let mut mark = Map::new();
         if !kind.is_empty() {

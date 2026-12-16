@@ -2,6 +2,7 @@
 //! выход и смена сервера, «Экран»: тема и переключатель «Стекло и анимации».
 
 use crate::bridge::{self, Status};
+use crate::language::{LanguagePick, Place};
 use crate::look::{self, Glass, Look, ThemeChoice};
 use crate::{server, shell, toast, ui};
 use gpui_kit::component::{
@@ -16,11 +17,18 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kassa::i18n::{self, Locale};
 use kassa::printer::Settings;
+use kassa::{msg, t};
 
-const KINDS: [(&str, &str); 4] =
-    [("none", "Без принтера"), ("windows", "Принтер Windows (USB)"), ("network", "По сети"), ("serial", "COM-порт")];
-const WIDTHS: [(usize, &str); 2] = [(48, "80 мм"), (32, "58 мм")];
+// Подписи вариантов — ключи перевода: в списках они на языке кассы (i18n::t).
+const KINDS: [(&str, &str); 4] = [
+    ("none", msg!("Без принтера")),
+    ("windows", msg!("Принтер Windows (USB)")),
+    ("network", msg!("По сети")),
+    ("serial", msg!("COM-порт")),
+];
+const WIDTHS: [(usize, &str); 2] = [(48, msg!("80 мм")), (32, msg!("58 мм"))];
 const BAUDS: [(u32, &str); 4] = [(9600, "9600"), (19200, "19200"), (38400, "38400"), (115200, "115200")];
 
 /// Номер, под которым русская кодировка CP866 стоит в принтере (ESC t n), как CODEPAGES в app.js.
@@ -30,11 +38,12 @@ const BAUDS: [(u32, &str); 4] = [(9600, "9600"), (19200, "19200"), (38400, "3840
 ///   59 — китайские POS-58 и POS-80 (Netum и похожие): CP866 и под 17, и под 59.
 const CODEPAGES: [(Option<u8>, &str); 4] = [
     (Some(17), "17 — Epson, Xprinter, HPRT, Sunmi"),
-    (Some(7), "7 — Rongta, АТОЛ RP-326"),
-    (Some(59), "59 — китайские POS-58 и POS-80"),
-    (None, "Другой номер…"),
+    (Some(7), msg!("7 — Rongta, АТОЛ RP-326")),
+    (Some(59), msg!("59 — китайские POS-58 и POS-80")),
+    (None, msg!("Другой номер…")),
 ];
-const CODEPAGE_PROBLEM: &str = "Номер кодовой страницы: целое число от 0 до 255";
+/// Ключ перевода: на экран — i18n::t(CODEPAGE_PROBLEM).
+const CODEPAGE_PROBLEM: &str = msg!("Номер кодовой страницы: целое число от 0 до 255");
 
 /// Готовый номер из списка; None — «Другой номер…»: незнакомый номер открывается в поле рядом.
 pub fn codepage_preset(codepage: u8) -> Option<u8> {
@@ -53,6 +62,12 @@ pub struct Item<T> {
     title: SharedString,
 }
 
+impl<T> Item<T> {
+    pub fn new(value: T, title: impl Into<SharedString>) -> Self {
+        Self { value, title: title.into() }
+    }
+}
+
 impl<T: Clone + PartialEq + 'static> SelectItem for Item<T> {
     type Value = T;
 
@@ -65,8 +80,9 @@ impl<T: Clone + PartialEq + 'static> SelectItem for Item<T> {
     }
 }
 
+/// Варианты на языке кассы (у 17 и скоростей подпись без слов — каталог её не знает, она та же).
 fn items<T: Copy>(options: &[(T, &'static str)]) -> Vec<Item<T>> {
-    options.iter().map(|(value, title)| Item { value: *value, title: SharedString::from(*title) }).collect()
+    options.iter().map(|(value, title)| Item::new(*value, i18n::t(title))).collect()
 }
 
 type Choice<T> = Entity<SelectState<Vec<Item<T>>>>;
@@ -75,7 +91,7 @@ type Choice<T> = Entity<SelectState<Vec<Item<T>>>>;
 fn select<T: Clone + PartialEq + 'static>(
     state: &Choice<T>,
     id: &'static str,
-    label: &'static str,
+    label: String,
     p: &look::Palette,
 ) -> Select<Vec<Item<T>>> {
     Select::new(state).id(id).accessibility_label(label).h(px(40.)).bg(p.field).border_color(p.field_border)
@@ -100,6 +116,10 @@ pub struct SettingsView {
     saving: bool,
     testing: bool,
     leaving: bool,
+    /// «Язык» в разделе «Экран».
+    language: Entity<LanguagePick>,
+    /// На каком языке подписи вариантов в списках: язык сменили — подписи заново.
+    labels: Locale,
     _subs: Vec<Subscription>,
 }
 
@@ -166,8 +186,32 @@ impl SettingsView {
             saving: false,
             testing: false,
             leaving: false,
+            language: cx.new(|cx| LanguagePick::new(Place::Field, window, cx)),
+            labels: i18n::locale(),
             _subs: subs,
         }
+    }
+
+    /// Подписи вариантов в списках на новом языке; выбранное остаётся выбранным.
+    fn relabel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.labels = i18n::locale();
+        fn again<T: Copy + PartialEq + 'static>(
+            state: &Choice<T>,
+            options: &[(T, &'static str)],
+            window: &mut Window,
+            cx: &mut App,
+        ) {
+            state.update(cx, |select, cx| {
+                let chosen = select.selected_value().copied();
+                select.set_items(items(options), window, cx);
+                if let Some(chosen) = chosen {
+                    select.set_selected_value(&chosen, window, cx);
+                }
+            });
+        }
+        again(&self.kind, &KINDS, window, cx);
+        again(&self.width, &WIDTHS, window, cx);
+        again(&self.codepage, &CODEPAGES, window, cx);
     }
 
     /// Вкладка открыта: настройки принтера читаются заново.
@@ -278,7 +322,7 @@ impl SettingsView {
                     self.number_bad = true;
                     self.number.update(cx, |f, cx| f.focus(window, cx));
                     cx.notify();
-                    toast::fail(problem, cx);
+                    toast::fail(i18n::t(problem), cx);
                     return None;
                 }
             },
@@ -314,7 +358,7 @@ impl SettingsView {
                 match result {
                     Ok(settings) => {
                         this.settings = settings;
-                        toast::show("Сохранено", cx);
+                        toast::show(t!("Сохранено"), cx);
                     }
                     Err(problem) => toast::fail(problem, cx),
                 }
@@ -337,7 +381,7 @@ impl SettingsView {
             |this, result, _, cx| {
                 this.testing = false;
                 match result {
-                    Ok(()) => toast::show("Отправлено на принтер. Если буквы на листке ровные, номер подходит", cx),
+                    Ok(()) => toast::show(t!("Отправлено на принтер. Если буквы на листке ровные, номер подходит"), cx),
                     Err(problem) => toast::fail(problem, cx),
                 }
                 cx.notify();
@@ -373,60 +417,60 @@ impl SettingsView {
         let s = &self.settings;
         let other = self.codepage.read(cx).selected_value().is_some_and(Option::is_none);
         let targets = self.targets();
-        let target_select = |label: &'static str, cx: &App| -> AnyElement {
+        let target_select = |label: String, cx: &App| -> AnyElement {
             if targets == 0 {
-                ui::muted("Не найдено", cx).into_any_element()
+                ui::muted(t!("Не найдено"), cx).into_any_element()
             } else {
-                select(&self.target, "printer-target", label, &p).placeholder("Выберите").into_any_element()
+                select(&self.target, "printer-target", label, &p).placeholder(t!("Выберите")).into_any_element()
             }
         };
         let target: Option<AnyElement> = match s.kind.as_str() {
             "network" => Some(
                 ui::field(
-                    "Адрес принтера",
+                    t!("Адрес принтера"),
                     look::input(Input::new(&self.address), cx).h(px(40.)).id("printer-address"),
                     None,
                     cx,
                 )
                 .into_any_element(),
             ),
-            "windows" => Some(ui::field("Принтер", target_select("Принтер", cx), None, cx).into_any_element()),
+            "windows" => Some(ui::field(t!("Принтер"), target_select(t!("Принтер"), cx), None, cx).into_any_element()),
             "serial" => Some(
                 v_flex()
                     .gap_4()
-                    .child(ui::field("Порт", target_select("Порт", cx), None, cx))
-                    .child(ui::field("Скорость", select(&self.baud, "printer-baud", "Скорость", &p), None, cx))
+                    .child(ui::field(t!("Порт"), target_select(t!("Порт"), cx), None, cx))
+                    .child(ui::field(t!("Скорость"), select(&self.baud, "printer-baud", t!("Скорость"), &p), None, cx))
                     .into_any_element(),
             ),
             _ => None,
         };
         let number = look::input(Input::new(&self.number), cx)
             .id("printer-codepage-number")
-            .aria_label("Номер кодовой страницы")
+            .aria_label(t!("Номер кодовой страницы"))
             .h(px(40.))
             .when(self.number_bad, |field| field.border_color(p.error).bg(p.tint_error));
         // Кодовая страница: готовые номера с названиями принтеров и «Другой номер…» с полем рядом.
         let codepage = v_flex()
             .gap_1()
-            .child(div().font_medium().child("Кодовая страница"))
+            .child(div().font_medium().child(t!("Кодовая страница")))
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(select(&self.codepage, "printer-codepage", "Кодовая страница", &p)))
+                    .child(div().flex_1().min_w_0().child(select(&self.codepage, "printer-codepage", t!("Кодовая страница"), &p)))
                     .when(other, |row| row.child(div().w(px(112.)).flex_none().child(number))),
             )
-            .child(div().text_xs().text_color(p.muted).child(
-                "Номер русской кодировки CP866 в принтере: если вместо букв печатаются знаки, выберите другой вариант и нажмите «Проверить печать».",
-            ))
-            .child(div().text_xs().text_color(p.muted).child("Ў печатается, а Қ, Ғ, Ҳ в CP866 нет: на чеке они будут К, Г, Х."));
+            .child(div().text_xs().text_color(p.muted).child(t!(
+                "Номер русской кодировки CP866 в принтере: если вместо букв печатаются знаки, выберите другой вариант и нажмите «Проверить печать»."
+            )))
+            .child(div().text_xs().text_color(p.muted).child(t!("Ў печатается, а Қ, Ғ, Ҳ в CP866 нет: на чеке они будут К, Г, Х.")));
         let (auto, drawer) = (this.clone(), this);
         look::glass(v_flex().w(px(468.)).gap_4().p_6(), Glass::Thick, px(20.), cx)
-            .child(ui::title("Чековый принтер"))
-            .child(ui::field("Подключение", select(&self.kind, "printer-kind", "Подключение", &p), None, cx))
+            .child(ui::title(t!("Чековый принтер")))
+            .child(ui::field(t!("Подключение"), select(&self.kind, "printer-kind", t!("Подключение"), &p), None, cx))
             .children(target)
-            .child(ui::field("Ширина ленты", select(&self.width, "printer-width", "Ширина ленты", &p), None, cx))
+            .child(ui::field(t!("Ширина ленты"), select(&self.width, "printer-width", t!("Ширина ленты"), &p), None, cx))
             .child(codepage)
-            .child(Checkbox::new("printer-auto").label("Печатать чек сразу после продажи").checked(s.auto).on_click(
+            .child(Checkbox::new("printer-auto").label(t!("Печатать чек сразу после продажи")).checked(s.auto).on_click(
                 move |checked: &bool, _, cx| {
                     let checked = *checked;
                     auto.update(cx, |view, cx| {
@@ -437,8 +481,10 @@ impl SettingsView {
                 },
             ))
             .child(
-                Checkbox::new("printer-drawer").label("Открывать денежный ящик при оплате наличными").checked(s.drawer).on_click(
-                    move |checked: &bool, _, cx| {
+                Checkbox::new("printer-drawer")
+                    .label(t!("Открывать денежный ящик при оплате наличными"))
+                    .checked(s.drawer)
+                    .on_click(move |checked: &bool, _, cx| {
                         let checked = *checked;
                         drawer
                             .update(cx, |view, cx| {
@@ -446,8 +492,7 @@ impl SettingsView {
                                 cx.notify();
                             })
                             .ok();
-                    },
-                ),
+                    }),
             )
             .child(
                 h_flex()
@@ -457,7 +502,7 @@ impl SettingsView {
                             .h(px(40.))
                             .px_4()
                             .primary()
-                            .label("Сохранить")
+                            .label(t!("Сохранить"))
                             .loading(self.saving)
                             .disabled(self.saving)
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
@@ -466,7 +511,7 @@ impl SettingsView {
                         Button::new("printer-test")
                             .h(px(40.))
                             .px_4()
-                            .label("Проверить печать")
+                            .label(t!("Проверить печать"))
                             .loading(self.testing)
                             .disabled(self.testing)
                             .on_click(cx.listener(|this, _, window, cx| this.test(window, cx))),
@@ -479,79 +524,78 @@ impl SettingsView {
 fn theme_field(cx: &App) -> Div {
     let current = Look::get(cx).theme;
     ui::field(
-        "Тема",
+        t!("Тема"),
         ui::choice(
             "theme",
-            &ThemeChoice::ALL,
+            ThemeChoice::ALL.iter().map(|(choice, label)| (*choice, i18n::t(label))).collect(),
             current,
             |choice, window, cx| {
                 let look = Look { theme: choice, ..Look::get(cx) };
                 look.apply(Some(window), cx);
                 if let Err(problem) = look.save(&bridge::data_dir()) {
-                    toast::fail(format!("Не удалось запомнить тему: {problem}"), cx);
+                    toast::fail(t!("Не удалось запомнить тему: {error}", error = problem), cx);
                 }
             },
             cx,
         ),
-        Some("«Как в системе» — тема меняется вместе с Windows."),
+        Some(t!("«Как в системе» — тема меняется вместе с Windows.")),
         cx,
     )
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.labels != i18n::locale() {
+            self.relabel(window, cx);
+        }
         let status = Status::get(cx).clone();
         let shop = !status.warehouse();
         let look = Look::get(cx);
         let on = look.glass && look.motion;
         let printer = (shop && self.loaded).then(|| self.printer_form(cx).into_any_element());
         let facts = vec![
-            (if shop { "Магазин" } else { "Склад" }, status.store.clone()),
-            (if shop { "Касса" } else { "Компьютер" }, status.device.clone()),
-            (if shop { "Кассир" } else { "Сотрудник" }, status.cashier.clone()),
-            ("Менеджер", if status.manager { "да" } else { "нет" }.to_string()),
-            ("Сервер", status.server.clone()),
-            (
-                "Обмен",
-                if status.last_sync.is_empty() {
-                    "ещё не было".to_string()
-                } else {
-                    crate::num::time(&status.last_sync)
-                },
-            ),
-            ("Канал", if status.channel == "ws" { "WebSocket" } else { "HTTP, запасной" }.to_string()),
+            (if shop { t!("Магазин") } else { t!("Склад") }, status.store.clone()),
+            (if shop { t!("Касса") } else { t!("Компьютер") }, status.device.clone()),
+            (if shop { t!("Кассир") } else { t!("Сотрудник") }, status.cashier.clone()),
+            (t!("Менеджер"), if status.manager { t!("да") } else { t!("нет") }),
+            (t!("Сервер"), status.server.clone()),
+            (t!("Обмен"), if status.last_sync.is_empty() { t!("ещё не было") } else { crate::num::time(&status.last_sync) }),
+            (t!("Канал"), if status.channel == "ws" { "WebSocket".to_string() } else { t!("HTTP, запасной") }),
             // Версия этой программы (её сравнивает обновление) и ядра kassa/core.
-            ("Версия", format!("{} (ядро {})", crate::updater::VERSION, status.version)),
+            (t!("Версия"), t!("{version} (ядро {core})", version = crate::updater::VERSION, core = status.version)),
         ];
         let kassa = look::glass(v_flex().w(px(468.)).gap_4().p_6(), Glass::Thick, px(20.), cx)
-            .child(ui::title(if shop { "Касса" } else { "Программа склада" }))
+            .child(ui::title(if shop { t!("Касса") } else { t!("Программа склада") }))
             .child(ui::facts_column(facts, 105., cx))
-            .when(shop, |el| el.child(ui::muted("Фискальная касса не подключена, поэтому чеки печатаются с пометкой «нефискальный».", cx)))
+            .when(shop, |el| el.child(ui::muted(t!("Фискальная касса не подключена, поэтому чеки печатаются с пометкой «нефискальный»."), cx)))
             .child(
                 h_flex()
                     .gap_2()
                     .child(
                         Button::new("logout").h(px(40.)).px_4()
-                            .label("Выйти")
+                            .label(t!("Выйти"))
                             .loading(self.leaving)
                             .disabled(self.leaving)
                             .on_click(cx.listener(|this, _, window, cx| this.log_out(window, cx))),
                     )
-                    .child(Button::new("change-server").h(px(40.)).px_4().label("Сменить сервер").on_click(|_, window, cx| server::ask(String::new(), window, cx))),
+                    .child(Button::new("change-server").h(px(40.)).px_4().label(t!("Сменить сервер")).on_click(|_, window, cx| server::ask(String::new(), window, cx))),
             )
             // Хранится на этом компьютере. Выключенное стекло — простой вид, всё появляется сразу.
-            .child(div().pt_2().child(ui::title("Экран")))
+            .child(div().pt_2().child(ui::title(t!("Экран"))))
+            .child(self.language.clone())
             .child(theme_field(cx))
-            .child(Switch::new("look").label("Стекло и анимации").checked(on).on_click(|checked: &bool, window, cx| {
+            .child(Switch::new("look").label(t!("Стекло и анимации")).checked(on).on_click(|checked: &bool, window, cx| {
                 let on = *checked;
                 let look = Look { glass: on, motion: on, ..Look::get(cx) };
                 look.apply(Some(window), cx);
                 if let Err(problem) = look.save(&bridge::data_dir()) {
-                    toast::fail(format!("Не удалось запомнить вид: {problem}"), cx);
+                    toast::fail(t!("Не удалось запомнить вид: {error}", error = problem), cx);
                 }
             }))
             .child(ui::muted(
-                "Полупрозрачные панели и плавные движения. Если компьютер тормозит, выключите: панели станут непрозрачными, всё будет появляться сразу.",
+                t!(
+                    "Полупрозрачные панели и плавные движения. Если компьютер тормозит, выключите: панели станут непрозрачными, всё будет появляться сразу."
+                ),
                 cx,
             ));
         div()

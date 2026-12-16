@@ -29,8 +29,12 @@ pub enum ThemeChoice {
 }
 
 impl ThemeChoice {
-    pub const ALL: [(ThemeChoice, &'static str); 3] =
-        [(ThemeChoice::Light, "Светлая"), (ThemeChoice::Dark, "Тёмная"), (ThemeChoice::System, "Как в системе")];
+    /// Подписи — ключи перевода: на экране kassa::i18n::t(подпись).
+    pub const ALL: [(ThemeChoice, &'static str); 3] = [
+        (ThemeChoice::Light, kassa::msg!("Светлая")),
+        (ThemeChoice::Dark, kassa::msg!("Тёмная")),
+        (ThemeChoice::System, kassa::msg!("Как в системе")),
+    ];
 
     /// Как в screen.json и в localStorage["ombor.theme"] у Tauri; незнакомое — «как в системе».
     pub fn parse(text: &str) -> Self {

@@ -14,13 +14,14 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kassa::t;
 
 /// Текст хода установки (drawUpdate): размер неизвестен, качается, ставится.
 pub fn progress_text(version: &str, progress: Progress) -> String {
     match progress.percent() {
-        None => format!("Скачиваю версию {version}…"),
-        Some(percent) if percent < 100 => format!("Скачиваю версию {version}: {percent}%"),
-        Some(_) => "Устанавливаю. Касса закроется и откроется заново.".into(),
+        None => t!("Скачиваю версию {version}…", version = version),
+        Some(percent) if percent < 100 => t!("Скачиваю версию {version}: {percent}%", version = version, percent = percent),
+        Some(_) => t!("Устанавливаю. Касса закроется и откроется заново."),
     }
 }
 
@@ -79,7 +80,7 @@ impl AskForm {
                 match result {
                     Ok(()) => {
                         window.close_dialog(cx);
-                        toast::show("Напомним через час", cx);
+                        toast::show(t!("Напомним через час"), cx);
                         shell::refresh(window, cx);
                         shell::focus_scan(window, cx);
                     }
@@ -95,10 +96,16 @@ impl Render for AskForm {
         let busy = self.busy;
         v_flex()
             .gap_3()
-            .child(ui::title("Вышла новая версия кассы"))
-            .child(div().child(format!("Версия {}. Обновление займёт пару минут, чеки и смена сохранятся.", self.offer.version)))
+            .child(ui::title(t!("Вышла новая версия кассы")))
+            .child(div().child(t!(
+                "Версия {version}. Обновление займёт пару минут, чеки и смена сохранятся.",
+                version = self.offer.version
+            )))
             .children(notes(&self.offer.notes, cx))
-            .child(ui::muted("Отложить можно один раз, на час. Потом касса попросит обновиться и не откроется без этого.", cx))
+            .child(ui::muted(
+                t!("Отложить можно один раз, на час. Потом касса попросит обновиться и не откроется без этого."),
+                cx,
+            ))
             .child(
                 h_flex()
                     .pt_1()
@@ -106,14 +113,14 @@ impl Render for AskForm {
                     .child(
                         Button::new("update-now")
                             .primary()
-                            .label("Обновить сейчас")
+                            .label(t!("Обновить сейчас"))
                             .disabled(busy)
                             .track_focus(&self.now)
                             .on_click(|_, window, cx| Self::install_now(window, cx)),
                     )
                     .child(
                         Button::new("update-later")
-                            .label("Напомнить через час")
+                            .label(t!("Напомнить через час"))
                             .loading(busy)
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| this.later(window, cx))),
@@ -152,7 +159,7 @@ pub fn top_button(offer: &Offer, cx: &App) -> Button {
     // Мелкое стекло, как кассир и связь рядом (.top .btn в glass.css).
     let p = look::colors(cx);
     Button::new("upd")
-        .label(format!("Обновить до {}", offer.version))
+        .label(t!("Обновить до {version}", version = offer.version))
         .flex_none()
         .h(px(36.))
         .text_size(px(15.))
@@ -176,7 +183,7 @@ fn bar(percent: Option<u64>, cx: &App) -> impl IntoElement {
     div()
         .id("update-bar")
         .role(Role::ProgressIndicator)
-        .aria_label("Скачано")
+        .aria_label(t!("Скачано"))
         .w_full()
         .h(px(12.))
         .rounded_full()
@@ -197,16 +204,16 @@ pub fn screen(status: &Status, focus: &FocusHandle, installing: bool, window: &W
     let muted = cx.theme().muted_foreground;
     let text = match progress {
         Some(progress) => progress_text(&offer.version, progress),
-        None => format!(
-            "Версия {} обязательна, работать без неё нельзя. Чеки и открытая смена сохранятся, после обновления касса откроется сама.",
-            offer.version
+        None => t!(
+            "Версия {version} обязательна, работать без неё нельзя. Чеки и открытая смена сохранятся, после обновления касса откроется сама.",
+            version = offer.version
         ),
     };
     let card = look::glass(v_flex().w(px(560.)).gap_4().p_8(), Glass::Thick, px(20.), cx)
         .child(div().text_size(px(28.)).line_height(px(34.)).font_semibold().child(if progress.is_some() {
-            "Обновление кассы"
+            t!("Обновление кассы")
         } else {
-            "Обновите кассу"
+            t!("Обновите кассу")
         }))
         .child(div().text_color(if progress.is_some() { muted } else { cx.theme().foreground }).child(text))
         .map(|el| match progress {
@@ -216,7 +223,7 @@ pub fn screen(status: &Status, focus: &FocusHandle, installing: bool, window: &W
         .when(!status.update_error.is_empty(), |el| el.child(ui::problem(&status.update_error, cx)))
         .when(progress.is_none(), |el| {
             el.child(
-                ui::huge("update-install", "Обновить", installing, false, cx)
+                ui::huge("update-install", t!("Обновить"), installing, false, cx)
                     .track_focus(focus)
                     .on_click(|_, window, cx| shell::install_update(window, cx)),
             )
@@ -225,7 +232,7 @@ pub fn screen(status: &Status, focus: &FocusHandle, installing: bool, window: &W
         div()
             .id("update")
             .role(Role::AlertDialog)
-            .aria_label("Обновление кассы")
+            .aria_label(t!("Обновление кассы"))
             .absolute()
             .inset_0()
             // Работа под экраном недоступна: ни щелчков, ни прокрутки.

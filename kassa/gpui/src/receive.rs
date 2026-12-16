@@ -21,10 +21,13 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kassa::db::Product;
 use kassa::receive::Draft;
+use kassa::{msg, t};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
 const ROW_H: f32 = 56.;
+/// Колонка с кнопкой «Убрать»: «Olib tashlash» и «Олиб ташлаш» длиннее русского.
+const REMOVE_W: f32 = 118.;
 
 /// Единицы нового товара (UNITS в app.js): код для сервера и подпись.
 pub const UNITS: [(&str, &str); 7] =
@@ -58,7 +61,7 @@ pub fn is_code(text: &str) -> bool {
 pub fn checked_amount(text: &str, whole: bool) -> Result<i64, &'static str> {
     goods::checked_amount(text, whole).map_err(|problem| {
         if problem.starts_with("Похоже на штрихкод") {
-            "Похоже на штрихкод. Сначала введите количество"
+            msg!("Похоже на штрихкод. Сначала введите количество")
         } else {
             problem
         }
@@ -125,8 +128,7 @@ pub struct ReceiveView {
 
 impl ReceiveView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let scan =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Сканируйте товар или введите название").clean_on_escape());
+        let scan = cx.new(|cx| InputState::new(window, cx).clean_on_escape());
         let supplier = cx.new(|cx| InputState::new(window, cx).validate(|text, _| text.chars().count() <= 200));
         let comment = cx.new(|cx| InputState::new(window, cx).validate(|text, _| text.chars().count() <= 300));
         let mut subs = vec![cx.subscribe_in(&scan, window, |this, _, event: &InputEvent, window, cx| match event {
@@ -528,9 +530,9 @@ impl ReceiveView {
                     Ok(()) => {
                         toast::show(
                             if online {
-                                "Приход проведён"
+                                t!("Приход проведён")
                             } else {
-                                "Приход сохранён и уйдёт на сервер, когда появится связь"
+                                t!("Приход сохранён и уйдёт на сервер, когда появится связь")
                             },
                             cx,
                         );
@@ -550,10 +552,10 @@ impl ReceiveView {
             cx,
             440.,
             ui::Confirm {
-                title: "Очистить приход?".into(),
-                text: vec!["Все отсканированные строки удалятся.".into()],
-                ok: "Очистить",
-                cancel: Some("Отмена"),
+                title: t!("Очистить приход?"),
+                text: vec![t!("Все отсканированные строки удалятся.")],
+                ok: t!("Очистить"),
+                cancel: Some(t!("Отмена")),
                 ..Default::default()
             },
             move |form, window, cx| {
@@ -601,11 +603,13 @@ impl ReceiveView {
                     .border_b_1()
                     .border_color(rule)
                     .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
-                    .child(div().w(px(130.)).text_right().text_color(if row.stock < 0 { danger } else { muted }).child(format!(
-                        "{} {}",
-                        num::qty(row.stock),
-                        row.unit
-                    )))
+                    .child(
+                        div()
+                            .w(px(130.))
+                            .text_right()
+                            .text_color(if row.stock < 0 { danger } else { muted })
+                            .child(num::with_unit(row.stock, &row.unit)),
+                    )
                     .child(
                         h_flex()
                             .w(px(170.))
@@ -622,17 +626,17 @@ impl ReceiveView {
                                     .child(
                                         look::input(Input::new(&row.input), cx)
                                             .id(("receive-qty", product as u64))
-                                            .aria_label(format!("Пришло: {}", row.name)),
+                                            .aria_label(t!("Пришло: {name}", name = row.name)),
                                     ),
                             )
-                            .child(div().w(px(44.)).text_color(muted).child(row.unit.clone())),
+                            .child(div().w(px(48.)).text_color(muted).child(kassa::i18n::unit(&row.unit))),
                     )
                     .child(
-                        div().w(px(86.)).flex().justify_end().child(
+                        div().w(px(REMOVE_W)).flex().justify_end().child(
                             Button::new(("receive-remove", product as u64))
                                 .outline()
                                 .small()
-                                .label("Убрать")
+                                .label(t!("Убрать"))
                                 .on_click(cx.listener(move |this, _, window, cx| this.remove(product, window, cx))),
                         ),
                     );
@@ -660,16 +664,16 @@ impl ReceiveView {
                 .p_8()
                 .gap_2()
                 .text_color(cx.theme().muted_foreground)
-                .child(div().text_lg().child("Отсканируйте товар и введите, сколько пришло."))
-                .child("Повторный скан прибавляет к строке. «5*» перед кодом добавляет сразу 5.")
+                .child(div().text_lg().child(t!("Отсканируйте товар и введите, сколько пришло.")))
+                .child(t!("Повторный скан прибавляет к строке. «5*» перед кодом добавляет сразу 5."))
                 .into_any_element();
         }
         let head = ui::head(cx)
             .h(px(37.))
-            .child(div().flex_1().child("Товар"))
-            .child(div().w(px(130.)).text_right().child("Было"))
-            .child(div().w(px(170.)).text_right().child("Пришло"))
-            .child(div().w(px(86.)));
+            .child(div().flex_1().child(t!("Товар")))
+            .child(div().w(px(130.)).text_right().child(t!("Было")))
+            .child(div().w(px(170.)).text_right().child(t!("Пришло")))
+            .child(div().w(px(REMOVE_W)));
         v_flex()
             .size_full()
             .child(head)
@@ -696,11 +700,13 @@ impl ReceiveView {
                 .when(self.active == Some(ix), |el| el.bg(active_bg))
                 .hover(|el| el.bg(active_bg))
                 .child(div().flex_1().min_w_0().truncate().child(p.name.clone()))
-                .child(div().w(px(130.)).text_right().text_color(if p.stock < 0 { danger } else { muted }).child(format!(
-                    "{} {}",
-                    num::qty(p.stock),
-                    p.unit
-                )))
+                .child(
+                    div()
+                        .w(px(130.))
+                        .text_right()
+                        .text_color(if p.stock < 0 { danger } else { muted })
+                        .child(num::with_unit(p.stock, &p.unit)),
+                )
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
@@ -738,34 +744,34 @@ impl ReceiveView {
             },
         ));
         look::glass(v_flex().w(px(380.)).h_full().gap_4().p_6(), Glass::Thick, px(20.), cx)
-            .child(ui::facts(vec![("Строк в приходе", self.rows.len().to_string())], cx))
+            .child(ui::facts(vec![(t!("Строк в приходе"), self.rows.len().to_string())], cx))
             .child(ui::field(
-                "Поставщик",
+                t!("Поставщик"),
                 v_flex()
                     .gap_1p5()
-                    .child(look::input(Input::new(&self.supplier), cx).id("receive-supplier").aria_label("Поставщик"))
+                    .child(look::input(Input::new(&self.supplier), cx).id("receive-supplier").aria_label(t!("Поставщик")))
                     .child(chips),
                 None,
                 cx,
             ))
             .child(ui::field(
-                "Комментарий",
-                look::input(Input::new(&self.comment), cx).id("receive-comment").aria_label("Комментарий"),
+                t!("Комментарий"),
+                look::input(Input::new(&self.comment), cx).id("receive-comment").aria_label(t!("Комментарий")),
                 None,
                 cx,
             ))
             .child(div().flex_1())
             .child(
-                ui::huge("receive-post", "Провести приход", self.posting, empty, cx)
+                ui::huge("receive-post", t!("Провести приход"), self.posting, empty, cx)
                     .on_click(cx.listener(|this, _, window, cx| this.post(window, cx))),
             )
-            .child(ui::muted("F9: провести, F2: к сканеру", cx))
+            .child(ui::muted(t!("F9: провести, F2: к сканеру"), cx))
             .when(!empty, |el| {
                 el.child(
                     h_flex().child(
                         Button::new("receive-clear")
                             .link()
-                            .label("Очистить")
+                            .label(t!("Очистить"))
                             .on_click(cx.listener(|this, _, window, cx| this.ask_clear(window, cx))),
                     ),
                 )
@@ -774,10 +780,11 @@ impl ReceiveView {
 }
 
 impl Render for ReceiveView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.loaded {
             return div().into_any_element();
         }
+        ui::placeholder(&self.scan, t!("Сканируйте товар или введите название"), window, cx);
         let lines = self.render_lines(cx);
         let hits = (self.hits_shown && !self.hits.is_empty()).then(|| self.render_hits(cx).into_any_element());
         let finder = div()
@@ -796,7 +803,7 @@ impl Render for ReceiveView {
                 this.hits_shown = false;
                 cx.notify();
             }))
-            .child(look::field(Input::new(&self.scan).large().id("receive-scan").aria_label("Товар"), cx))
+            .child(look::field(Input::new(&self.scan).large().id("receive-scan").aria_label(t!("Товар")), cx))
             .children(hits);
         let side = self.render_side(cx).into_any_element();
         h_flex()
@@ -861,7 +868,7 @@ impl AmountForm {
                 true
             }
             Err(problem) => {
-                self.problem = problem.into();
+                self.problem = kassa::i18n::t(problem);
                 self.field.update(cx, |f, cx| {
                     f.focus(window, cx);
                     f.select_all(window, cx);
@@ -879,10 +886,13 @@ impl Render for AmountForm {
         v_flex()
             .gap_3()
             .child(ui::title(p.name.clone()))
-            .child(ui::muted(format!("Сейчас на складе: {} {}", num::qty(p.stock), p.unit), cx))
+            .child(ui::muted(t!("Сейчас на складе: {qty}", qty = num::with_unit(p.stock, &p.unit)), cx))
             .child(ui::field(
-                format!("Пришло, {}", p.unit),
-                look::input(Input::new(&self.field), cx).large().id("amount-qty").aria_label(format!("Количество, {}", p.unit)),
+                t!("Пришло, {unit}", unit = kassa::i18n::unit(&p.unit)),
+                look::input(Input::new(&self.field), cx)
+                    .large()
+                    .id("amount-qty")
+                    .aria_label(t!("Количество, {unit}", unit = kassa::i18n::unit(&p.unit))),
                 None,
                 cx,
             ))
@@ -890,12 +900,14 @@ impl Render for AmountForm {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(Button::new("amount-add").primary().label("Добавить").on_click(cx.listener(|this, _, window, cx| {
-                        if this.submit(window, cx) {
-                            window.close_dialog(cx);
-                        }
-                    })))
-                    .child(Button::new("amount-cancel").label("Отмена").on_click(cx.listener(|this, _, window, cx| {
+                    .child(Button::new("amount-add").primary().label(t!("Добавить")).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            if this.submit(window, cx) {
+                                window.close_dialog(cx);
+                            }
+                        },
+                    )))
+                    .child(Button::new("amount-cancel").label(t!("Отмена")).on_click(cx.listener(|this, _, window, cx| {
                         window.close_dialog(cx);
                         this.receive.update(cx, |r, cx| r.focus_scan(window, cx)).ok();
                     }))),
@@ -923,7 +935,7 @@ impl NewProductForm {
         let form = cx.new(|cx| NewProductForm {
             name: cx.new(|cx| InputState::new(window, cx).validate(|text, _| text.chars().count() <= 250)),
             unit: UNITS[0].0,
-            price: cx.new(|cx| InputState::new(window, cx).placeholder("можно позже")),
+            price: cx.new(|cx| InputState::new(window, cx).placeholder(t!("можно позже"))),
             barcode: cx.new(|cx| InputState::new(window, cx).default_value(code).validate(|text, _| text.chars().count() <= 64)),
             amount,
             problem: String::new(),
@@ -974,7 +986,7 @@ impl NewProductForm {
                 match found {
                     Ok(found) => {
                         window.close_dialog(cx);
-                        toast::show(format!("Товар «{}» заведён", found.product.name), cx);
+                        toast::show(t!("Товар «{name}» заведён", name = found.product.name), cx);
                         let (receive, amount) = (this.receive.clone(), this.amount.take());
                         // Окно «Пришло» открывается после того, как это закрылось.
                         window.defer(cx, move |window, cx| {
@@ -995,14 +1007,14 @@ impl Render for NewProductForm {
         let busy = self.busy;
         v_flex()
             .gap_3()
-            .child(ui::title("Такого товара ещё нет"))
-            .child(ui::muted("Заведите его, остальное можно дополнить в кабинете. Нужна связь с сервером.", cx))
-            .child(ui::field("Название", look::input(Input::new(&self.name), cx).id("new-name"), None, cx))
+            .child(ui::title(t!("Такого товара ещё нет")))
+            .child(ui::muted(t!("Заведите его, остальное можно дополнить в кабинете. Нужна связь с сервером."), cx))
+            .child(ui::field(t!("Название"), look::input(Input::new(&self.name), cx).id("new-name"), None, cx))
             .child(ui::field(
-                "Единица",
+                t!("Единица"),
                 ui::choice(
                     "new-unit",
-                    &UNITS,
+                    UNITS.iter().map(|(code, label)| (*code, kassa::i18n::unit(label))).collect(),
                     self.unit,
                     move |unit, _, cx| {
                         this.update(cx, |form, cx| {
@@ -1016,8 +1028,8 @@ impl Render for NewProductForm {
                 None,
                 cx,
             ))
-            .child(ui::field("Цена продажи, сум", look::input(Input::new(&self.price), cx).id("new-price"), None, cx))
-            .child(ui::field("Штрихкод", look::input(Input::new(&self.barcode), cx).id("new-barcode"), None, cx))
+            .child(ui::field(t!("Цена продажи, сум"), look::input(Input::new(&self.price), cx).id("new-price"), None, cx))
+            .child(ui::field(t!("Штрихкод"), look::input(Input::new(&self.barcode), cx).id("new-barcode"), None, cx))
             .child(ui::problem(&self.problem, cx))
             .child(
                 h_flex()
@@ -1025,12 +1037,12 @@ impl Render for NewProductForm {
                     .child(
                         Button::new("new-submit")
                             .primary()
-                            .label("Завести товар")
+                            .label(t!("Завести товар"))
                             .loading(busy)
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     )
-                    .child(Button::new("new-cancel").label("Отмена").disabled(busy).on_click(cx.listener(
+                    .child(Button::new("new-cancel").label(t!("Отмена")).disabled(busy).on_click(cx.listener(
                         |this, _, window, cx| {
                             window.close_dialog(cx);
                             this.receive.update(cx, |r, cx| r.focus_scan(window, cx)).ok();

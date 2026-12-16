@@ -50,6 +50,8 @@ pub enum Sent {
 struct Open {
     base: String,
     token: String,
+    /// Язык из рукопожатия (Accept-Language): по нему сервер отвечает на все запросы сокета.
+    language: &'static str,
     out: queue::UnboundedSender<String>,
 }
 
@@ -84,7 +86,8 @@ impl Link {
         self.restart.notify_one();
     }
 
-    /// Запрос по сокету, если он открыт для этого сервера и этой сессии.
+    /// Запрос по сокету, если он открыт для этого сервера, этой сессии и этого языка. Язык сменили:
+    /// запрос идёт по HTTP, а сокет открывается заново с новым Accept-Language.
     pub fn request(&self, base: &str, token: &str, method: &str, path: &str, body: Option<&Value>, wait: Duration) -> Sent {
         // Команды экрана выполняются в потоке tokio. Запрос будит задачу сокета, и tokio кладёт её
         // в очередь этого же потока; если поток просто ждёт ответа, задача стоит до таймаута.
@@ -106,6 +109,10 @@ impl Link {
             let Some(open) = open.as_ref().filter(|o| o.base == base && o.token == token && !token.is_empty()) else {
                 return Sent::NotSent;
             };
+            if open.language != crate::api::language() {
+                self.restart();
+                return Sent::NotSent;
+            }
             held(&self.pending).insert(id, answer);
             let text = json!({"type": "request", "id": id, "method": method, "path": path, "body": body}).to_string();
             if open.out.send(text).is_err() {
@@ -204,13 +211,16 @@ async fn session(server: &str, token: &str, on_event: &impl Fn(Event)) -> Result
     let headers = request.headers_mut();
     headers.insert("Authorization", format!("Token {token}").parse().map_err(|_| "токен")?);
     headers.insert("X-Kassa-Version", env!("CARGO_PKG_VERSION").parse().map_err(|_| "версия")?);
+    // Сервер берёт заголовки рукопожатия для всех запросов по сокету.
+    let language = crate::api::language();
+    headers.insert("Accept-Language", language.parse().map_err(|_| "язык")?);
     let (socket, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(request))
         .await
         .map_err(|_| "сервер не ответил")?
         .map_err(|e| e.to_string())?;
     let (mut write, mut read) = socket.split();
     let (out, mut outgoing) = queue::unbounded_channel::<String>();
-    *held(&link().open) = Some(Open { base: server.into(), token: token.into(), out });
+    *held(&link().open) = Some(Open { base: server.into(), token: token.into(), language, out });
     on_event(Event::Connected);
     let mut ping = tokio::time::interval(PING_EVERY);
     let mut heard = Instant::now();

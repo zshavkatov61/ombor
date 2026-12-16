@@ -7,6 +7,7 @@
 
 use crate::db::{Db, PRODUCT, Product, Res, check_qty, now, product, sql};
 use crate::num::{self, QTY};
+use crate::t;
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -78,7 +79,7 @@ impl Db {
             .query_row(&format!("{PRODUCT} WHERE p.id = ?"), [id], product)
             .optional()
             .map_err(sql)?
-            .ok_or_else(|| "Товар не найден, обновите данные".into())
+            .ok_or_else(|| t!("Товар не найден, обновите данные"))
     }
 
     pub fn draft(&self) -> Res<Draft> {
@@ -138,7 +139,7 @@ impl Db {
 
     /// Исправить количество в строке; 0 убирает строку.
     pub fn draft_set(&self, product_id: i64, qty: i64) -> Res<Draft> {
-        let uuid = self.draft_uuid()?.ok_or("Приход пуст")?;
+        let uuid = self.draft_uuid()?.ok_or_else(|| t!("Приход пуст"))?;
         if qty == 0 {
             self.conn.execute("DELETE FROM doc_lines WHERE doc = ? AND product = ?", params![uuid, product_id]).map_err(sql)?;
         } else {
@@ -163,11 +164,11 @@ impl Db {
 
     /// «Провести»: документ уходит в очередь, остаток на компьютере растёт сразу.
     pub fn draft_post(&mut self) -> Res<String> {
-        let uuid = self.draft_uuid()?.ok_or("Отсканируйте хотя бы один товар")?;
+        let uuid = self.draft_uuid()?.ok_or_else(|| t!("Отсканируйте хотя бы один товар"))?;
         let tx = self.conn.transaction().map_err(sql)?;
         let lines: i64 = tx.query_row("SELECT COUNT(*) FROM doc_lines WHERE doc = ?", [&uuid], |r| r.get(0)).map_err(sql)?;
         if lines == 0 {
-            return Err("Отсканируйте хотя бы один товар".into());
+            return Err(t!("Отсканируйте хотя бы один товар"));
         }
         tx.execute("UPDATE docs SET state = 'queued', posted_at = ? WHERE uuid = ?", params![now(), uuid]).map_err(sql)?;
         tx.execute(
@@ -274,7 +275,7 @@ impl Db {
     /// Непринятый приход снова становится черновиком: исправить и провести ещё раз.
     pub fn doc_reopen(&self, uuid: &str) -> Res<()> {
         if self.draft_uuid()?.is_some() {
-            return Err("Сначала проведите или очистите текущий приход".into());
+            return Err(t!("Сначала проведите или очистите текущий приход"));
         }
         let changed = self
             .conn
@@ -284,7 +285,7 @@ impl Db {
             )
             .map_err(sql)?;
         if changed == 0 {
-            return Err("Вернуть можно только приход, который сервер не принял".into());
+            return Err(t!("Вернуть можно только приход, который сервер не принял"));
         }
         Ok(())
     }

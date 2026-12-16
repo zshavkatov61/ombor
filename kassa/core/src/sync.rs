@@ -3,6 +3,7 @@
 
 use crate::api::{Api, Fail, encode};
 use crate::db::{Db, Res, now, receipt_json};
+use crate::t;
 use serde_json::{Value, json};
 use std::sync::{Mutex, MutexGuard};
 
@@ -32,11 +33,11 @@ pub fn login(db: &Mutex<Db>, server: &str, username: &str, password: &str, devic
     let text = |path: &str| answer.pointer(path).and_then(Value::as_str).unwrap_or_default().to_string();
     // Место, к которому привязан компьютер: магазин (касса) или склад.
     let place = if answer["place"].is_object() { "/place" } else { "/store" };
-    let store = answer.pointer(&format!("{place}/id")).and_then(Value::as_i64).ok_or("Сервер ответил непонятно")?;
+    let store = answer.pointer(&format!("{place}/id")).and_then(Value::as_i64).ok_or_else(|| t!("Сервер ответил непонятно"))?;
     let store = store.to_string();
     let known = db.text("store_id")?;
     if !known.is_empty() && (known != store || db.text("server")? != server) {
-        return Err(format!("Этот компьютер уже работает для «{}»", db.text("store")?));
+        return Err(t!("Этот компьютер уже работает для «{place}»", place = db.text("store")?));
     }
     db.set("server", &server)?;
     db.set("store_id", &store)?;
@@ -64,10 +65,10 @@ pub fn logout(db: &Mutex<Db>) -> Res<()> {
     {
         let db = lock(db);
         if db.current_shift()?.is_some() {
-            return Err("Сначала закройте смену".into());
+            return Err(t!("Сначала закройте смену"));
         }
         if db.unsent()?.0 > 0 || db.unsent_shifts()? > 0 {
-            return Err("Есть неотправленные чеки. Дождитесь связи с сервером".into());
+            return Err(t!("Есть неотправленные чеки. Дождитесь связи с сервером"));
         }
     }
     // Сервер забывает сессию кассы. Без связи выход всё равно происходит,
@@ -116,10 +117,10 @@ pub fn pending(db: &Db) -> Res<Pending> {
 pub fn change_server(db: &Mutex<Db>, server: &str, force: bool, reachable: impl Fn(&str) -> bool) -> Res<String> {
     let server = crate::api::check_server(server)?;
     if lock(db).text("server")? == server {
-        return Err("Касса уже работает с этим сервером".into());
+        return Err(t!("Касса уже работает с этим сервером"));
     }
     if !reachable(&server) {
-        return Err(format!("По адресу {server} сервер Ombor не отвечает. Проверьте адрес и связь"));
+        return Err(t!("По адресу {server} сервер Ombor не отвечает. Проверьте адрес и связь", server = server));
     }
     // Проверка, копия и удаление под одной блокировкой: продажа или обмен между ними
     // не попадут в удаление без согласия.
@@ -128,9 +129,9 @@ pub fn change_server(db: &Mutex<Db>, server: &str, force: bool, reachable: impl 
         let pending = pending(&db)?;
         if pending.lost() > 0 && !force {
             return Err(if pending.shift {
-                "Сначала закройте смену или отметьте, что её можно удалить".into()
+                t!("Сначала закройте смену или отметьте, что её можно удалить")
             } else {
-                "Есть неотправленные чеки или приходы. Дождитесь связи с сервером или отметьте их удаление".into()
+                t!("Есть неотправленные чеки или приходы. Дождитесь связи с сервером или отметьте их удаление")
             });
         }
         let token = db.text("token")?;
@@ -155,7 +156,7 @@ fn current<'a>(db: &'a Mutex<Db>, api: &Api) -> Result<MutexGuard<'a, Db>, Fail>
     let db = lock(db);
     let token = db.text("token").map_err(Fail::Refused)?;
     if token != api.token() {
-        return Err(Fail::Offline("Вход сменился во время обмена".into()));
+        return Err(Fail::Offline(t!("Вход сменился во время обмена")));
     }
     Ok(db)
 }

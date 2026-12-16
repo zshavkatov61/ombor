@@ -6,7 +6,7 @@ pub const QTY: u32 = 3;
 /// «1 250,5» -> 125050 при places = 2. Лишние знаки после запятой считаются ошибкой.
 pub fn parse(text: &str, places: u32) -> Result<i64, String> {
     let clean: String = text.chars().filter(|c| !c.is_whitespace()).map(|c| if c == ',' { '.' } else { c }).collect();
-    let bad = || format!("«{}»: нужно число", text.trim());
+    let bad = || crate::t!("«{text}»: нужно число", text = text.trim());
     let (negative, digits) = match clean.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, clean.as_str()),

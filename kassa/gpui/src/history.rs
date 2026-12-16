@@ -16,6 +16,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kassa::db::{Receipt, RefundLine};
+use kassa::{msg, t};
 
 /// Что можно вернуть по чеку: только продажу, где есть что возвращать.
 fn can_return(r: &Receipt) -> bool {
@@ -24,19 +25,22 @@ fn can_return(r: &Receipt) -> bool {
 
 /// «наличные 10 000, карта 5 000» или «0».
 fn paid(r: &Receipt) -> String {
-    let parts: Vec<String> = [(r.cash, "наличные"), (r.card, "карта")]
-        .into_iter()
-        .filter(|(amount, _)| *amount != 0)
-        .map(|(amount, way)| format!("{way} {}", num::money(amount)))
-        .collect();
+    let mut parts: Vec<String> = Vec::new();
+    if r.cash != 0 {
+        parts.push(t!("наличные {sum}", sum = num::money(r.cash)));
+    }
+    if r.card != 0 {
+        parts.push(t!("карта {sum}", sum = num::money(r.card)));
+    }
     if parts.is_empty() { "0".into() } else { parts.join(", ") }
 }
 
-/// Строки возврата из полей «Вернуть»: пустое поле — ноль. Ошибка: не число.
+/// Строки возврата из полей «Вернуть»: пустое поле — ноль. Ошибка (ключ перевода): не число.
 fn refund_lines(typed: &[(i64, String)]) -> Result<Vec<RefundLine>, &'static str> {
     let mut lines = Vec::new();
     for (pos, text) in typed {
-        let value = num::parse(if text.is_empty() { "0" } else { text }, num::QTY).ok_or("Проверьте количество для возврата")?;
+        let value =
+            num::parse(if text.is_empty() { "0" } else { text }, num::QTY).ok_or(msg!("Проверьте количество для возврата"))?;
         if value != 0 {
             lines.push(RefundLine { pos: *pos, qty: value });
         }
@@ -63,7 +67,7 @@ pub struct HistoryView {
 
 impl HistoryView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Номер чека"));
+        let search = cx.new(|cx| InputState::new(window, cx));
         let subs = vec![cx.subscribe_in(&search, window, |this, _, event: &InputEvent, window, cx| {
             if let InputEvent::Change = event {
                 let number = num::receipt_number(&this.search.read(cx).value());
@@ -180,7 +184,7 @@ impl HistoryView {
             self.fields.iter().map(|(pos, f)| (*pos, f.read(cx).value().trim().to_string())).collect();
         let lines = match refund_lines(&typed) {
             Ok(lines) => lines,
-            Err(problem) => return toast::fail(problem, cx),
+            Err(problem) => return toast::fail(kassa::i18n::t(problem), cx),
         };
         self.refunding = Some(to_card);
         cx.notify();
@@ -221,7 +225,7 @@ impl HistoryView {
             |this, result, _, cx| {
                 this.printing = false;
                 match result {
-                    Ok(()) => toast::show("Копия напечатана", cx),
+                    Ok(()) => toast::show(t!("Копия напечатана"), cx),
                     Err(problem) => toast::fail(problem, cx),
                 }
                 cx.notify();
@@ -234,9 +238,9 @@ impl HistoryView {
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.loaded && self.receipts.is_empty() {
             let text = if self.number.is_some() {
-                "Чека с таким номером нет на этой кассе"
+                t!("Чека с таким номером нет на этой кассе")
             } else {
-                "Чеков ещё не было"
+                t!("Чеков ещё не было")
             };
             return ui::blank(vec![text.into()], cx).into_any_element();
         }
@@ -248,7 +252,7 @@ impl HistoryView {
                 h_flex()
                     .id(("receipt", ix))
                     .role(Role::Row)
-                    .aria_label(format!("№{}", r.number))
+                    .aria_label(t!("№{number}", number = r.number))
                     .px_3()
                     .py_2()
                     .gap_3()
@@ -257,15 +261,15 @@ impl HistoryView {
                     .cursor_pointer()
                     .when(self.open == Some(ix), |el| el.bg(on))
                     .hover(|el| el.bg(hover))
-                    .child(div().w(px(70.)).flex_none().font_medium().child(format!("№{}", r.number)))
+                    .child(div().w(px(70.)).flex_none().font_medium().child(t!("№{number}", number = r.number)))
                     .child(div().w(px(100.)).flex_none().text_color(muted).child(num::time(&r.sold_at)))
                     .child(
                         h_flex()
                             .flex_1()
                             .min_w_0()
                             .gap_1()
-                            .when(ret, |el| el.child(ui::tag("Возврат", ui::Tint::Plain, cx)))
-                            .when(r.error.is_some(), |el| el.child(ui::tag("Не принят", ui::Tint::Bad, cx))),
+                            .when(ret, |el| el.child(ui::tag(t!("Возврат"), ui::Tint::Plain, cx)))
+                            .when(r.error.is_some(), |el| el.child(ui::tag(t!("Не принят"), ui::Tint::Bad, cx))),
                     )
                     .child(div().flex_none().text_right().child(format!("{}{}", if ret { "−" } else { "" }, num::money(r.total))))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -282,27 +286,27 @@ impl HistoryView {
         let (muted, danger) = (theme.muted_foreground, theme.danger);
         let refund = can_return(r);
         let server: AnyElement = if r.synced {
-            "чек принят".into_any_element()
+            t!("чек принят").into_any_element()
         } else if let Some(error) = &r.error {
-            div().text_color(danger).child(format!("не принят: {error}")).into_any_element()
+            div().text_color(danger).child(t!("не принят: {error}", error = error)).into_any_element()
         } else {
-            "ждёт отправки".into_any_element()
+            t!("ждёт отправки").into_any_element()
         };
         let facts = ui::dl(
             vec![
-                ("Время".into(), num::time(&r.sold_at).into_any_element()),
-                ("Кассир".into(), r.cashier.clone().into_any_element()),
-                ("Оплата".into(), paid(r).into_any_element()),
-                ("Сервер".into(), server),
+                (t!("Время").into(), num::time(&r.sold_at).into_any_element()),
+                (t!("Кассир").into(), r.cashier.clone().into_any_element()),
+                (t!("Оплата").into(), paid(r).into_any_element()),
+                (t!("Сервер").into(), server),
             ],
-            90.,
+            110.,
             cx,
         );
         let head = ui::head(cx)
-            .child(div().flex_1().child("Товар"))
-            .child(div().w(px(120.)).text_right().child("Количество"))
-            .child(div().w(px(110.)).text_right().child("Сумма"))
-            .when(refund, |el| el.child(div().w(px(100.)).text_right().child("Вернуть")));
+            .child(div().flex_1().child(t!("Товар")))
+            .child(div().w(px(120.)).text_right().child(t!("Количество")))
+            .child(div().w(px(110.)).text_right().child(t!("Сумма")))
+            .when(refund, |el| el.child(div().w(px(100.)).text_right().child(t!("Вернуть"))));
         let rows = r.items.iter().map(|item| {
             let field = self.fields.iter().find(|(pos, _)| *pos == item.pos).map(|(_, f)| f.clone());
             h_flex()
@@ -313,16 +317,18 @@ impl HistoryView {
                 .border_t_1()
                 .border_color(ui::row_rule(cx))
                 .child(v_flex().flex_1().min_w_0().child(item.name.clone()).when(refund && item.returnable < item.qty, |el| {
-                    el.child(div().text_xs().text_color(muted).child(format!("Осталось вернуть {}", num::qty(item.returnable))))
+                    el.child(
+                        div().text_xs().text_color(muted).child(t!("Осталось вернуть {qty}", qty = num::qty(item.returnable))),
+                    )
                 }))
-                .child(div().w(px(120.)).text_right().child(format!("{} {}", num::qty(item.qty), item.unit)))
+                .child(div().w(px(120.)).text_right().child(num::with_unit(item.qty, &item.unit)))
                 .child(div().w(px(110.)).text_right().child(num::money(item.total)))
                 .when_some(field.filter(|_| refund), |el, field| {
                     el.child(
                         div().w(px(100.)).child(
                             look::input(Input::new(&field), cx)
                                 .id(("return", item.pos as u64))
-                                .aria_label(format!("Вернуть: {}", item.name))
+                                .aria_label(t!("Вернуть: {name}", name = item.name))
                                 .disabled(item.returnable <= 0),
                         ),
                     )
@@ -335,7 +341,7 @@ impl HistoryView {
             .border_t_1()
             .border_color(ui::row_rule(cx))
             .font_semibold()
-            .child(div().flex_1().child("Итого"))
+            .child(div().flex_1().child(t!("Итого")))
             .child(div().w(px(110.)).text_right().child(num::money(r.total)))
             .when(refund, |el| el.child(div().w(px(100.))));
         let busy = self.refunding;
@@ -346,20 +352,20 @@ impl HistoryView {
             .when(refund, |el| {
                 el.child(
                     Button::new("refund-all")
-                        .label("Вернуть всё")
+                        .label(t!("Вернуть всё"))
                         .disabled(busy.is_some())
                         .on_click(cx.listener(|this, _, window, cx| this.fill_all(window, cx))),
                 )
                 .child(
                     Button::new("refund-cash")
-                        .label("Вернуть наличными")
+                        .label(t!("Вернуть наличными"))
                         .loading(busy == Some(false))
                         .disabled(busy.is_some())
                         .on_click(cx.listener(|this, _, window, cx| this.refund(false, window, cx))),
                 )
                 .child(
                     Button::new("refund-card")
-                        .label("Вернуть на карту")
+                        .label(t!("Вернуть на карту"))
                         .loading(busy == Some(true))
                         .disabled(busy.is_some())
                         .on_click(cx.listener(|this, _, window, cx| this.refund(true, window, cx))),
@@ -367,7 +373,7 @@ impl HistoryView {
             })
             .child(
                 Button::new("receipt-copy")
-                    .label("Напечатать копию")
+                    .label(t!("Напечатать копию"))
                     .loading(self.printing)
                     .disabled(self.printing)
                     .on_click(cx.listener(|this, _, window, cx| this.reprint(window, cx))),
@@ -375,7 +381,11 @@ impl HistoryView {
         Some(
             v_flex()
                 .gap_3()
-                .child(ui::title(format!("{} №{}", if r.kind == "sale" { "Чек" } else { "Возврат" }, r.number)))
+                .child(ui::title(if r.kind == "sale" {
+                    t!("Чек №{number}", number = r.number)
+                } else {
+                    t!("Возврат №{number}", number = r.number)
+                }))
                 .child(facts)
                 .child(v_flex().child(head).children(rows).child(total))
                 .child(buttons)
@@ -385,7 +395,8 @@ impl HistoryView {
 }
 
 impl Render for HistoryView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        ui::placeholder(&self.search, t!("Номер чека"), window, cx);
         let list = self.render_list(cx);
         let details = self.render_details(cx);
         h_flex()
@@ -396,7 +407,7 @@ impl Render for HistoryView {
             .items_start()
             .child(
                 ui::panel(v_flex().w(relative(0.42)).h_full().p_4().gap_3(), cx)
-                    .child(look::field(Input::new(&self.search).large().id("receipt-number").aria_label("Номер чека"), cx))
+                    .child(look::field(Input::new(&self.search).large().id("receipt-number").aria_label(t!("Номер чека")), cx))
                     .child(
                         div()
                             .id("receipts")

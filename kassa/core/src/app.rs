@@ -5,8 +5,9 @@
 
 use crate::db::{Cart, Db, Found, Product, Receipt, RefundLine, Res, Shift};
 use crate::fiscal::{FiscalDriver, NoFiscal};
+use crate::i18n::{self, Locale};
 use crate::sync::lock;
-use crate::{api, goods, link, num, printer, profile, receive, supply, sync, update};
+use crate::{api, goods, link, num, printer, profile, receive, supply, sync, t, update};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
@@ -95,6 +96,7 @@ impl Kassa {
     ) -> Result<Kassa, Box<dyn std::error::Error>> {
         std::fs::create_dir_all(dir)?;
         let db = Arc::new(Mutex::new(Db::open(&dir.join("kassa.db"))?));
+        i18n::set_locale(language(&lock(&db))?);
         let online = Arc::new(AtomicBool::new(false));
         let (wake, sleeping) = channel();
         let (update_wake, update_sleeping) = channel();
@@ -188,7 +190,7 @@ impl Kassa {
     /// Запрос, для которого нужна связь прямо сейчас. Ошибка остаётся разобранной:
     /// вызывающий может объяснить отсутствие связи по-своему.
     fn call(&self, request: impl FnOnce(&api::Api) -> Result<Value, api::Fail>) -> Result<Value, api::Fail> {
-        let api = sync::api(&self.db).map_err(api::Fail::Refused)?.ok_or_else(|| api::Fail::Refused("Войдите в кассу".into()))?;
+        let api = sync::api(&self.db).map_err(api::Fail::Refused)?.ok_or_else(|| api::Fail::Refused(t!("Войдите в кассу")))?;
         let answer = request(&api);
         self.online.store(!matches!(answer, Err(api::Fail::Offline(_))), Ordering::Relaxed);
         answer
@@ -299,7 +301,7 @@ impl Kassa {
             Ok(created) => {
                 let mut db = lock(&self.db);
                 db.save_catalog(std::slice::from_ref(&created), "")?;
-                let id = created["id"].as_i64().ok_or("Сервер ответил непонятно")?;
+                let id = created["id"].as_i64().ok_or_else(|| t!("Сервер ответил непонятно"))?;
                 Ok(Found { product: db.product_by_id(id)?, mark: String::new() })
             }
             Err(problem) => {
@@ -316,14 +318,14 @@ impl Kassa {
     }
 
     pub fn update_later(&self) -> Res<()> {
-        let version = held(&self.updates.found).as_ref().map(|u| u.version.clone()).ok_or("Обновлений нет")?;
+        let version = held(&self.updates.found).as_ref().map(|u| u.version.clone()).ok_or_else(|| t!("Обновлений нет"))?;
         update::postpone(&lock(&self.db), &version)
     }
 
     /// Скачивает и ставит обновление. На Windows установщик закрывает кассу и запускает новую версию;
     /// база с чеками и открытой сменой лежит отдельно от программы и не меняется.
     pub fn update_install(&self) -> Res<()> {
-        let update = held(&self.updates.found).clone().ok_or("Обновлений нет")?;
+        let update = held(&self.updates.found).clone().ok_or_else(|| t!("Обновлений нет"))?;
         {
             let mut progress = held(&self.updates.progress);
             if progress.is_some() {
@@ -350,11 +352,11 @@ impl Kassa {
             };
             let result = match &updates.updater {
                 Some(updater) => updater.install(&update, &mut on_chunk),
-                None => Err("обновления не ставятся".into()),
+                None => Err(t!("обновления не ставятся")),
             };
             if let Err(e) = result {
                 *held(&updates.progress) = None;
-                *held(&updates.error) = format!("Не удалось обновить кассу: {e}");
+                *held(&updates.error) = t!("Не удалось обновить кассу: {error}", error = e);
                 updates.screen.notify(Event::Update);
             }
         });
@@ -519,6 +521,25 @@ impl Kassa {
         Ok(json!({"adjustment": answer, "before": before, "after": after}))
     }
 
+    /// Язык кассы и всё для переключателя: {"locale": "uz", "locales": [{"code", "name"}],
+    /// "catalog": {"Русский текст": "перевод"}}. Каталог нужен экрану на Tauri (ui/i18n.js).
+    pub fn language(&self) -> Res<Value> {
+        let locale = i18n::locale();
+        let catalog: Value = serde_json::from_str(locale.catalog_json()).map_err(|e| e.to_string())?;
+        let locales: Vec<Value> = Locale::ALL.iter().map(|l| json!({"code": l.code(), "name": l.name()})).collect();
+        Ok(json!({"locale": locale.code(), "locales": locales, "catalog": catalog}))
+    }
+
+    /// Смена языка: хранится в настройках этого компьютера. Тексты кассы, чеки и отчёты сразу на
+    /// новом языке; сокет открывается заново, чтобы и сервер отвечал на нём (Accept-Language).
+    pub fn set_language(&self, code: &str) -> Res<Value> {
+        let locale = Locale::from_code(code).ok_or_else(|| t!("Неизвестный язык: {code}", code = code))?;
+        lock(&self.db).set("language", locale.code())?;
+        i18n::set_locale(locale);
+        link::link().restart();
+        self.language()
+    }
+
     pub fn printer_settings(&self) -> Res<Value> {
         Ok(json!({"settings": self.printer()?, "available": printer::available()}))
     }
@@ -530,6 +551,17 @@ impl Kassa {
     pub fn test_print(&self, settings: &printer::Settings) -> Res<()> {
         printer::send(settings, &printer::test_bytes(settings))
     }
+}
+
+/// Язык из настроек. При первом запуске — язык системы, если касса его знает, иначе русский;
+/// выбор сразу запоминается.
+pub fn language(db: &Db) -> Res<Locale> {
+    if let Some(locale) = Locale::from_code(&db.text("language")?) {
+        return Ok(locale);
+    }
+    let locale = i18n::system_locale().unwrap_or(Locale::Ru);
+    db.set("language", locale.code())?;
+    Ok(locale)
 }
 
 /// Спрашивает сервер о новой версии. Без связи оставляет то, что уже знает.
@@ -566,6 +598,9 @@ mod tests {
     fn started(name: &str, updater: Option<Box<dyn Updater>>) -> (Kassa, Receiver<Event>, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("kassa-app-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        // Язык всей кассы общий для проверок в этом процессе: русский, как в их ожиданиях.
+        std::fs::create_dir_all(&dir).unwrap();
+        Db::open(&dir.join("kassa.db")).unwrap().set("language", "ru").unwrap();
         let (tell, told) = channel();
         let kassa = Kassa::start(&dir, move |event| tell.send(event).unwrap_or_default(), updater).unwrap();
         (kassa, told, dir)
@@ -589,6 +624,16 @@ mod tests {
         assert_eq!(kassa.suppliers().unwrap_err(), "Войдите в кассу");
         assert!(kassa.search("рис").unwrap().is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn language_is_chosen_once_and_then_kept() {
+        let db = Db::memory().unwrap();
+        let first = language(&db).unwrap();
+        assert_eq!(first, i18n::system_locale().unwrap_or(Locale::Ru));
+        assert_eq!(db.text("language").unwrap(), first.code());
+        db.set("language", "uz-new").unwrap();
+        assert_eq!(language(&db).unwrap(), Locale::UzNew);
     }
 
     struct Broken;

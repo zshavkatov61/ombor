@@ -19,6 +19,8 @@ use gpui_kit::component::{ActiveTheme as _, StyledExt as _, WindowExt as _, h_fl
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kassa::app::Event;
+use kassa::i18n::{self, Locale};
+use kassa::{msg, t};
 use std::time::{Duration, Instant};
 
 actions!(kassa, [Home, Pay, Quit, ToggleFrameStats, PrintFrameStats]);
@@ -78,16 +80,21 @@ pub enum Tab {
     Docs,
 }
 
+/// Подписи вкладок — ключи перевода: на экране они на языке кассы (i18n::t).
 const STORE: [(Tab, &str); 6] = [
-    (Tab::Sale, "Касса"),
-    (Tab::Order, "Заказ со склада"),
-    (Tab::Supply, "Поставки"),
-    (Tab::Goods, "Товары"),
-    (Tab::History, "Чеки"),
-    (Tab::Settings, "Настройки"),
+    (Tab::Sale, msg!("Касса")),
+    (Tab::Order, msg!("Заказ со склада")),
+    (Tab::Supply, msg!("Поставки")),
+    (Tab::Goods, msg!("Товары")),
+    (Tab::History, msg!("Чеки")),
+    (Tab::Settings, msg!("Настройки")),
 ];
-const WAREHOUSE: [(Tab, &str); 4] =
-    [(Tab::Receive, "Приход"), (Tab::Goods, "Остатки"), (Tab::Docs, "Приходы"), (Tab::Settings, "Настройки")];
+const WAREHOUSE: [(Tab, &str); 4] = [
+    (Tab::Receive, msg!("Приход")),
+    (Tab::Goods, msg!("Остатки")),
+    (Tab::Docs, msg!("Приходы")),
+    (Tab::Settings, msg!("Настройки")),
+];
 
 fn tabs_of(warehouse: bool) -> &'static [(Tab, &'static str)] {
     if warehouse { &WAREHOUSE } else { &STORE }
@@ -167,6 +174,15 @@ pub fn server_changed(window: &mut Window, cx: &mut App) {
     }
 }
 
+/// Язык сменили (на входе или в настройках): касса уже говорит на новом, экраны рисуются заново
+/// на месте. Чек, заявка на склад, проверка поставки, черновик прихода и набранное в полях живут в
+/// экранах и не трогаются; вкладки меряются заново, списки настроек получают новые подписи.
+pub fn language_changed(window: &mut Window, cx: &mut App) {
+    if let Some(app) = get(cx) {
+        app.update(cx, |app, cx| app.relabel(window, cx));
+    }
+}
+
 type Then = Box<dyn FnOnce(&mut KassaApp, &mut Window, &mut Context<KassaApp>)>;
 
 pub struct TabSelected(pub Tab);
@@ -176,18 +192,24 @@ pub struct TabSelected(pub Tab);
 pub struct GlassTabs {
     warehouse: bool,
     selected: usize,
-    /// Ширина каждой вкладки по её тексту (считается при отрисовке).
+    /// Ширина каждой вкладки по её тексту (считается при отрисовке) и для какого языка и ширины
+    /// окна она посчитана: другой язык или узкое окно — ширины заново.
     widths: Vec<f32>,
+    measured: Option<(Locale, bool)>,
     center: Spring1D,
     width: Spring1D,
     placed: bool,
 }
 
 /// Полоса вкладок как .tabbar в glass.css: поля 4, между вкладками 2, вкладка 40 в высоту и
-/// по 16 слева и справа от текста.
+/// по 16 слева и справа от текста; в окне уже 1180 (и с длинными узбекскими подписями) — по 8,
+/// как @media (max-width: 1180px) в style.css, чтобы верхняя строка помещалась и в 1000.
 const TAB_PAD: f32 = 4.;
 const TAB_GAP: f32 = 2.;
 const TAB_H: f32 = 40.;
+const TAB_SIDE: f32 = 16.;
+const TAB_SIDE_NARROW: f32 = 8.;
+const NARROW: f32 = 1180.;
 
 impl EventEmitter<TabSelected> for GlassTabs {}
 
@@ -197,6 +219,7 @@ impl GlassTabs {
             warehouse: false,
             selected: 0,
             widths: Vec::new(),
+            measured: None,
             center: Spring1D::new(look::SMOOTH, 0.),
             width: Spring1D::new(look::BOUNCY, 0.),
             placed: false,
@@ -236,18 +259,25 @@ impl GlassTabs {
 impl Render for GlassTabs {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs = tabs_of(self.warehouse);
-        if self.widths.len() != tabs.len() {
-            // Ширина вкладки = ширина её текста шрифтом окна + поля.
+        let narrow = f32::from(window.viewport_size().width) < NARROW;
+        let measure = (i18n::locale(), narrow);
+        if self.widths.len() != tabs.len() || self.measured != Some(measure) {
+            // Ширина вкладки = ширина её текста шрифтом окна + поля. Язык сменили или окно стало
+            // уже: капля встаёт под новую ширину сразу, без пружины.
             let style = window.text_style();
             let size = style.font_size.to_pixels(window.rem_size());
+            let side = if narrow { TAB_SIDE_NARROW } else { TAB_SIDE };
             self.widths = tabs
                 .iter()
                 .map(|(_, label)| {
+                    let label = i18n::t(label);
                     let runs = [style.to_run(label.len())];
-                    let line = window.text_system().shape_line(SharedString::from(*label), size, &runs, None);
-                    (f32::from(line.width) + 32.).ceil()
+                    let line = window.text_system().shape_line(SharedString::from(label), size, &runs, None);
+                    (f32::from(line.width) + 2. * side).ceil()
                 })
                 .collect();
+            self.measured = Some(measure);
+            self.placed = false;
         }
         if !self.placed
             && let Some((c, w)) = self.geometry(self.selected)
@@ -299,10 +329,11 @@ impl Render for GlassTabs {
         let items = tabs.iter().enumerate().map(|(ix, (tab, label))| {
             let active = ix == self.selected;
             let tab = *tab;
+            let label = i18n::t(label);
             div()
                 .id(("tab", ix))
                 .role(Role::Tab)
-                .aria_label(*label)
+                .aria_label(label.clone())
                 .aria_selected(active)
                 .w(px(self.widths.get(ix).copied().unwrap_or(96.)))
                 .h(px(TAB_H))
@@ -320,7 +351,7 @@ impl Render for GlassTabs {
                     p.tab_on_ink
                 })
                 .when(!active, |el| el.hover(|el| el.bg(p.glass_hover)))
-                .child(*label)
+                .child(label)
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(TabSelected(tab))))
         });
 
@@ -632,6 +663,27 @@ impl KassaApp {
         );
     }
 
+    /// Все экраны заново на новом языке (language_changed).
+    fn relabel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabs.update(cx, |tabs, cx| {
+            tabs.measured = None;
+            cx.notify();
+        });
+        if let Some(login) = &self.login {
+            login.update(cx, |_, cx| cx.notify());
+        }
+        self.sale.update(cx, |_, cx| cx.notify());
+        self.order.update(cx, |_, cx| cx.notify());
+        self.supply.update(cx, |_, cx| cx.notify());
+        self.goods.update(cx, |_, cx| cx.notify());
+        self.history.update(cx, |_, cx| cx.notify());
+        self.settings.update(cx, |_, cx| cx.notify());
+        self.receive.update(cx, |_, cx| cx.notify());
+        self.docs.update(cx, |_, cx| cx.notify());
+        cx.notify();
+        window.refresh();
+    }
+
     pub fn draw_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let login = cx.new(|cx| LoginView::new(window, cx));
         cx.subscribe_in(&login, window, |this, _, _: &LoggedIn, window, cx| this.refresh(window, cx)).detach();
@@ -769,7 +821,7 @@ impl KassaApp {
             |this, result, window, cx| {
                 this.syncing = false;
                 match result {
-                    Ok(()) => toast::show("Данные обновлены", cx),
+                    Ok(()) => toast::show(t!("Данные обновлены"), cx),
                     Err(problem) => toast::fail(problem, cx),
                 }
                 this.refresh(window, cx);
@@ -801,7 +853,7 @@ impl KassaApp {
     fn who(&self, status: &Status, window: &Window, p: &look::Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let asking = cx.try_global::<profile::Asking>().is_some_and(|a| a.0);
         let name = status.cashier.clone();
-        let label = if name.is_empty() { "Профиль".to_string() } else { format!("{name}: профиль") };
+        let label = if name.is_empty() { t!("Профиль") } else { t!("{name}: профиль", name = name) };
         // Рамка фокуса только с клавиатуры (:focus-visible), снаружи на 2 px.
         let mut shadows = look::glass_shadows(Glass::Regular, p);
         if self.who_focus.is_focused(window) && window.last_input_was_keyboard() {
@@ -830,7 +882,7 @@ impl KassaApp {
             .when(asking, |el| el.opacity(0.6))
             .child(crate::ui::avatar(&name, 30.))
             .child(div().min_w_0().truncate().child(name))
-            .tooltip(|window, cx| Tooltip::new("Профиль: пароль и выход").build(window, cx))
+            .tooltip(|window, cx| Tooltip::new(t!("Профиль: пароль и выход")).build(window, cx))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 this.who_hovered = *hovered;
                 cx.notify();
@@ -902,7 +954,7 @@ impl KassaApp {
             .when(self.syncing, |el| el.opacity(0.6))
             .child(point)
             .child(text)
-            .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
+            .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 this.net_hovered = *hovered;
                 cx.notify();
@@ -920,7 +972,11 @@ pub const WAREHOUSE_ICON: &str = "kassa/warehouse.svg";
 fn place(status: &Status, p: &look::Palette) -> impl IntoElement {
     let warehouse = status.warehouse();
     let hint = [
-        if warehouse { format!("Склад «{}»", status.store) } else { format!("Магазин «{}»", status.store) },
+        if warehouse {
+            t!("Склад «{name}»", name = status.store)
+        } else {
+            t!("Магазин «{name}»", name = status.store)
+        },
         status.device.clone(),
     ]
     .into_iter()

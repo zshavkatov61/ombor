@@ -3,6 +3,7 @@
 
 use gpui_kit::*;
 use kassa::app::{Event, Kassa};
+use kassa::t;
 use serde::Deserialize;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -119,7 +120,7 @@ pub fn text<'de, D: serde::Deserializer<'de>>(value: D) -> Result<String, D::Err
 
 /// Ответ кассы (JSON) в тип экрана.
 pub fn typed<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, String> {
-    serde_json::from_value(value).map_err(|e| format!("Касса ответила непонятно: {e}"))
+    serde_json::from_value(value).map_err(|e| t!("Касса ответила непонятно: {error}", error = e))
 }
 
 /// Открытая смена, как её отдаёт касса (kassa::db::Shift).
@@ -200,7 +201,7 @@ impl Progress {
 
 impl Status {
     pub fn read(value: Value) -> Result<Status, String> {
-        serde_json::from_value(value).map_err(|e| format!("Касса ответила непонятно: {e}"))
+        serde_json::from_value(value).map_err(|e| t!("Касса ответила непонятно: {error}", error = e))
     }
 
     pub fn warehouse(&self) -> bool {
@@ -222,23 +223,30 @@ pub enum Net {
 
 /// Надпись и цвет кнопки связи, как в refresh() app.js.
 pub fn net(status: &Status) -> (Net, String) {
-    let (errors, unsent, what) = if status.warehouse() {
-        (status.refused_docs, status.queued_docs, "приходов")
-    } else {
-        (status.errors, status.unsent, "чеков")
-    };
+    let warehouse = status.warehouse();
+    let (errors, unsent) = if warehouse { (status.refused_docs, status.queued_docs) } else { (status.errors, status.unsent) };
     if errors > 0 {
-        return (Net::Bad, format!("Сервер не принял {what}: {errors}"));
+        let text = if warehouse {
+            t!("Сервер не принял приходов: {count}", count = errors)
+        } else {
+            t!("Сервер не принял чеков: {count}", count = errors)
+        };
+        return (Net::Bad, text);
     }
     if status.online {
-        return (Net::Good, if unsent > 0 { format!("Отправляю {what}: {unsent}") } else { "На связи".into() });
+        let text = match (unsent > 0, warehouse) {
+            (false, _) => t!("На связи"),
+            (true, true) => t!("Отправляю приходов: {count}", count = unsent),
+            (true, false) => t!("Отправляю чеков: {count}", count = unsent),
+        };
+        return (Net::Good, text);
     }
     let text = if unsent > 0 {
-        format!("Нет связи, ждут отправки: {unsent}")
-    } else if status.warehouse() {
-        "Нет связи, приход можно вести".into()
+        t!("Нет связи, ждут отправки: {count}", count = unsent)
+    } else if warehouse {
+        t!("Нет связи, приход можно вести")
     } else {
-        "Нет связи, касса работает".into()
+        t!("Нет связи, касса работает")
     };
     (Net::Off, text)
 }
@@ -252,11 +260,11 @@ pub fn sending(status: &Status) -> bool {
 }
 
 /// Подсказка к кнопке связи.
-pub fn net_hint(status: &Status) -> &'static str {
+pub fn net_hint(status: &Status) -> String {
     if status.channel == "ws" {
-        "Связь по WebSocket: сервер сам сообщает о переменах. Нажмите, чтобы обменяться сейчас"
+        t!("Связь по WebSocket: сервер сам сообщает о переменах. Нажмите, чтобы обменяться сейчас")
     } else {
-        "Связь по HTTP, запасной канал. Нажмите, чтобы обменяться сейчас"
+        t!("Связь по HTTP, запасной канал. Нажмите, чтобы обменяться сейчас")
     }
 }
 
@@ -301,6 +309,9 @@ mod tests {
         let store = Status { role: "warehouse".into(), online: false, ..Status::default() };
         assert_eq!(net(&store), (Net::Off, "Нет связи, приход можно вести".into()));
         assert_eq!(Status::read(json!({"logged_in": false, "shift": null})).unwrap().shift, None);
+        // Надпись связи — на языке кассы (каталоги kassa/i18n).
+        let english = kassa::i18n::with_locale(kassa::i18n::Locale::En, || net(&bad));
+        assert_eq!(english, (Net::Bad, "Receipts rejected by the server: 2".into()));
     }
 
     #[test]
