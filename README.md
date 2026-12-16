@@ -142,6 +142,16 @@ APPLE_SIGNING_IDENTITY=- TAURI_SIGNING_PRIVATE_KEY=$HOME/.tauri/ombor-kassa.key 
 #            и bundle/macos/Ombor Kassa.app (для zip: ditto -c -k --norsrc --keepParent "…/Ombor Kassa.app" app.zip)
 ```
 
+Если сборка DMG падает с «Finder got an error: AppleEvent timed out», программа уже собрана, а DMG можно
+сделать без оформления окна через Finder:
+
+```bash
+cd kassa/src-tauri/target/universal-apple-darwin/release/bundle
+mkdir -p /tmp/dmgsrc && ditto "macos/Ombor Kassa.app" "/tmp/dmgsrc/Ombor Kassa.app"
+sh dmg/bundle_dmg.sh --skip-jenkins --volname "Ombor Kassa" --volicon dmg/icon.icns --app-drop-link 480 170 \
+  --icon "Ombor Kassa.app" 180 170 --window-size 660 400 "dmg/Ombor Kassa_<версия>_universal.dmg" /tmp/dmgsrc
+```
+
 Первый запуск. На Mac программа не заверена Apple: после первой попытки открыть её нажмите
 «Системные настройки» → «Конфиденциальность и безопасность» → «Всё равно открыть». На Windows установщик
 без подписи: в окне «Windows защитила ваш компьютер» нажмите «Подробнее» → «Выполнить в любом случае».
