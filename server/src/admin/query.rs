@@ -407,6 +407,7 @@ pub fn grouped_choices(
     key: &str,
     filter: &str,
     group: &str,
+    suffix: &str,
 ) -> QueryResult<Vec<(String, String, String)>> {
     let Some(target) = model(key) else { return Ok(Vec::new()) };
     let ordering = match &target.admin {
@@ -418,17 +419,25 @@ pub fn grouped_choices(
     terms.push(format!("t.{} ASC", q(target.pk.column())));
     // filter и group заданы в реестре (не приходят из запроса), поэтому вставляются как есть.
     let sql = Sql::new(format!(
-        "SELECT t.{}::text AS pk, ({}) AS label, t.{}::text AS grp FROM {} t WHERE {filter} ORDER BY {}",
+        "SELECT t.{}::text AS pk, ({}) AS label, t.{}::text AS grp, {} AS suffix FROM {} t WHERE {filter} ORDER BY {}",
         q(target.pk.column()),
         repr_expr(target, "t"),
         q(group),
+        if suffix.is_empty() { "''" } else { suffix },
         q(target.table),
         terms.join(", ")
     ));
     let rows = sql.rows(conn)?;
     Ok(rows
         .into_iter()
-        .map(|row| (text_of(row.get("pk")), finish_repr(target, &text_of(row.get("label"))), text_of(row.get("grp"))))
+        .map(|row| {
+            let mut label = finish_repr(target, &text_of(row.get("label")));
+            let extra = text_of(row.get("suffix"));
+            if !extra.is_empty() {
+                label = format!("{label} ({extra})");
+            }
+            (text_of(row.get("pk")), label, text_of(row.get("grp")))
+        })
         .collect())
 }
 

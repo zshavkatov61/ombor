@@ -215,7 +215,7 @@ fn load_extras(
             }
             Kind::M2m { to, .. } if !raw_id => match model.admin().grouped.iter().find(|c| c.field == field.name) {
                 Some(spec) => {
-                    extras.grouped.insert(field.name, query::grouped_choices(conn, to, spec.filter, spec.group)?);
+                    extras.grouped.insert(field.name, query::grouped_choices(conn, to, spec.filter, spec.group, spec.suffix)?);
                 }
                 None => {
                     extras.options.insert(field.name, query::choices(conn, to)?);

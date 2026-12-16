@@ -457,6 +457,9 @@ pub struct Grouped {
     pub field: &'static str,
     /// Как называть варианты в заголовках списков: «Доступные склады», «Выбранные склады».
     pub title: &'static str,
+    /// SQL (алиас t) того, что дописывается к названию варианта в скобках: например, компания,
+    /// чтобы одинаковые названия складов разных компаний различались. Пусто — ничего.
+    pub suffix: &'static str,
     pub filter: &'static str,
     pub group: &'static str,
 }
@@ -854,7 +857,13 @@ static LOCATION: Model = Model {
         search_fields: &["name", "company__name"],
         raw_id_fields: &["company"],
         // Склады своей компании двумя списками, как связи в Django: номера через запятую путали.
-        grouped: &[Grouped { field: "warehouses", title: "склады", filter: "t.kind = 'warehouse'", group: "company_id" }],
+        grouped: &[Grouped {
+            field: "warehouses",
+            title: "склады",
+            suffix: "(SELECT x_c.name FROM companies_company x_c WHERE x_c.id = t.company_id)",
+            filter: "t.kind = 'warehouse'",
+            group: "company_id",
+        }],
         ..ADMIN
     }),
     extra: false,

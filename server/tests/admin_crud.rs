@@ -802,3 +802,17 @@ async fn linking_warehouse_tells_the_store_kassa() {
         .unwrap();
     assert_eq!(linked, vec![w.wh1.id, w.wh2.id]);
 }
+
+/// В двух списках «Подключённых складов» у склада видна его компания: одинаковые названия
+/// складов разных компаний не путаются.
+#[tokio::test]
+async fn warehouse_choices_show_their_company() {
+    let w = make_world();
+    let browser = root().await;
+    let page = browser.get(&format!("/admin/companies/location/{}/change/", w.shop1.id)).await;
+    let option = format!(
+        "<option value=\"{}\" data-group=\"{}\" selected>{} ({})</option>",
+        w.wh1.id, w.company.id, w.wh1.name, w.company.name
+    );
+    assert!(page.has(&option), "{}", page.body);
+}
