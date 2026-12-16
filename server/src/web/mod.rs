@@ -364,6 +364,18 @@ impl Web {
         Ok(())
     }
 
+    /// После [`rekey`]: браузер получает новый ключ сессии, остаток запроса идёт с новыми данными.
+    /// Атрибуты cookie те же, что при входе.
+    pub fn use_key(&mut self, key: String, data: SessionData) {
+        let secure = self.secure_flag();
+        self.set_cookies.push(format!(
+            "{SESSION_COOKIE}={key}; Path=/; Max-Age={}; HttpOnly; SameSite=Lax{secure}",
+            SESSION_AGE.num_seconds()
+        ));
+        self.session_key = Some(key);
+        self.session = data;
+    }
+
     /// Выход: сессия удаляется вместе с записью о ней.
     pub async fn logout(&mut self) -> AppResult<()> {
         if let Some(key) = self.session_key.take() {
@@ -494,6 +506,26 @@ pub fn end_sessions(conn: &mut PgConnection, keys: &[String]) -> QueryResult<usi
     }
     diesel::delete(users_websession::table.filter(users_websession::session_id.eq_any(keys))).execute(conn)?;
     diesel::delete(django_session::table.filter(django_session::session_key.eq_any(keys))).execute(conn)
+}
+
+/// cycle_key() Django в транзакции вызывающего: те же данные сессии под новым ключом, старый
+/// ключ больше не действует (копия cookie, снятая раньше, его не переживёт). Запись о сессии
+/// кабинета переезжает на новый ключ, поэтому время входа на странице «Сессии» остаётся.
+/// Браузеру новый ключ отдаёт [`Web::use_key`].
+pub fn rekey(conn: &mut PgConnection, old: &str, new: &str, data: &SessionData) -> AppResult<()> {
+    let raw = serde_json::to_string(data).map_err(|e| AppError::Internal(e.into()))?;
+    diesel::insert_into(django_session::table)
+        .values((
+            django_session::session_key.eq(new),
+            django_session::session_data.eq(&raw),
+            django_session::expire_date.eq(time::now() + SESSION_AGE),
+        ))
+        .execute(conn)?;
+    diesel::update(users_websession::table.filter(users_websession::session_id.eq(old)))
+        .set(users_websession::session_id.eq(new))
+        .execute(conn)?;
+    diesel::delete(django_session::table.filter(django_session::session_key.eq(old))).execute(conn)?;
+    Ok(())
 }
 
 /// Все сессии кабинета пользователя (смена пароля, отключение входа).

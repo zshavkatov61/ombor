@@ -14,6 +14,8 @@ pub const URLS: &[(&str, &str)] = &[
     ("lookup", "/lookup/"),
     ("products", "/products/"),
     ("products_new", "/products/new/"),
+    ("products_excel", "/products/excel/"),
+    ("products_import", "/products/import/"),
     ("products_edit", "/products/{pk}/"),
     ("receipts", "/receipts/"),
     ("receipts_new", "/receipts/new/"),
@@ -37,6 +39,7 @@ pub const URLS: &[(&str, &str)] = &[
     ("sessions", "/sessions/"),
     ("sessions_end", "/sessions/{kind}/{pk}/end/"),
     ("sessions_others", "/sessions/end-others/"),
+    ("profile", "/profile/"),
 ];
 
 /// Допустимые виды в адресе (re_path в Django).

@@ -23,7 +23,7 @@ h1 { font-size: var(--text-display-s); }
 .count { background: var(--color-accent); color: var(--color-accent-ink); border-radius: var(--radius-pill); padding: 0 var(--space-xs); font-size: var(--text-xs); line-height: 20px; }
 .who { margin-top: auto; padding: var(--space-sm) var(--space-xs) 0; border-top: 1px solid var(--color-rule); display: grid; gap: var(--space-2xs); }
 .who strong { font-weight: 600; overflow-wrap: anywhere; }
-.who-links { display: flex; gap: var(--space-md); align-items: center; }
+.who-links { display: flex; flex-wrap: wrap; gap: var(--space-2xs) var(--space-md); align-items: center; }
 .who-links a { color: var(--color-ink-2); text-decoration-thickness: 1px; text-underline-offset: 0.16em; }
 .who-links a[aria-current] { color: var(--color-ink); font-weight: 600; }
 .main { padding: var(--space-lg) var(--space-xl) var(--space-2xl); min-width: 0; }

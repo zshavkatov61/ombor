@@ -1,0 +1,175 @@
+//! Профиль вошедшего: окно по щелчку на имени в верхней строке.
+//!
+//! На связи всё берётся с сервера (GET profile). Без связи окно показывает то, что программа
+//! запомнила при входе, и честно говорит, что это данные с прошлого входа. Пароль меняет только
+//! сервер (POST password): старый и новый пароль уходят этим запросом и нигде не сохраняются.
+
+use crate::api::Fail;
+use crate::db::{Db, Res};
+use serde_json::{Value, json};
+
+pub const OFFLINE_NOTE: &str = "Нет связи: данные с прошлого входа";
+const REFUSED_NOTE: &str = "Сервер не прислал профиль: данные с прошлого входа";
+/// Смену пароля проверяет сервер, без связи её не сделать.
+pub const PASSWORD_OFFLINE: &str = "Нет связи с сервером: пароль меняется только на связи";
+
+/// Как назвать вошедшего, так же, как сервер: «Кассир» или «Менеджер» в магазине,
+/// «Сотрудник склада» или «Менеджер» на складе.
+pub fn role_label(role: &str, manager: bool) -> &'static str {
+    match (role, manager) {
+        (_, true) => "Менеджер",
+        ("warehouse", false) => "Сотрудник склада",
+        _ => "Кассир",
+    }
+}
+
+/// Что программа запомнила при входе.
+#[derive(Debug, Default, PartialEq)]
+pub struct Local {
+    pub name: String,
+    pub role: String,
+    pub manager: bool,
+    pub place: String,
+    pub company: String,
+    pub device: String,
+    pub server: String,
+}
+
+impl Local {
+    pub fn read(db: &Db) -> Res<Local> {
+        Ok(Local {
+            name: db.text("cashier")?,
+            // Старые входы без роли были кассами.
+            role: if db.text("role")? == "warehouse" { "warehouse".into() } else { "store".into() },
+            manager: crate::sync::is_manager(db)?,
+            place: db.text("store")?,
+            company: db.text("company")?,
+            device: db.text("device")?,
+            server: db.text("server")?,
+        })
+    }
+
+    fn json(&self, note: &str) -> Value {
+        json!({
+            "online": false, "note": note,
+            "name": self.name, "username": "", "role": self.role, "role_label": role_label(&self.role, self.manager),
+            "manager": self.manager, "place": self.place, "place_kind": self.role, "company": self.company,
+            "device": self.device, "server": self.server, "logged_in_at": null, "last_login": null,
+        })
+    }
+}
+
+/// Профиль для окна. Сервер ответил — его данные и адрес сервера; нет связи или сервер профиль
+/// не отдал (например, старый сервер) — запомненное при входе с пометкой. Завершённая сессия —
+/// ошибка: обмен сам вернёт программу на вход.
+pub fn shown(local: &Local, answer: Result<Value, Fail>) -> Res<Value> {
+    match answer {
+        Ok(mut fresh) if fresh.is_object() => {
+            fresh["online"] = true.into();
+            fresh["note"] = "".into();
+            fresh["server"] = local.server.clone().into();
+            Ok(fresh)
+        }
+        Ok(_) | Err(Fail::Refused(_)) => Ok(local.json(REFUSED_NOTE)),
+        Err(Fail::Offline(_)) => Ok(local.json(OFFLINE_NOTE)),
+        Err(Fail::Denied(reason)) => Err(reason),
+    }
+}
+
+/// Тело смены пароля. Живёт, только пока идёт запрос.
+pub fn password_body(old: &str, new: &str) -> Value {
+    json!({"old_password": old, "new_password": new})
+}
+
+/// Ошибка смены пароля для окна: тексты сервера как есть, без связи объясняем, почему нельзя.
+pub fn password_fail(problem: Fail) -> String {
+    match problem {
+        Fail::Offline(_) => PASSWORD_OFFLINE.into(),
+        other => other.text(),
+    }
+}
+
+/// Что сказать после смены: ответ сервера, а если он пустой, то своими словами.
+pub fn changed(answer: &Value) -> String {
+    answer["detail"].as_str().filter(|text| !text.is_empty()).unwrap_or("Пароль изменён.").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn remembered() -> Local {
+        let db = Db::memory().unwrap();
+        for (key, value) in [
+            ("cashier", "Анна"),
+            ("role", "store"),
+            ("manager", ""),
+            ("store", "Магазин Чиланзар"),
+            ("company", "ООО Омбор"),
+            ("device", "Касса 1"),
+            ("server", "https://ombor.uz"),
+        ] {
+            db.set(key, value).unwrap();
+        }
+        Local::read(&db).unwrap()
+    }
+
+    #[test]
+    fn roles_are_named_like_on_the_server() {
+        assert_eq!(role_label("store", false), "Кассир");
+        assert_eq!(role_label("store", true), "Менеджер");
+        assert_eq!(role_label("warehouse", false), "Сотрудник склада");
+        assert_eq!(role_label("warehouse", true), "Менеджер");
+        // Вход до того, как программа узнала роль, был кассой.
+        let db = Db::memory().unwrap();
+        assert_eq!(Local::read(&db).unwrap().role, "store");
+    }
+
+    #[test]
+    fn online_profile_comes_from_the_server() {
+        let local = remembered();
+        let server = json!({"name": "Анна Каримова", "username": "anna", "role_label": "Менеджер", "manager": true, "logged_in_at": "2026-12-16T05:00:00+00:00"});
+        let profile = shown(&local, Ok(server)).unwrap();
+        assert_eq!(
+            (&profile["online"], &profile["note"], &profile["server"]),
+            (&json!(true), &json!(""), &json!("https://ombor.uz"))
+        );
+        assert_eq!(
+            (&profile["name"], &profile["role_label"], &profile["manager"]),
+            (&json!("Анна Каримова"), &json!("Менеджер"), &json!(true))
+        );
+    }
+
+    #[test]
+    fn offline_profile_is_what_the_login_remembered() {
+        let local = remembered();
+        let profile = shown(&local, Err(Fail::Offline("Нет связи с сервером (timeout)".into()))).unwrap();
+        assert_eq!(
+            profile,
+            json!({
+                "online": false, "note": OFFLINE_NOTE, "name": "Анна", "username": "", "role": "store", "role_label": "Кассир",
+                "manager": false, "place": "Магазин Чиланзар", "place_kind": "store", "company": "ООО Омбор", "device": "Касса 1",
+                "server": "https://ombor.uz", "logged_in_at": null, "last_login": null,
+            })
+        );
+        // Старый сервер без профиля: тоже запомненное, но с другой пометкой.
+        let old = shown(&local, Err(Fail::Refused("Нет такого адреса".into()))).unwrap();
+        assert_eq!((&old["online"], &old["note"]), (&json!(false), &json!(REFUSED_NOTE)));
+        assert_eq!(shown(&local, Ok(json!(null))).unwrap()["note"], REFUSED_NOTE);
+        // Сессию завершили: это ошибка, а не профиль.
+        assert_eq!(
+            shown(&local, Err(Fail::Denied("Сессия кассы завершена. Войдите заново".into()))),
+            Err("Сессия кассы завершена. Войдите заново".into())
+        );
+    }
+
+    #[test]
+    fn password_change_needs_the_server() {
+        assert_eq!(password_body("old 1", " new "), json!({"old_password": "old 1", "new_password": " new "}));
+        assert_eq!(password_fail(Fail::Offline("Связь прервалась, сервер мог не получить запрос".into())), PASSWORD_OFFLINE);
+        let refused = "Ваш старый пароль введен неправильно. Пожалуйста, введите его снова";
+        assert_eq!(password_fail(Fail::Refused(refused.into())), refused);
+        assert_eq!(changed(&json!({"detail": "Пароль изменён."})), "Пароль изменён.");
+        assert_eq!(changed(&json!({})), "Пароль изменён.");
+    }
+}

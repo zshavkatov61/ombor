@@ -7,6 +7,7 @@ pub mod goods;
 pub mod link;
 pub mod num;
 pub mod printer;
+pub mod profile;
 pub mod receive;
 pub mod supply;
 pub mod sync;
@@ -275,6 +276,27 @@ fn logout(app: App) -> Res<()> {
     sync::logout(&app.db)?;
     link::link().restart();
     Ok(())
+}
+
+/// Кто вошёл: с сервера, а без связи то, что программа запомнила при входе.
+#[tauri::command(async)]
+fn profile(app: App) -> Res<Value> {
+    let local = profile::Local::read(&lock(&app.db))?;
+    // Связи нет: окно открывается сразу, а не после таймаута запроса.
+    let answer = if app.online.load(Ordering::Relaxed) {
+        app.call(|api| api.get("profile"))
+    } else {
+        Err(api::Fail::Offline(String::new()))
+    };
+    profile::shown(&local, answer)
+}
+
+/// Смена своего пароля. Нужна связь: проверяет и меняет пароль сервер, остальные сессии этого
+/// входа он завершает, эта остаётся. Пароли уходят этим запросом и нигде не сохраняются.
+#[tauri::command(async)]
+fn change_password(app: App, old: String, new: String) -> Res<String> {
+    let answer = app.call(|api| api.post("password", &profile::password_body(&old, &new))).map_err(profile::password_fail)?;
+    Ok(profile::changed(&answer))
 }
 
 #[tauri::command(async)]
@@ -558,6 +580,8 @@ pub fn commands<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         status,
         login,
         logout,
+        profile,
+        change_password,
         sync_now,
         search,
         scan,

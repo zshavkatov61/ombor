@@ -1,0 +1,26 @@
+{% extends "cabinet/base.html" %}{% block title %}Загрузка товаров из Excel{% endblock %}
+{% block content %}
+<div class="head"><h1>Загрузка товаров из Excel</h1><div class="actions"><a class="btn" href="{{ url('products_excel') }}">Скачать текущий список</a></div></div>
+<div class="cols">
+<form class="form" method="post" enctype="multipart/form-data"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}">
+  {% if problem %}<p class="note error" role="alert" style="margin:0">{{ problem }}</p>{% endif %}
+  <div class="field"><label for="id_file">Файл</label><input type="file" name="file" accept=".xlsx,.csv" required aria-describedby="id_file_helptext" id="id_file"><span class="help" id="id_file_helptext">Excel (.xlsx) или CSV, до 5 МБ и {{ max_rows }} строк.</span></div>
+  <div class="actions"><button class="btn primary" type="submit">Загрузить</button><a class="btn" href="{{ url('products') }}">Отмена</a></div>
+</form>
+<section><h2>Как подготовить файл</h2><ul class="steps" style="margin-top:var(--space-sm)">
+  <li>Проще всего начать с <a href="{{ url('products_excel') }}">текущего списка товаров</a>: поправить в нём цены и названия, дописать новые товары внизу и загрузить файл обратно.</li>
+  <li>Подойдёт и своя таблица. В первой строке — названия столбцов, как в выгрузке; обязателен только столбец «Название», порядок любой, лишние столбцы не читаются.</li>
+  <li>Строка с «Кодом» из выгрузки меняет тот же товар. Без кода товар ищется по артикулу, затем по штрихкоду, а если не нашёлся, создаётся новый.</li>
+  <li>Пустая ячейка оставляет у товара прежнее значение. Штрихкоды пишутся через запятую. Единица: {{ units }}. НДС: «Без НДС» или «12%». «Маркированный» и «Продаётся»: да или нет.</li>
+  <li>Если хоть в одной строке ошибка, не сохранится ничего, а ниже появится список строк, которые надо исправить.</li>
+  <li>Остатки при загрузке не меняются, товары не удаляются. Начальный остаток вносится документом <a href="{{ url('receipts_new') }}">«Приход»</a>.</li>
+</ul></section>
+</div>
+{% if errors %}<section class="section">
+  <h2>Ошибки в файле{% if file %} «{{ file }}»{% endif %}</h2>
+  <p class="note error" role="alert" style="margin-top:var(--space-sm)">Ничего не сохранено. Исправьте эти строки и загрузите файл ещё раз.</p>
+  <div class="scroll"><table><thead><tr><th>Строка</th><th>Столбец</th><th>Что не так</th></tr></thead>
+  <tbody>{% for e in errors %}<tr><td class="nowrap">Строка {{ e.row }}</td><td>{{ e.column }}</td><td>{{ e.text }}</td></tr>{% endfor %}</tbody></table></div>
+  {% if hidden %}<p class="muted" style="margin-top:var(--space-sm)">И ещё ошибок: {{ hidden }}.</p>{% endif %}
+</section>{% endif %}
+{% endblock %}

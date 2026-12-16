@@ -19,7 +19,7 @@ use super::auth::{self, NOT_AUTHENTICATED, Session};
 use super::{Action, Call, Context, Reply, Route, drf};
 use crate::app::AppState;
 use crate::auth::limits;
-use crate::domain::{py, sales, sessions, stock};
+use crate::domain::{profile, py, sales, sessions, stock};
 use crate::error::{AppError, AppResult};
 use crate::models::{
     Adjustment, AdjustmentItem, Company, Device, KassaRelease, Location, Product, Receipt, Transfer, TransferItem, User,
@@ -97,6 +97,9 @@ fn run(conn: &mut PgConnection, context: &Context, call: &Call) -> AppResult<Rep
         Route::Adjustments if method == "GET" => list_adjustments(conn, session),
         // POST dispatch отдаёт асинхронному adjust(): пароль менеджера считается без соединения.
         Route::Adjustments => Err(AppError::Internal(anyhow::anyhow!("изменение остатка мимо dispatch"))),
+        Route::Profile => Ok(profile_view(session)),
+        // POST dispatch отдаёт асинхронному change_password(): пароли считаются без соединения.
+        Route::Password => Err(AppError::Internal(anyhow::anyhow!("смена пароля мимо dispatch"))),
         Route::Login | Route::KassaUpdate => Err(AppError::Internal(anyhow::anyhow!("открытый адрес с сессией"))),
     }
 }
@@ -1153,9 +1156,129 @@ fn make_adjustment(conn: &mut PgConnection, session: &Session, order: &Order, ap
     }
 }
 
+// --- Профиль и смена пароля -------------------------------------------------------
+
+/// Кто вошёл в программу. Всё уже прочитано при проверке токена: запросов к базе больше нет.
+fn profile_view(session: &Session) -> Reply {
+    let (user, place) = (&session.user, &session.location);
+    Reply::ok(json!({
+        "name": user.name,
+        "username": user.username,
+        "role": user.role,
+        "role_label": profile::role_label(user, Some(place)),
+        "manager": stock::is_manager_of(user, place),
+        "place": place.name,
+        "place_kind": place.kind,
+        "company": session.company.name,
+        "device": session.device.name,
+        // Вход этой сессии программы; last_login — последний вход в кабинет.
+        "logged_in_at": time::isoformat(session.token.created_at),
+        "last_login": user.last_login.map(time::isoformat),
+    }))
+}
+
+/// Старый и новый пароль из запроса. Debug нарочно нет: пароли не должны попасть ни в какой вывод.
+struct NewPassword {
+    old: String,
+    new: String,
+}
+
+/// Отказ смены пароля: одним текстом все проблемы, как их покажет окно программы.
+fn password_refused(problems: &[String]) -> Reply {
+    Reply::json(StatusCode::BAD_REQUEST, json!({"detail": problems.join(" ")}))
+}
+
+/// Смена своего пароля из программы. Старый пароль проверяется и новый хэш считается без
+/// соединения с базой, как при входе; неверный старый пароль считается неудачным входом.
+/// Остальные сессии программы и кабинета завершаются, эта сессия остаётся.
+pub async fn change_password(state: &AppState, context: &Context, call: Call) -> Reply {
+    reply_of(password_changed(state, context, call).await)
+}
+
+async fn password_changed(state: &AppState, context: &Context, call: Call) -> AppResult<Reply> {
+    let ip = crate::auth::client_ip(&call.headers, call.peer);
+    // Тело и его место в бюджете памяти отпускаются вместе с call в конце первой части.
+    let (session, NewPassword { old, new }) = state.db.run(move |conn| read_new_password(conn, &call)).await?;
+    let username = session.user.username.clone();
+    if context.limits.is_blocked(&ip, &username) {
+        return Ok(Reply::error(StatusCode::TOO_MANY_REQUESTS, limits::MESSAGE));
+    }
+    let mut problems = Vec::new();
+    if old.is_empty() {
+        problems.push("Введите старый пароль.".to_string());
+    } else {
+        let encoded = session.user.password.clone();
+        // Длиннее предела пароль не совпадёт: считать его незачем, но попытка засчитывается.
+        let right = old.chars().count() <= profile::MAX_PASSWORD
+            && crate::auth::hashing(move || crate::auth::password::verify(&old, &encoded)).await?;
+        if right {
+            context.limits.reset(&ip, &username);
+        } else {
+            context.limits.note_failure(&ip, &username);
+            problems.push(profile::WRONG_OLD.to_string());
+        }
+    }
+    problems.extend(new_password_problems(&new, &username));
+    if !problems.is_empty() {
+        return Ok(password_refused(&problems));
+    }
+    let fresh = crate::auth::hashing(move || crate::auth::password::make(&new)).await?;
+    let token = session.token.id;
+    let saved = state.db.run(move |conn| profile::save_password(conn, &session.user, &fresh, profile::Keep::App(token))).await?;
+    Ok(match saved {
+        Some(_) => Reply::ok(json!({"detail": "Пароль изменён."})),
+        None => password_refused(&[profile::WRONG_OLD.to_string()]),
+    })
+}
+
+/// Новый пароль: обязателен, без ноль-байта и не длиннее предела, затем валидаторы с логином
+/// (validate_password(password, user) у PasswordChangeForm).
+fn new_password_problems(password: &str, username: &str) -> Vec<String> {
+    if password.is_empty() {
+        return vec!["Введите новый пароль.".into()];
+    }
+    if password.chars().count() > profile::MAX_PASSWORD {
+        return vec![format!("Новый пароль слишком длинный: не больше {} символов.", profile::MAX_PASSWORD)];
+    }
+    let mut problems = Vec::new();
+    if password.contains('\0') {
+        problems.push(format!("{}.", crate::cabinet::forms::NULL_CHARACTER));
+    }
+    problems.extend(crate::auth::validators::validate(password, Some(username)));
+    problems
+}
+
+/// Первая часть: вход по токену и поля запроса.
+fn read_new_password(conn: &mut PgConnection, call: &Call) -> AppResult<(Session, NewPassword)> {
+    let Some(session) = auth::authenticate(conn, &call.headers, call.peer)? else {
+        return Err(AppError::Unauthorized(NOT_AUTHENTICATED.into()));
+    };
+    let data = body(call)?;
+    // Пароль берётся как есть, без strip(): пробелы по краям — часть пароля, как в формах Django.
+    let field = |key: &str| match py::get(&data, key) {
+        Value::String(text) => text.clone(),
+        _ => String::new(),
+    };
+    let passwords = NewPassword { old: field("old_password"), new: field("new_password") };
+    Ok((session, passwords))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_passwords_are_checked_with_the_login() {
+        assert_eq!(new_password_problems("", "magazin1"), ["Введите новый пароль."]);
+        assert_eq!(new_password_problems("magazin1x", "magazin1"), ["Введённый пароль слишком похож на Имя пользователя."]);
+        assert_eq!(
+            new_password_problems("12345678", "magazin1"),
+            ["Введённый пароль слишком широко распространён.", "Введённый пароль состоит только из цифр."]
+        );
+        assert_eq!(new_password_problems("Ахмад\x001234", "magazin1"), ["Данные содержат запрещённый символ: ноль-байт."]);
+        assert!(new_password_problems(&"x".repeat(profile::MAX_PASSWORD + 1), "magazin1")[0].contains("слишком длинный"));
+        assert!(new_password_problems("Ахмад1234", "magazin1").is_empty());
+    }
 
     #[test]
     fn versions_compare_as_python_int_tuples() {

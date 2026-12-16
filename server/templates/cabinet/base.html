@@ -24,7 +24,7 @@
     <div class="who">
       <strong>{% if user.location %}{{ user.location }}{% else %}{{ user.company }}{% endif %}</strong>
       <span class="muted">{{ user.role_label }}, {{ user.display_name }}</span>
-      <div class="who-links"><a href="{{ url('sessions') }}"{% if request.url_name == "sessions" %} aria-current="page"{% endif %}>Сессии</a><form method="post" action="{{ url('logout') }}"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}"><button class="link" type="submit">Выйти</button></form></div>
+      <div class="who-links"><a href="{{ url('profile') }}"{% if request.url_name == "profile" %} aria-current="page"{% endif %}>Профиль</a><a href="{{ url('sessions') }}"{% if request.url_name == "sessions" %} aria-current="page"{% endif %}>Сессии</a><form method="post" action="{{ url('logout') }}"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}"><button class="link" type="submit">Выйти</button></form></div>
     </div>
   </header>
   <main class="main">

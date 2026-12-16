@@ -1295,6 +1295,87 @@ async function drawHistory(selected) {
   load().catch(fail);
 }
 
+// --- Профиль ---
+
+/** Выход из программы (настройки и «Профиль»). Касса не выпустит с открытой сменой или неотправленными чеками. */
+async function logOut() {
+  await invoke("logout");
+  if (dialog.open) dialog.close();
+  await refresh();
+}
+
+/**
+ * «Профиль» по щелчку на имени вверху: кто вошёл, смена пароля, выход. На связи данные с сервера,
+ * без связи то, что программа запомнила при входе.
+ */
+async function askProfile() {
+  const p = await invoke("profile");
+  const shop = p.place_kind !== "warehouse";
+  const fact = (name, value) => value ? [h("dt", {}, name), h("dd", {}, value)] : null;
+  const problem = h("p", { class: "problem", role: "alert" });
+  const exit = h("button", { class: "btn", type: "button", onclick: () => busy(exit, () => logOut().catch((error) => { problem.textContent = error; })) }, "Выйти");
+  openDialog(h("div", { class: "form" },
+    h("h2", {}, "Профиль"),
+    p.note ? h("p", { class: "notes" }, p.note) : null,
+    h("dl", { class: "facts" },
+      fact("Имя", p.name || "не указано"),
+      fact("Логин", p.username),
+      fact("Роль", p.role_label),
+      fact(shop ? "Магазин" : "Склад", p.place),
+      fact("Компания", p.company),
+      fact(shop ? "Касса" : "Компьютер", p.device),
+      fact("Вошли в программу", p.logged_in_at && time(p.logged_in_at)),
+      fact("Последний вход в кабинет", p.online && (p.last_login ? time(p.last_login) : "не было")),
+      fact("Сервер", p.server)),
+    p.online ? null : h("p", { class: "muted" }, "Пароль меняется только на связи с сервером."),
+    problem,
+    h("div", { class: "row" },
+      h("button", { class: "btn primary", type: "button", disabled: !p.online, onclick: askPassword }, "Сменить пароль"),
+      exit,
+      // Фокус на «Закрыть»: Enter от сканера, пока окно открыто, ничего не испортит.
+      h("button", { class: "btn", type: "button", autofocus: true, onclick: () => dialog.close() }, "Закрыть"))));
+}
+$("cashier").addEventListener("click", (e) => busy(e.currentTarget, askProfile));
+
+/** Смена пароля. Пароли уходят на сервер этим запросом и стираются из окна после каждой попытки. */
+function askPassword() {
+  const secret = (autocomplete, autofocus = false) => h("input", { type: "password", autocomplete, autofocus, required: true });
+  const old = secret("current-password", true);
+  const fresh = secret("new-password");
+  const again = secret("new-password");
+  const problem = h("p", { class: "problem", role: "alert" });
+  const button = h("button", { class: "btn primary", type: "submit" }, "Сменить пароль");
+  const clear = () => { old.value = ""; fresh.value = ""; again.value = ""; };
+  openDialog(h("form", { class: "form", onsubmit: (e) => {
+    e.preventDefault();
+    problem.textContent = "";
+    if (fresh.value !== again.value) {
+      problem.textContent = "Введенные пароли не совпадают";
+      clear();
+      return old.focus();
+    }
+    busy(button, async () => {
+      try {
+        const done = await invoke("change_password", { old: old.value, new: fresh.value });
+        dialog.close();
+        toast(`${done} На других компьютерах и в кабинете войдите с новым паролем.`);
+      } catch (error) {
+        problem.textContent = error;
+        old.focus();
+      } finally {
+        clear();
+      }
+    });
+  } },
+    h("h2", {}, "Сменить пароль"),
+    h("label", { class: "field" }, h("span", {}, "Старый пароль"), old),
+    h("label", { class: "field" }, h("span", {}, "Новый пароль"), fresh, h("small", {}, "Не короче 8 символов, не только цифры")),
+    h("label", { class: "field" }, h("span", {}, "Новый пароль ещё раз"), again),
+    h("p", { class: "muted" }, "Другие ваши сессии в программе и в кабинете завершатся, здесь вход останется."),
+    problem,
+    h("div", { class: "row" }, button, h("button", { class: "btn", type: "button", onclick: () => dialog.close() }, "Отмена"))));
+}
+
 // --- Настройки ---
 
 async function drawSettings() {
@@ -1324,7 +1405,7 @@ async function drawSettings() {
     h("label", { class: "check" }, h("input", { type: "checkbox", name: "auto", checked: settings.auto }), "Печатать чек сразу после продажи"),
     h("label", { class: "check" }, h("input", { type: "checkbox", name: "drawer", checked: settings.drawer }), "Открывать денежный ящик при оплате наличными"),
     h("div", { class: "row" }, save, test));
-  const exit = h("button", { class: "btn", type: "button", onclick: () => busy(exit, async () => { await invoke("logout"); await refresh(); }) }, "Выйти");
+  const exit = h("button", { class: "btn", type: "button", onclick: () => busy(exit, logOut) }, "Выйти");
   const change = h("button", { class: "btn", type: "button", onclick: () => busy(change, askServer) }, "Сменить сервер");
   const shop = !isWarehouse();
   screen.replaceChildren(h("div", { class: "settings" }, shop ? form : null, h("div", { class: "form" },

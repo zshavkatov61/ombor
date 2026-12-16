@@ -1,6 +1,6 @@
 {% extends "cabinet/base.html" %}{% block title %}Товары{% endblock %}
 {% block content %}
-<div class="head"><h1>Товары</h1><div class="actions"><a class="btn primary" href="{{ url('products_new') }}">Добавить товар</a></div></div>
+<div class="head"><h1>Товары</h1><div class="actions"><a class="btn" href="{{ url('products_excel') }}">Скачать в Excel</a><a class="btn" href="{{ url('products_import') }}">Загрузить из Excel</a><a class="btn primary" href="{{ url('products_new') }}">Добавить товар</a></div></div>
 <form class="bar" data-auto>
   <div class="grow"><input type="search" name="q" value="{{ request.GET.q }}" placeholder="Название, артикул или штрихкод" aria-label="Поиск"></div>
   {% include "cabinet/_category.html" %}

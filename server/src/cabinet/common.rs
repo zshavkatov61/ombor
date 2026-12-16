@@ -307,7 +307,7 @@ pub fn too_many_fields(web: &Web) -> Response {
     web.finish((StatusCode::BAD_REQUEST, Html(BAD_REQUEST_PAGE)))
 }
 
-fn csrf_failure(web: &Web, error: AppError) -> Response {
+pub fn csrf_failure(web: &Web, error: AppError) -> Response {
     match error {
         AppError::Forbidden(text) => forbidden(web, Some(&text)),
         other => server_error(web, other),
@@ -337,6 +337,12 @@ pub fn read_post(web: &Web, body: &Bytes) -> Result<Params, Response> {
 /// сначала проверяется CSRF, как в middleware Django.
 pub async fn enter(web: &mut Web, body: &Bytes, url_name: &'static str, roles: &[&str]) -> Result<Cab, Response> {
     let post = read_post(web, body)?;
+    admit(web, post, url_name, roles).await
+}
+
+/// enter() без разбора тела: для формы с файлом (multipart), где токен CSRF страница
+/// находит и проверяет сама, когда читает тело.
+pub async fn admit(web: &mut Web, post: Params, url_name: &'static str, roles: &[&str]) -> Result<Cab, Response> {
     let Some(user) = web.user.clone() else {
         return Err(redirect_to_login(web));
     };

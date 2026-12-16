@@ -8,11 +8,13 @@
 pub mod common;
 mod docs;
 mod entry;
+mod excel;
 pub mod filters;
 pub mod forms;
 mod goods;
 mod home;
 mod places;
+mod profile;
 pub mod pyfmt;
 mod sales;
 pub mod seed;
@@ -39,6 +41,8 @@ pub fn router() -> Router<AppState> {
         .route("/lookup/", any(goods::lookup))
         .route("/products/", any(goods::products))
         .route("/products/new/", any(goods::product_new))
+        .route("/products/excel/", any(excel::export))
+        .route("/products/import/", any(excel::import))
         .route("/products/{pk}/", any(goods::product_edit))
         .route("/receipts/", any(docs::receipts))
         .route("/receipts/new/", any(docs::receipt_new))
@@ -62,6 +66,7 @@ pub fn router() -> Router<AppState> {
         .route("/sessions/", any(sessions::sessions))
         .route("/sessions/end-others/", any(sessions::sessions_others))
         .route("/sessions/{kind}/{pk}/end/", any(sessions::session_end))
+        .route("/profile/", any(profile::profile))
         .route("/{*rest}", any(fallback))
 }
 

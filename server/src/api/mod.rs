@@ -66,6 +66,10 @@ pub enum Route {
     Products,
     /// Оприходование и списание из программы. В Django такого адреса не было.
     Adjustments,
+    /// Профиль вошедшего в программу. В Django такого адреса не было.
+    Profile,
+    /// Смена своего пароля из программы. В Django такого адреса не было.
+    Password,
 }
 
 const GET: &[&str] = &["GET"];
@@ -76,9 +80,9 @@ impl Route {
     /// Разрешённые методы (@api_view), OPTIONS разрешён всегда.
     pub fn methods(&self) -> &'static [&'static str] {
         match self {
-            Route::Catalog | Route::Stock | Route::KassaUpdate | Route::Suppliers => GET,
+            Route::Catalog | Route::Stock | Route::KassaUpdate | Route::Suppliers | Route::Profile => GET,
             Route::Transfers | Route::Receipts | Route::Adjustments => GET_POST,
-            Route::Login | Route::Logout | Route::Sync | Route::TransferAction(..) | Route::Products => POST,
+            Route::Login | Route::Logout | Route::Sync | Route::TransferAction(..) | Route::Products | Route::Password => POST,
         }
     }
 
@@ -124,6 +128,10 @@ impl Route {
                 "Оприходование и списание в программе. Остаток меняет менеджер места: за другого вошедшего он вводит \
                  свой логин и пароль. Повтор с тем же uuid вернёт уже проведённое.",
             ),
+            Route::Profile => ("Profile", "Кто вошёл в программу: имя, роль, место, компьютер и когда вошёл."),
+            Route::Password => {
+                ("Password", "Смена своего пароля. Остальные сессии программы и кабинета завершаются, эта остаётся.")
+            }
         }
     }
 }
@@ -143,6 +151,8 @@ pub fn resolve(path: &str) -> Option<Route> {
         "suppliers" => Route::Suppliers,
         "products" => Route::Products,
         "adjustments" => Route::Adjustments,
+        "profile" => Route::Profile,
+        "password" => Route::Password,
         _ => {
             // ^transfers/(?P<pk>\d+)/(?P<action>receive|cancel)$
             let rest = path.strip_prefix("transfers/")?;
@@ -273,6 +283,10 @@ pub async fn dispatch(state: &AppState, call: Call) -> Reply {
     if call.route == Route::Adjustments && call.method == "POST" {
         return views::adjust(state, &context, call).await;
     }
+    // Смена пароля считает старый и новый пароль, тоже без соединения.
+    if call.route == Route::Password && call.method == "POST" {
+        return views::change_password(state, &context, call).await;
+    }
     match state.db.run(move |conn| Ok(views::handle(conn, &context, &call))).await {
         Ok(reply) => reply,
         Err(error) => Reply::from_error(error),
@@ -346,6 +360,9 @@ mod tests {
         assert_eq!(resolve("adjustments"), Some(Route::Adjustments));
         assert_eq!((Route::Adjustments.methods(), Route::Adjustments.allow()), (GET_POST, "GET, POST, OPTIONS"));
         assert!(!Route::Adjustments.is_open());
+        assert_eq!((resolve("profile"), Route::Profile.allow()), (Some(Route::Profile), "GET, OPTIONS"));
+        assert_eq!((resolve("password"), Route::Password.allow()), (Some(Route::Password), "POST, OPTIONS"));
+        assert!(!Route::Profile.is_open() && !Route::Password.is_open());
         for path in [
             "login/",
             "",
@@ -357,6 +374,8 @@ mod tests {
             "transfers//cancel",
             "transfers/1/ship",
             "transfers/1/receive/",
+            "profile/",
+            "password/",
         ] {
             assert_eq!(resolve(path), None, "{path}");
         }

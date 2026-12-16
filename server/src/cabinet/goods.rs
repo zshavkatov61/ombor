@@ -467,27 +467,27 @@ struct JournalRow {
 }
 
 /// Что сохранить: проверенные значения формы.
-struct ProductData {
-    name: String,
-    sku: String,
-    unit: String,
-    sale_price: Decimal,
-    cost_price: Decimal,
-    min_stock: Decimal,
-    mxik: String,
-    package_code: String,
-    vat_percent: i16,
-    is_marked: bool,
-    is_active: bool,
-    category_name: String,
-    codes: Vec<String>,
+pub(super) struct ProductData {
+    pub(super) name: String,
+    pub(super) sku: String,
+    pub(super) unit: String,
+    pub(super) sale_price: Decimal,
+    pub(super) cost_price: Decimal,
+    pub(super) min_stock: Decimal,
+    pub(super) mxik: String,
+    pub(super) package_code: String,
+    pub(super) vat_percent: i16,
+    pub(super) is_marked: bool,
+    pub(super) is_active: bool,
+    pub(super) category_name: String,
+    pub(super) codes: Vec<String>,
 }
 
 fn text(value: &str) -> Data {
     Data::Text(Some(value.to_string()))
 }
 
-fn product_form(product: Option<&Product>, category: Option<String>, codes: &[String]) -> Form {
+pub(super) fn product_form(product: Option<&Product>, category: Option<String>, codes: &[String]) -> Form {
     let units: Vec<(String, String)> = unit::ALL.iter().map(|(code, label)| (code.to_string(), label.to_string())).collect();
     let vats = vec![("0".to_string(), "Без НДС".to_string()), ("12".to_string(), "12%".to_string())];
     // Новый товар: значения по умолчанию модели (Decimal("0") печатается как «0»).
@@ -580,14 +580,14 @@ fn not_negative(form: &mut Form, name: &str, value: Option<Decimal>) -> Option<D
 /// Значения, которые форма приняла до проверок модели: Django уже записал их в товар
 /// (construct_instance), и страница с ошибками показывает их.
 #[derive(Default)]
-struct Accepted {
+pub(super) struct Accepted {
     name: Option<String>,
     mxik: Option<String>,
     unit: Option<String>,
 }
 
 /// Проверка формы товара: поля, штрихкоды, затем правила модели и уникальность артикула.
-fn clean_product(
+pub(super) fn clean_product(
     conn: &mut PgConnection,
     form: &mut Form,
     company_id: i64,
@@ -618,6 +618,9 @@ fn clean_product(
         }
         if let Some(long) = list.iter().find(|code| code.chars().count() > 64) {
             form.field("barcode_list").error(format!("Слишком длинный штрихкод: {}…", py::cut(long, 20)));
+        } else if list.is_empty() {
+            // Без штрихкодов искать занятые незачем: загрузка из Excel проверяет так тысячи строк.
+            codes = Some(list);
         } else {
             let mut taken = catalog_barcode::table
                 .inner_join(catalog_product::table)
@@ -687,7 +690,7 @@ fn clean_product(
 }
 
 /// Category.objects.get_or_create(company, name).
-fn category_id(conn: &mut PgConnection, company_id: i64, name: &str) -> AppResult<i64> {
+pub(super) fn category_id(conn: &mut PgConnection, company_id: i64, name: &str) -> AppResult<i64> {
     diesel::insert_into(catalog_category::table)
         .values((catalog_category::company_id.eq(company_id), catalog_category::name.eq(name)))
         .on_conflict_do_nothing()
@@ -705,77 +708,96 @@ fn save_product(conn: &mut PgConnection, company_id: i64, product_id: Option<i64
     conn.transaction(|conn| {
         let category =
             if data.category_name.is_empty() { None } else { Some(category_id(conn, company_id, &data.category_name)?) };
-        let now = time::now();
-        let product: Product = match product_id {
-            Some(id) => diesel::update(catalog_product::table.find(id))
-                .set((
-                    catalog_product::name.eq(&data.name),
-                    catalog_product::sku.eq(&data.sku),
-                    catalog_product::unit.eq(&data.unit),
-                    catalog_product::sale_price.eq(data.sale_price),
-                    catalog_product::cost_price.eq(data.cost_price),
-                    catalog_product::min_stock.eq(data.min_stock),
-                    catalog_product::mxik.eq(&data.mxik),
-                    catalog_product::package_code.eq(&data.package_code),
-                    catalog_product::vat_percent.eq(data.vat_percent),
-                    catalog_product::is_marked.eq(data.is_marked),
-                    catalog_product::is_active.eq(data.is_active),
-                    catalog_product::category_id.eq(category),
-                    catalog_product::updated_at.eq(now),
-                ))
-                .returning(Product::as_returning())
-                .get_result(conn)?,
-            None => diesel::insert_into(catalog_product::table)
-                .values((
-                    catalog_product::company_id.eq(company_id),
-                    catalog_product::name.eq(&data.name),
-                    catalog_product::sku.eq(&data.sku),
-                    catalog_product::unit.eq(&data.unit),
-                    catalog_product::sale_price.eq(data.sale_price),
-                    catalog_product::cost_price.eq(data.cost_price),
-                    catalog_product::min_stock.eq(data.min_stock),
-                    catalog_product::mxik.eq(&data.mxik),
-                    catalog_product::package_code.eq(&data.package_code),
-                    catalog_product::vat_percent.eq(data.vat_percent),
-                    catalog_product::is_marked.eq(data.is_marked),
-                    catalog_product::is_active.eq(true),
-                    catalog_product::category_id.eq(category),
-                    catalog_product::created_at.eq(now),
-                    catalog_product::updated_at.eq(now),
-                ))
-                .returning(Product::as_returning())
-                .get_result(conn)?,
-        };
-        events::notify_catalog(conn, company_id)?;
-        let removed: Vec<i64> = diesel::delete(
+        let (product, removed) = write_product(conn, company_id, product_id, data, category)?;
+        for _ in 0..=removed {
+            events::notify_catalog(conn, company_id)?;
+        }
+        Ok(product)
+    })
+}
+
+/// Запись товара и его штрихкодов без событий: загрузка из Excel пишет так сотни товаров
+/// и сообщает кассам один раз. Возвращает товар и число удалённых штрихкодов. Новый товар
+/// из формы всегда продаётся (поля «Продаётся» у неё нет), из Excel — как в файле.
+pub(super) fn write_product(
+    conn: &mut PgConnection,
+    company_id: i64,
+    product_id: Option<i64>,
+    data: &ProductData,
+    category: Option<i64>,
+) -> AppResult<(Product, usize)> {
+    let now = time::now();
+    let product: Product = match product_id {
+        Some(id) => diesel::update(catalog_product::table.find(id))
+            .set((
+                catalog_product::name.eq(&data.name),
+                catalog_product::sku.eq(&data.sku),
+                catalog_product::unit.eq(&data.unit),
+                catalog_product::sale_price.eq(data.sale_price),
+                catalog_product::cost_price.eq(data.cost_price),
+                catalog_product::min_stock.eq(data.min_stock),
+                catalog_product::mxik.eq(&data.mxik),
+                catalog_product::package_code.eq(&data.package_code),
+                catalog_product::vat_percent.eq(data.vat_percent),
+                catalog_product::is_marked.eq(data.is_marked),
+                catalog_product::is_active.eq(data.is_active),
+                catalog_product::category_id.eq(category),
+                catalog_product::updated_at.eq(now),
+            ))
+            .returning(Product::as_returning())
+            .get_result(conn)?,
+        None => diesel::insert_into(catalog_product::table)
+            .values((
+                catalog_product::company_id.eq(company_id),
+                catalog_product::name.eq(&data.name),
+                catalog_product::sku.eq(&data.sku),
+                catalog_product::unit.eq(&data.unit),
+                catalog_product::sale_price.eq(data.sale_price),
+                catalog_product::cost_price.eq(data.cost_price),
+                catalog_product::min_stock.eq(data.min_stock),
+                catalog_product::mxik.eq(&data.mxik),
+                catalog_product::package_code.eq(&data.package_code),
+                catalog_product::vat_percent.eq(data.vat_percent),
+                catalog_product::is_marked.eq(data.is_marked),
+                catalog_product::is_active.eq(data.is_active),
+                catalog_product::category_id.eq(category),
+                catalog_product::created_at.eq(now),
+                catalog_product::updated_at.eq(now),
+            ))
+            .returning(Product::as_returning())
+            .get_result(conn)?,
+    };
+    // У нового товара штрихкодов ещё нет: удалять и сверять нечего.
+    let (removed, have): (Vec<i64>, Vec<String>) = if product_id.is_some() {
+        let removed = diesel::delete(
             catalog_barcode::table
                 .filter(catalog_barcode::product_id.eq(product.id))
                 .filter(diesel::dsl::not(catalog_barcode::code.eq_any(&data.codes))),
         )
         .returning(catalog_barcode::id)
         .get_results(conn)?;
-        for _ in removed {
-            events::notify_catalog(conn, company_id)?;
-        }
-        let have: Vec<String> =
+        let have =
             catalog_barcode::table.filter(catalog_barcode::product_id.eq(product.id)).select(catalog_barcode::code).load(conn)?;
-        let new: Vec<_> = data
-            .codes
-            .iter()
-            .filter(|code| !have.contains(code))
-            .map(|code| {
-                (
-                    catalog_barcode::company_id.eq(company_id),
-                    catalog_barcode::product_id.eq(product.id),
-                    catalog_barcode::code.eq(code),
-                )
-            })
-            .collect();
-        if !new.is_empty() {
-            diesel::insert_into(catalog_barcode::table).values(&new).execute(conn)?;
-        }
-        Ok(product)
-    })
+        (removed, have)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let new: Vec<_> = data
+        .codes
+        .iter()
+        .filter(|code| !have.contains(code))
+        .map(|code| {
+            (
+                catalog_barcode::company_id.eq(company_id),
+                catalog_barcode::product_id.eq(product.id),
+                catalog_barcode::code.eq(code),
+            )
+        })
+        .collect();
+    if !new.is_empty() {
+        diesel::insert_into(catalog_barcode::table).values(&new).execute(conn)?;
+    }
+    Ok((product, removed.len()))
 }
 
 /// Карточка товара: форма, где лежит и последние движения.

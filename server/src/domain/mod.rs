@@ -40,9 +40,12 @@
 //!   `sales_total`, `sales_by_day`, `sales_by_store`, `top_products`, `goods_flow`.
 //! * [`sessions`] — `app_sessions`, `end_app` (с событием denied каждой сессии), `end_everywhere`,
 //!   `web_sessions`, `end_web`.
+//! * [`profile`] — `role_label` вошедшего, `save_password` (смена своего пароля: остальные
+//!   сессии кабинета и программ завершаются, текущая остаётся).
 //! * [`py`] — str(), int(), UUID(), strip(), срезы и истинность Python для значений JSON.
 
 pub mod access;
+pub mod profile;
 pub mod py;
 pub mod reports;
 pub mod sales;

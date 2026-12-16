@@ -39,16 +39,18 @@ pub async fn authenticate_pooled(db: &Db, username: &str, password: &str) -> App
     let name = username.to_string();
     let found = db.run(move |conn| Ok(find_user(conn, &name)?)).await?;
     let password = password.to_string();
-    let checked = {
-        let _slot = hashing_slots().acquire().await.map_err(|e| AppError::Internal(e.into()))?;
-        tokio::task::spawn_blocking(move || check_password(found, &password))
-            .await
-            .map_err(|e| AppError::Internal(anyhow::anyhow!("проверка пароля прервалась: {e}")))?
-    };
+    let checked = hashing(move || check_password(found, &password)).await?;
     match checked {
         Some((user, fresh)) => db.run(move |conn| Ok(finish_login(conn, user, fresh)?)).await,
         None => Ok(None),
     }
+}
+
+/// Работа с PBKDF2 (проверка или новый хэш) в отдельном потоке, одновременно не больше, чем
+/// ядер, и без соединения из пула: его ждут кассы и кабинет.
+pub async fn hashing<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> AppResult<T> {
+    let _slot = hashing_slots().acquire().await.map_err(|e| AppError::Internal(e.into()))?;
+    tokio::task::spawn_blocking(work).await.map_err(|e| AppError::Internal(anyhow::anyhow!("подсчёт пароля прервался: {e}")))
 }
 
 /// Сколько паролей считается одновременно: PBKDF2 занимает ядро целиком.

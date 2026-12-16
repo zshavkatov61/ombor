@@ -11,7 +11,8 @@
 <header class="top" id="top" hidden>
   <!-- Вкладки зависят от того, чей вход: касса магазина или склад (app.js, TABS). -->
   <nav id="tabs" aria-label="Разделы"></nav>
-  <div class="place"><strong id="store"></strong><span id="cashier"></span></div>
+  <!-- Имя вошедшего открывает «Профиль»: кто вошёл, смена пароля, выход. -->
+  <div class="place"><strong id="store"></strong><button type="button" class="who" id="cashier" aria-haspopup="dialog" title="Профиль: пароль и выход"></button></div>
   <button type="button" class="btn" id="upd" hidden></button>
   <button type="button" class="link-state" id="net" title="Обменяться с сервером сейчас"></button>
 </header>

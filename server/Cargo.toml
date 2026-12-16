@@ -64,6 +64,14 @@ mime_guess = "2"
 # внешнего хранилища.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 
+# Товары в Excel. Выгрузка пишет строки сразу во временный файл (constant_memory): память не
+# растёт с каталогом. Загрузка читает ячейки .xlsx потоком; zip проверяет архив до разбора,
+# encoding_rs читает CSV в кодировке Windows. Обе — те же версии, что внутри calamine.
+rust_xlsxwriter = { version = "0.106", features = ["constant_memory"] }
+calamine = "0.40"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+encoding_rs = "0.8"
+
 [build-dependencies]
 minijinja-embed = "3"
 
