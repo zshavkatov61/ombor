@@ -64,6 +64,62 @@ pub fn run<V: 'static, T: Send + 'static>(
     .detach();
 }
 
+type Job = Box<dyn FnOnce(&Kassa) + Send>;
+
+/// Вызовы кассы строго по очереди в своём потоке. Нужна там, где порядок важен: сохранения хода
+/// проверки поставки не должны обогнать друг друга, а чтение и приёмка должны прийти после них
+/// (в app.js это цепочка promise `saving`). run() из обычного bridge::run порядка не обещает.
+#[derive(Clone)]
+pub struct Queue(std::sync::mpsc::Sender<Job>);
+
+impl Queue {
+    pub fn new(name: &str, cx: &App) -> Queue {
+        let (tell, jobs) = std::sync::mpsc::channel::<Job>();
+        let kassa = kassa(cx);
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                for job in jobs {
+                    job(&kassa);
+                }
+            })
+            .expect("поток кассы");
+        Queue(tell)
+    }
+
+    /// Как bridge::run, но в очереди: задачи выполняются по одной в порядке вызова.
+    pub fn run<V: 'static, T: Send + 'static>(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<V>,
+        work: impl FnOnce(&Kassa) -> T + Send + 'static,
+        then: impl FnOnce(&mut V, T, &mut Window, &mut Context<V>) + 'static,
+    ) {
+        let (answer, answered) = futures::channel::oneshot::channel();
+        let job: Job = Box::new(move |kassa| {
+            let _ = answer.send(work(kassa));
+        });
+        if self.0.send(job).is_err() {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(result) = answered.await else { return };
+            this.update_in(cx, |view, window, cx| then(view, result, window, cx)).ok();
+        })
+        .detach();
+    }
+}
+
+/// Строка из ответа сервера: null и отсутствие поля считаются пустой строкой.
+pub fn text<'de, D: serde::Deserializer<'de>>(value: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(value)?.unwrap_or_default())
+}
+
+/// Ответ кассы (JSON) в тип экрана.
+pub fn typed<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, String> {
+    serde_json::from_value(value).map_err(|e| format!("Касса ответила непонятно: {e}"))
+}
+
 /// Открытая смена, как её отдаёт касса (kassa::db::Shift).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]

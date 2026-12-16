@@ -1,5 +1,7 @@
 //! Ombor Kassa на GPUI: окно над той же кассой (kassa/core), что и окно на Tauri.
 //! Часть 1: вход, верхняя строка, смена, продажа с оплатой и печатью, настройки.
+//! Часть 2: профиль и пароль, чеки и возвраты, товары и изменение остатка, заказ со склада,
+//! поставки и их проверка перед приёмкой.
 //!
 //! Переменные окружения:
 //!   KASSA_DATA_DIR=путь      папка с базой вместо «Ombor Kassa GPUI» в папке данных пользователя
@@ -13,13 +15,18 @@
 extern crate gpui_kit as gpui;
 
 mod bridge;
+mod goods;
+mod history;
 mod login;
 mod look;
 mod num;
+mod order;
+mod profile;
 mod sale;
 mod server;
 mod settings;
 mod shell;
+mod supply;
 mod toast;
 mod ui;
 

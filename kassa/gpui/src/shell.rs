@@ -2,10 +2,15 @@
 //! клавиши F2 и F9, события кассы (refresh и show в app.js).
 
 use crate::bridge::{self, Net, Status};
+use crate::goods::GoodsView;
+use crate::history::HistoryView;
 use crate::login::{LoggedIn, LoginView};
 use crate::look::{self, Glass, Look, Spring1D};
+use crate::order::OrderView;
+use crate::profile;
 use crate::sale::SaleView;
 use crate::settings::SettingsView;
+use crate::supply::SupplyView;
 use crate::toast::{self, Toasts};
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, WindowExt as _, h_flex, tooltip::Tooltip, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -111,19 +116,34 @@ pub fn refresh_then(
     }
 }
 
-/// Курсор в сканер (после окна).
+/// Курсор в сканер открытой вкладки после окна (`$("scan")?.focus()` в app.js). Нельзя звать
+/// изнутри update экрана вкладки: экран обновляется ещё раз.
 pub fn focus_scan(window: &mut Window, cx: &mut App) {
     if let Some(app) = get(cx) {
-        let sale = app.read(cx).sale.clone();
-        sale.update(cx, |sale, cx| sale.focus_scan(window, cx));
+        app.update(cx, |app, cx| app.focus_current(window, cx));
     }
 }
 
-/// Сервер сменён: чек собирался из каталога прежнего сервера, вход рисуется заново.
+/// Открывает вкладку (show() в app.js).
+pub fn show_tab(tab: Tab, window: &mut Window, cx: &mut App) {
+    if let Some(app) = get(cx) {
+        app.update(cx, |app, cx| app.show(tab, window, cx));
+    }
+}
+
+/// Поставки с выбранной поставкой (show("supply", id) после заявки на склад).
+pub fn show_supply(selected: i64, window: &mut Window, cx: &mut App) {
+    if let Some(app) = get(cx) {
+        app.update(cx, |app, cx| app.show_with(Tab::Supply, Some(selected), window, cx));
+    }
+}
+
+/// Сервер сменён: чек и заявка на склад собирались из каталога прежнего сервера, вход рисуется заново.
 pub fn server_changed(window: &mut Window, cx: &mut App) {
     if let Some(app) = get(cx) {
         app.update(cx, |app, cx| {
             app.sale.update(cx, |sale, cx| sale.clear(cx));
+            app.order.update(cx, |order, cx| order.forget(cx));
             app.refresh_and(
                 window,
                 cx,
@@ -262,6 +282,9 @@ impl Render for GlassTabs {
             let tab = *tab;
             div()
                 .id(("tab", ix))
+                .role(Role::Tab)
+                .aria_label(*label)
+                .aria_selected(active)
                 .w(px(self.widths.get(ix).copied().unwrap_or(96.)))
                 .h(px(TAB_H))
                 .flex()
@@ -287,6 +310,10 @@ pub struct KassaApp {
     tabs: Entity<GlassTabs>,
     tab: Tab,
     pub sale: Entity<SaleView>,
+    order: Entity<OrderView>,
+    supply: Entity<SupplyView>,
+    goods: Entity<GoodsView>,
+    history: Entity<HistoryView>,
     settings: Entity<SettingsView>,
     toasts: Entity<Toasts>,
     focus: FocusHandle,
@@ -304,9 +331,19 @@ impl KassaApp {
         cx.set_global(toast::ToastHost(toasts.clone()));
         let tabs = cx.new(|_| GlassTabs::new());
         let sale = cx.new(|cx| SaleView::new(window, cx));
+        let order = cx.new(|cx| OrderView::new(window, cx));
+        let supply = cx.new(SupplyView::new);
+        let goods = cx.new(|cx| GoodsView::new(window, cx));
+        let history = cx.new(|cx| HistoryView::new(window, cx));
         let settings = cx.new(|cx| SettingsView::new(window, cx));
-        let subs =
-            vec![cx.subscribe_in(&tabs, window, |this, _, event: &TabSelected, window, cx| this.show(event.0, window, cx))];
+        let subs = vec![
+            cx.subscribe_in(&tabs, window, |this, _, event: &TabSelected, window, cx| this.show(event.0, window, cx)),
+            // Закрыли программу посреди проверки поставки: последние 500 мс ввода не теряются.
+            cx.on_app_quit(|this, cx| {
+                this.supply.update(cx, |supply, cx| supply.save_on_quit(cx));
+                async {}
+            }),
+        ];
         // События кассы: после каждого состояние перечитывается (listen(...) → refresh в app.js).
         cx.spawn_in(window, async move |this, cx| {
             use futures::StreamExt as _;
@@ -314,24 +351,45 @@ impl KassaApp {
             while let Some(event) = events.next().await {
                 // Несколько событий подряд — одно перечитывание.
                 let mut last = event;
+                let mut transfers = event == Event::Transfers;
                 while let Ok(more) = events.try_recv() {
+                    transfers |= more == Event::Transfers;
                     last = more;
                 }
                 if std::env::var_os("KASSA_LOG_EVENTS").is_some() {
-                    eprintln!("event: {last:?}");
+                    eprintln!("event: {last:?}{}", if transfers { " (поставки)" } else { "" });
                 }
-                if this.update_in(cx, |this, window, cx| this.refresh(window, cx)).is_err() {
+                let updated = this.update_in(cx, |this, window, cx| {
+                    this.refresh(window, cx);
+                    if transfers {
+                        this.transfers_changed(window, cx);
+                    }
+                });
+                if updated.is_err() {
                     break;
                 }
             }
         })
         .detach();
+        // Окно закрывают крестиком: то же сохранение, пока экраны ещё живы.
+        let closing = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            if let Some(app) = closing.upgrade() {
+                let supply = app.read(cx).supply.clone();
+                supply.update(cx, |supply, cx| supply.save_on_quit(cx));
+            }
+            true
+        });
         let mut app = Self {
             status: None,
             login: None,
             tabs,
             tab: Tab::Sale,
             sale,
+            order,
+            supply,
+            goods,
+            history,
             settings,
             toasts,
             focus: cx.focus_handle(),
@@ -421,18 +479,51 @@ impl KassaApp {
     }
 
     /// Открывает вкладку (show() в app.js).
-    fn show(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn show(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_with(tab, None, window, cx)
+    }
+
+    /// Открывает вкладку; selected уходит экрану поставок (какую поставку выбрать).
+    fn show_with(&mut self, tab: Tab, selected: Option<i64>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab == Tab::Supply {
+            // Уходим из проверки поставки: отложенное сохранение пишется сразу.
+            self.supply.update(cx, |supply, cx| supply.flush(window, cx));
+        }
         self.tab = tab;
         self.tabs.update(cx, |tabs, cx| tabs.select(tab, cx));
+        self.focus.focus(window, cx);
         match tab {
             Tab::Sale => self.sale.update(cx, |sale, cx| sale.shown(window, cx)),
-            Tab::Settings => {
-                self.focus.focus(window, cx);
-                self.settings.update(cx, |settings, cx| settings.shown(window, cx));
-            }
-            _ => self.focus.focus(window, cx),
+            Tab::Order => self.order.update(cx, |order, cx| order.shown(window, cx)),
+            Tab::Supply => self.supply.update(cx, |supply, cx| supply.draw(selected, true, window, cx)),
+            Tab::Goods => self.goods.update(cx, |goods, cx| goods.shown(window, cx)),
+            Tab::History => self.history.update(cx, |history, cx| history.shown(None, window, cx)),
+            Tab::Settings => self.settings.update(cx, |settings, cx| settings.shown(window, cx)),
+            Tab::Receive | Tab::Docs => {}
         }
         cx.notify();
+    }
+
+    /// Идёт проверка поставки: F2 ведёт к её сканеру, F9 принимает товар.
+    fn checking(&self, cx: &App) -> bool {
+        self.tab == Tab::Supply && self.supply.read(cx).check().is_some()
+    }
+
+    /// Курсор в поле сканера открытой вкладки, а где его нет — в корень окна (клавиши F2/F9).
+    pub fn focus_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.tab {
+            Tab::Sale => self.sale.update(cx, |sale, cx| sale.focus_scan(window, cx)),
+            Tab::Goods => self.goods.update(cx, |goods, cx| goods.focus_scan(window, cx)),
+            Tab::Supply => self.supply.update(cx, |supply, cx| supply.focus_scan(window, cx)),
+            _ => self.focus.focus(window, cx),
+        }
+    }
+
+    /// Поставки поменялись на сервере: открытый список перерисовывается (не во время проверки).
+    fn transfers_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.status.as_ref().is_some_and(|s| s.logged_in) && self.tab == Tab::Supply && !window.has_active_dialog(cx) {
+            self.supply.update(cx, |supply, cx| supply.transfers_changed(window, cx));
+        }
     }
 
     fn on_home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
@@ -440,20 +531,24 @@ impl KassaApp {
             return;
         }
         let home = self.home(cx);
-        if self.tab == home {
-            self.sale.update(cx, |sale, cx| sale.focus_scan(window, cx));
+        if self.tab == home || self.checking(cx) {
+            self.focus_current(window, cx);
         } else {
             self.show(home, window, cx);
         }
     }
 
     fn on_pay(&mut self, _: &Pay, window: &mut Window, cx: &mut Context<Self>) {
-        let status = Status::get(cx);
-        let ready = status.logged_in && status.shift.is_some() && self.tab == Tab::Sale;
-        if !ready || window.has_active_dialog(cx) {
+        let (logged_in, shift) = (Status::get(cx).logged_in, Status::get(cx).shift.is_some());
+        if !logged_in || window.has_active_dialog(cx) {
             return;
         }
-        self.sale.update(cx, |sale, cx| sale.ask_payment(window, cx));
+        if self.checking(cx) {
+            return self.supply.update(cx, |supply, cx| supply.accept_key(window, cx));
+        }
+        if shift && self.tab == Tab::Sale {
+            self.sale.update(cx, |sale, cx| sale.ask_payment(window, cx));
+        }
     }
 
     /// Сканер сработал, когда курсор не в поле: первый знак не должен потеряться.
@@ -464,11 +559,17 @@ impl KassaApp {
         if !plain || text.chars().count() != 1 || text.chars().any(char::is_control) {
             return;
         }
-        if !Status::get(cx).logged_in || self.tab != Tab::Sale || window.has_active_dialog(cx) {
+        if !Status::get(cx).logged_in || window.has_active_dialog(cx) {
             return;
         }
         let text = text.clone();
-        if self.sale.update(cx, |sale, cx| sale.catch_key(&text, window, cx)) {
+        let caught = match self.tab {
+            Tab::Sale => self.sale.update(cx, |sale, cx| sale.catch_key(&text, window, cx)),
+            Tab::Goods => self.goods.update(cx, |goods, cx| goods.catch_key(&text, window, cx)),
+            Tab::Supply => self.supply.update(cx, |supply, cx| supply.catch_key(&text, window, cx)),
+            _ => false,
+        };
+        if caught {
             cx.stop_propagation();
         }
     }
@@ -514,6 +615,8 @@ impl KassaApp {
         let muted = theme.muted_foreground;
         let indicator = div()
             .id("net")
+            .role(Role::Button)
+            .aria_label(text.clone())
             .flex_none()
             .h(px(36.))
             .px_4()
@@ -538,16 +641,20 @@ impl KassaApp {
             .child(div().text_sm().child(text))
             .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
             .on_click(cx.listener(|this, _, window, cx| this.sync_now(window, cx)));
+        let asking = cx.try_global::<profile::Asking>().is_some_and(|a| a.0);
         let who = div()
             .id("who")
+            .role(Role::Button)
+            .aria_label("Профиль")
             .min_w_0()
             .truncate()
             .text_color(muted)
             .cursor_pointer()
             .hover(|el| el.underline())
+            .when(asking, |el| el.opacity(0.6))
             .child(format!("{}, {}", status.device, status.cashier))
             .tooltip(|window, cx| Tooltip::new("Профиль: пароль и выход").build(window, cx))
-            .on_click(|_, _, cx| toast::show("Профиль будет в следующей части", cx));
+            .on_click(|_, window, cx| profile::ask(window, cx));
         h_flex()
             .px_4()
             .pt_3()
@@ -571,7 +678,7 @@ impl KassaApp {
         let warehouse = Status::get(cx).warehouse();
         let label = tabs_of(warehouse).iter().find(|(t, _)| *t == self.tab).map_or("", |(_, l)| *l);
         let text = if warehouse {
-            "Экраны склада (приход, остатки, приходы) будут в следующей части. Сейчас работают настройки и выход."
+            "Приход со сканера и список приходов будут в следующей части. Сейчас работают остатки, настройки и выход."
         } else {
             "Будет в следующей части."
         };
@@ -600,8 +707,12 @@ impl Render for KassaApp {
         } else {
             match self.tab {
                 Tab::Sale => self.sale.clone().into_any_element(),
+                Tab::Order => self.order.clone().into_any_element(),
+                Tab::Supply => self.supply.clone().into_any_element(),
+                Tab::Goods => self.goods.clone().into_any_element(),
+                Tab::History => self.history.clone().into_any_element(),
                 Tab::Settings => self.settings.clone().into_any_element(),
-                _ => self.placeholder(cx),
+                Tab::Receive | Tab::Docs => self.placeholder(cx),
             }
         };
         let top = (known && status.logged_in).then(|| self.top_bar(&status, cx).into_any_element());

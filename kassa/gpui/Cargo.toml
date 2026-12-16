@@ -1,6 +1,6 @@
 [package]
 name = "ombor-kassa-gpui"
-version = "0.0.2"
+version = "0.0.3"
 edition = "2024"
 publish = false
 description = "Ombor Kassa on GPUI: the same kassa/core as the Tauri window"
@@ -15,6 +15,8 @@ serde_json = "1"
 # События кассы приходят из её потоков, окно ждёт их в своём цикле.
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# Номер документа на окно (изменение остатка, заявка на склад): повтор не проведёт его дважды.
+uuid = { version = "1", features = ["v4"] }
 # Логи GPUI (выбранный GPU, ошибки рендера): RUST_LOG=info
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 

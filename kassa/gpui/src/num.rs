@@ -178,6 +178,48 @@ pub fn time(iso: &str) -> String {
         .unwrap_or_else(|_| iso.to_string())
 }
 
+/// Количество с сервера («2.500») в тысячных; пусто или не число считается нулём (milli в app.js).
+pub fn milli(text: Option<&str>) -> i64 {
+    parse(text.unwrap_or("0"), QTY).unwrap_or(0)
+}
+
+/// Количество с сервера для показа: «2.500» → «2,5», пусто остаётся пустым (amount в drawTransfer).
+pub fn server_qty(text: Option<&str>) -> String {
+    match text {
+        None => String::new(),
+        Some(text) => parse(text, QTY).map(qty).unwrap_or_else(|| text.to_string()),
+    }
+}
+
+/// Разница со знаком: «−2 шт», «+0,5 кг» (signed в app.js).
+pub fn signed(diff: i64, unit: &str) -> String {
+    format!("{}{} {unit}", if diff < 0 { "−" } else { "+" }, qty(diff.abs()))
+}
+
+/// «1 строку», «2 строки», «5 строк» (plural в app.js).
+pub fn plural<'a>(n: usize, one: &'a str, few: &'a str, many: &'a str) -> &'a str {
+    let (last, two) = (n % 10, n % 100);
+    if last == 1 && two != 11 {
+        one
+    } else if (2..=4).contains(&last) && !(12..=14).contains(&two) {
+        few
+    } else {
+        many
+    }
+}
+
+/// Номер чека из поля поиска, как parseInt в app.js: цифры в начале строки. None — не число или не больше нуля.
+pub fn receipt_number(text: &str) -> Option<i64> {
+    let text = text.trim_start();
+    let (negative, rest) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    let number: i64 = digits.parse().ok()?;
+    (!negative && number > 0).then_some(number)
+}
+
 // Суммы в проверках записаны как 12_300_00: сумы и тийины разделены подчёркиванием.
 #[cfg(test)]
 #[allow(clippy::inconsistent_digit_grouping)]
@@ -252,6 +294,41 @@ mod tests {
         assert_eq!(amounts(Way::Mixed, due, "", "10000"), Some(Amounts { card: 10_000_00, cash: 2_300_00, given: 2_300_00 }));
         assert_eq!(amounts(Way::Mixed, due, "", "13000"), None);
         assert_eq!(amounts(Way::Cash, due, "abc", ""), None);
+    }
+
+    #[test]
+    fn shipment_quantities_and_words() {
+        assert_eq!(milli(Some("2.500")), 2500);
+        assert_eq!((milli(None), milli(Some("")), milli(Some("abc"))), (0, 0, 0));
+        assert_eq!(server_qty(Some("12.000")), "12");
+        assert_eq!(server_qty(Some("0.750")), "0,75");
+        assert_eq!(server_qty(None), "");
+        assert_eq!(signed(-2000, "шт"), "−2 шт");
+        assert_eq!(signed(500, "кг"), "+0,5 кг");
+        let rows = |n| plural(n, "непроверенную строку", "непроверенные строки", "непроверенных строк");
+        assert_eq!(
+            [rows(1), rows(2), rows(5), rows(11), rows(12), rows(21), rows(22), rows(25)],
+            [
+                "непроверенную строку",
+                "непроверенные строки",
+                "непроверенных строк",
+                "непроверенных строк",
+                "непроверенных строк",
+                "непроверенную строку",
+                "непроверенные строки",
+                "непроверенных строк"
+            ]
+        );
+    }
+
+    #[test]
+    fn receipt_number_like_parse_int() {
+        assert_eq!(receipt_number("12"), Some(12));
+        assert_eq!(receipt_number(" 7abc"), Some(7));
+        assert_eq!(receipt_number("+3"), Some(3));
+        for none in ["", "abc", "0", "-5", "  ", "99999999999999999999"] {
+            assert_eq!(receipt_number(none), None, "{none}");
+        }
     }
 
     #[test]

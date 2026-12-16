@@ -594,21 +594,7 @@ impl SaleView {
     fn sold(&mut self, sold: Sold, window: &mut Window, cx: &mut Context<Self>) {
         self.clear(cx);
         shell::refresh(window, cx);
-        let sale = cx.entity().downgrade();
-        let form = cx.new(|cx| DoneForm { sold, busy: false, next: cx.focus_handle() });
-        let focus = form.read(cx).next.clone();
-        let modal = ui::Modal { width: 480., focus: Some(focus) };
-        ui::open(
-            window,
-            cx,
-            form,
-            modal,
-            |_| false,
-            |_, _| true,
-            move |window, cx| {
-                sale.update(cx, |sale, cx| sale.focus_scan(window, cx)).ok();
-            },
-        );
+        show_done(sold, window, cx);
     }
 
     /// F9 «нажимает» кнопку: пружина PRESS вниз и обратно.
@@ -1199,6 +1185,15 @@ impl Render for PaymentForm {
 }
 
 // ---------------------------------------------------------------------- итог продажи
+
+/// Окно итога продажи или возврата (showDone в app.js): сдача или сколько вернуть, ошибка печати
+/// и «Напечатать ещё раз». Закрылось — курсор в сканер открытой вкладки.
+pub fn show_done(sold: Sold, window: &mut Window, cx: &mut App) {
+    let form = cx.new(|cx| DoneForm { sold, busy: false, next: cx.focus_handle() });
+    let focus = form.read(cx).next.clone();
+    let modal = ui::Modal { width: 480., focus: Some(focus) };
+    ui::open(window, cx, form, modal, |_| false, |_, _| true, shell::focus_scan);
+}
 
 pub struct DoneForm {
     sold: Sold,

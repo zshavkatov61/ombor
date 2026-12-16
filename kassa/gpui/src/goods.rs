@@ -1,0 +1,769 @@
+//! Товары и остатки (drawGoods, drawCard, askAdjust в app.js). Поиск и карточка работают без
+//! связи, из базы на компьютере; «Добавить» и «Списать» проводит сервер, и только менеджер: если
+//! вошёл не он, окно просит логин и пароль менеджера. Пароль уходит с этим запросом и стирается из
+//! окна после каждой попытки. Проверки количества и причины — в kassa/core (goods::change).
+
+use crate::bridge::{self, Status};
+use crate::{num, shell, toast, ui};
+use gpui_kit::base::input::{Escape, MoveDown, MoveUp};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use kassa::db::Product;
+use kassa::goods::{Card, Manager};
+use serde::Deserialize;
+use std::time::Duration;
+
+/// Подсказки причин в окнах «Добавить» и «Списать»; можно написать и свою.
+const ADD_REASONS: [&str; 3] = ["Нашёлся при пересчёте", "Вернули без чека", "Ошибка в приходе"];
+const WRITEOFF_REASONS: [&str; 4] = ["Брак", "Порча", "Истёк срок", "Недостача при пересчёте"];
+
+/// Сколько строк отдаёт поиск в core (LIMIT 60).
+const SHOWN: usize = 60;
+
+pub fn reasons(kind: &str, warehouse: bool) -> Vec<&'static str> {
+    if kind == "add" {
+        ADD_REASONS.to_vec()
+    } else {
+        let mut list = WRITEOFF_REASONS.to_vec();
+        list.push(if warehouse { "Для нужд склада" } else { "Для нужд магазина" });
+        list
+    }
+}
+
+/// Подсказки к набранной причине (datalist): подходящие по началу слов и не равные набранному.
+pub fn suggested(all: &[&'static str], typed: &str) -> Vec<&'static str> {
+    let typed = typed.trim().to_lowercase();
+    all.iter().copied().filter(|r| typed.is_empty() || (r.to_lowercase().contains(&typed) && r.to_lowercase() != typed)).collect()
+}
+
+/// Что ввели в «Количество» (проверка до запроса, как в askAdjust). Ok — тысячные.
+pub fn checked_amount(text: &str, whole: bool) -> Result<i64, &'static str> {
+    match num::parse(text, num::QTY) {
+        Some(value) if value != 0 && !(whole && value % 1000 != 0) => {
+            // Сканер мог прочитать штрихкод прямо в это поле.
+            if value >= 1_000_000_000 {
+                Err("Похоже на штрихкод. Введите количество")
+            } else {
+                Ok(value)
+            }
+        }
+        _ => Err(if whole {
+            "Нужно целое число больше нуля"
+        } else {
+            "Нужно число больше нуля"
+        }),
+    }
+}
+
+/// Права на изменение остатка (Kassa::adjust_info).
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(default)]
+struct AdjustInfo {
+    manager: bool,
+    has_manager: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(default)]
+struct Adjusted {
+    before: i64,
+    after: i64,
+}
+
+pub struct GoodsView {
+    search: Entity<InputState>,
+    found: Vec<Product>,
+    /// По какому тексту показан список: стрелка вниз не должна открыть строку прежнего поиска.
+    listed: Option<String>,
+    shown: Option<i64>,
+    card: Option<Card>,
+    turn: u64,
+    typed: u64,
+    /// Идёт подготовка окна «Добавить» или «Списать».
+    asking: Option<&'static str>,
+    /// Первый знак сканера пойман вне поля и уже в поле (catch_key).
+    caught: bool,
+    list: FocusHandle,
+    _subs: Vec<Subscription>,
+}
+
+impl GoodsView {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Название, артикул или штрихкод"));
+        let subs = vec![cx.subscribe_in(&search, window, |this, search, event: &InputEvent, window, cx| match event {
+            InputEvent::Change => this.on_typed(window, cx),
+            InputEvent::PressEnter { .. } => this.on_enter(window, cx),
+            // Фокус после пойманного первого знака сканера не выделяет его: следующий знак его бы заменил.
+            InputEvent::Focus if std::mem::take(&mut this.caught) => {}
+            InputEvent::Focus => search.update(cx, |s, cx| s.select_all(window, cx)),
+            InputEvent::Blur => {}
+        })];
+        Self {
+            search,
+            found: Vec::new(),
+            listed: None,
+            shown: None,
+            card: None,
+            turn: 0,
+            typed: 0,
+            asking: None,
+            caught: false,
+            list: cx.focus_handle(),
+            _subs: subs,
+        }
+    }
+
+    /// Вкладка открыта: пустой поиск, все товары, карточки нет (drawGoods()).
+    pub fn shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        self.shown = None;
+        self.card = None;
+        self.focus_scan(window, cx);
+        self.load(false, window, cx);
+    }
+
+    /// Курсор в поиск, текст выделен (onfocus: select() в app.js): следующий скан заменяет прежний.
+    /// Выделяем сами: событие фокуса приходит не всегда (NOTES.md, неактивное окно).
+    pub fn focus_scan(&self, window: &mut Window, cx: &mut App) {
+        self.search.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        });
+    }
+
+    /// Курсор не в поле, а сканер уже печатает: поле получает курсор и знак (весь прежний текст
+    /// выделен при фокусе, поэтому новый скан его заменяет, как в app.js).
+    pub fn catch_key(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.search.read(cx).focus_handle(cx).is_focused(window) {
+            return false;
+        }
+        let text = text.to_string();
+        self.caught = true;
+        self.search.update(cx, |s, cx| {
+            s.set_value(text, window, cx);
+            s.focus(window, cx);
+        });
+        self.on_typed(window, cx);
+        true
+    }
+
+    fn text(&self, cx: &App) -> String {
+        self.search.read(cx).value().to_string()
+    }
+
+    fn on_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.typed += 1;
+        let typed = self.typed;
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(120)).await;
+            this.update_in(cx, |this, window, cx| {
+                if this.typed == typed {
+                    this.load(false, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Список по набранному (load() в app.js). first: потом открыть первую строку и встать в список.
+    fn load(&mut self, first: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.turn += 1;
+        let mine = self.turn;
+        let text = self.text(cx);
+        let query = text.clone();
+        bridge::run(
+            window,
+            cx,
+            move |kassa| kassa.search(&query),
+            move |this, found, window, cx| {
+                if mine != this.turn {
+                    return;
+                }
+                match found {
+                    Ok(found) => {
+                        this.found = found;
+                        this.listed = Some(text);
+                        if first {
+                            this.open_first(window, cx);
+                        }
+                    }
+                    Err(problem) => toast::fail(problem, cx),
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    fn open_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.found.first().map(|p| p.id) {
+            self.list.focus(window, cx);
+            self.open(id, window, cx);
+        }
+    }
+
+    /// Стрелка вниз из поиска: первая строка списка (если список по другому тексту — сначала он).
+    fn down(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.typed += 1;
+        if self.listed.as_deref() != Some(self.text(cx).as_str()) {
+            self.load(true, window, cx);
+        } else {
+            self.open_first(window, cx);
+        }
+    }
+
+    /// Стрелки в списке: соседняя строка сразу открывается; вверх с первой — в поиск.
+    fn step(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.shown.and_then(|id| self.found.iter().position(|p| p.id == id));
+        let next = match (at, down) {
+            (None, _) => Some(0),
+            (Some(ix), true) => Some((ix + 1).min(self.found.len().saturating_sub(1))),
+            (Some(0), false) => None,
+            (Some(ix), false) => Some(ix - 1),
+        };
+        match next.and_then(|ix| self.found.get(ix)).map(|p| p.id) {
+            Some(id) => self.open(id, window, cx),
+            None => self.focus_scan(window, cx),
+        }
+    }
+
+    /// Enter: штрихкод или артикул открывает свой товар, название — первый из найденных.
+    fn on_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.text(cx).trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.typed += 1;
+        self.turn += 1;
+        let mine = self.turn;
+        let query = text.clone();
+        bridge::run(
+            window,
+            cx,
+            move |kassa| match kassa.scan(&num::fix_layout(&query))? {
+                Some(found) => Ok(vec![found.product]),
+                None => kassa.search(&query),
+            },
+            move |this, list, window, cx| {
+                if mine != this.turn {
+                    return;
+                }
+                match list {
+                    Ok(list) => {
+                        this.found = list;
+                        this.listed = Some(this.text(cx));
+                        match this.found.first().map(|p| p.id) {
+                            None => toast::fail(format!("Не найдено: {text}"), cx),
+                            Some(id) => {
+                                this.search.update(cx, |s, cx| s.select_all(window, cx));
+                                this.open(id, window, cx);
+                            }
+                        }
+                    }
+                    Err(problem) => toast::fail(problem, cx),
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    /// Карточка товара (open() в app.js). Остаток в строке списка тот же, что в карточке.
+    fn open(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        self.shown = Some(id);
+        cx.notify();
+        bridge::run(
+            window,
+            cx,
+            move |kassa| kassa.product_info(id),
+            move |this, card, _, cx| {
+                if this.shown != Some(id) {
+                    return;
+                }
+                match card {
+                    Ok(card) => {
+                        if let Some(row) = this.found.iter_mut().find(|p| p.id == id) {
+                            row.stock = card.product.stock;
+                        }
+                        this.card = Some(card);
+                    }
+                    Err(problem) => toast::fail(problem, cx),
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    // ------------------------------------------------------------------ добавить и списать
+
+    fn ask_adjust(&mut self, kind: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.shown else { return };
+        if self.asking.is_some() {
+            return;
+        }
+        if !Status::get(cx).online {
+            return toast::fail(kassa::goods::OFFLINE, cx);
+        }
+        self.asking = Some(kind);
+        cx.notify();
+        let goods = cx.entity().downgrade();
+        bridge::run(
+            window,
+            cx,
+            move |kassa| -> Result<(AdjustInfo, Card), String> {
+                let info = bridge::typed::<AdjustInfo>(kassa.adjust_info()?)?;
+                Ok((info, kassa.product_info(id)?))
+            },
+            move |this, answer, window, cx| {
+                this.asking = None;
+                cx.notify();
+                let (info, card) = match answer {
+                    Ok(answer) => answer,
+                    Err(problem) => return toast::fail(problem, cx),
+                };
+                let title = if kind == "add" { "Добавить товар" } else { "Списать товар" };
+                if !info.manager && !info.has_manager {
+                    let place = if Status::get(cx).warehouse() { "склада" } else { "магазина" };
+                    let confirm = ui::Confirm {
+                        title: title.into(),
+                        text: vec![format!(
+                            "Добавлять и списывать товар может только менеджер. У этого {place} менеджера нет: обратитесь к администраторам."
+                        )],
+                        ok: "Понятно",
+                        ..Default::default()
+                    };
+                    let back = goods.clone();
+                    let close = goods.clone();
+                    return ui::confirm(
+                        window,
+                        cx,
+                        480.,
+                        confirm,
+                        move |_, window, cx| {
+                            window.close_dialog(cx);
+                            back.update(cx, |g, cx| g.focus_scan(window, cx)).ok();
+                        },
+                        move |window, cx| {
+                            close.update(cx, |g, cx| g.focus_scan(window, cx)).ok();
+                        },
+                    );
+                }
+                AdjustForm::open(kind, card, info.manager, goods.clone(), window, cx);
+            },
+        );
+    }
+
+    // ------------------------------------------------------------------ вид
+
+    fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let shop = !Status::get(cx).warehouse();
+        if self.listed.is_some() && self.found.is_empty() {
+            return ui::blank(vec!["Ничего не нашлось".into()], cx).into_any_element();
+        }
+        let theme = cx.theme();
+        let (muted, danger) = (theme.muted_foreground, theme.danger);
+        let (on, hover) = (ui::row_on(cx), ui::row_hover(cx));
+        v_flex()
+            .children(self.found.iter().map(|p| {
+                let id = p.id;
+                h_flex()
+                    .id(("product", id as u64))
+                    .role(Role::Row)
+                    .aria_label(p.name.clone())
+                    .px_3()
+                    .py_2()
+                    .gap_3()
+                    .items_center()
+                    .rounded(px(12.))
+                    .cursor_pointer()
+                    .when(self.shown == Some(id), |el| el.bg(on))
+                    .hover(|el| el.bg(hover))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().child(p.name.clone()))
+                            .when(!p.sku.is_empty(), |el| el.child(div().text_xs().text_color(muted).child(p.sku.clone()))),
+                    )
+                    .when(shop, |el| el.child(div().w(px(110.)).flex_none().text_right().child(num::money(p.price))))
+                    .child(
+                        div().w(px(110.)).flex_none().text_right().when(p.stock <= 0, |el| el.text_color(danger)).child(format!(
+                            "{} {}",
+                            num::qty(p.stock),
+                            p.unit
+                        )),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.list.focus(window, cx);
+                        this.open(id, window, cx);
+                    }))
+            }))
+            .into_any_element()
+    }
+
+    fn render_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(card) = &self.card else {
+            return ui::blank(vec!["Выберите товар в списке или отсканируйте его.".into()], cx).into_any_element();
+        };
+        let p = &card.product;
+        let danger = cx.theme().danger;
+        let red = |qty: i64, el: Div| if qty <= 0 { el.text_color(danger) } else { el };
+        let mut facts: Vec<(SharedString, AnyElement)> = vec![
+            ("Артикул".into(), if p.sku.is_empty() { "—".to_string() } else { p.sku.clone() }.into_any_element()),
+            ("Единица".into(), p.unit.clone().into_any_element()),
+            ("Цена продажи".into(), format!("{} сум", num::money(p.price)).into_any_element()),
+            (
+                "Штрихкоды".into(),
+                if card.barcodes.is_empty() { "нет".to_string() } else { card.barcodes.join(", ") }.into_any_element(),
+            ),
+        ];
+        if p.is_marked {
+            facts.push(("Маркировка".into(), "код с каждой штуки".into_any_element()));
+        }
+        let stocks: Vec<(SharedString, AnyElement)> = card
+            .warehouses
+            .iter()
+            .map(|w| {
+                (w.name.clone().into(), red(w.qty, div()).child(format!("{} {}", num::qty(w.qty), p.unit)).into_any_element())
+            })
+            .collect();
+        let manager = Status::get(cx).manager;
+        let act = |kind: &'static str, label: &'static str, cx: &mut Context<Self>| {
+            Button::new(kind)
+                .label(label)
+                .loading(self.asking == Some(kind))
+                .disabled(self.asking.is_some())
+                .on_click(cx.listener(move |this, _, window, cx| this.ask_adjust(kind, window, cx)))
+        };
+        v_flex()
+            .gap_3()
+            .child(ui::title(p.name.clone()))
+            .child(h_flex().gap_1().text_lg().child("Здесь:").child(red(p.stock, div().font_semibold()).child(format!(
+                "{} {}",
+                num::qty(p.stock),
+                p.unit
+            ))))
+            .child(ui::dl(facts, 130., cx))
+            .when(!stocks.is_empty(), |el| {
+                el.child(div().pt_2().font_semibold().child("На складах")).child(ui::dl(stocks, 200., cx))
+            })
+            .child(h_flex().pt_2().gap_2().child(act("add", "Добавить", cx)).child(act("writeoff", "Списать", cx)))
+            .when(!manager, |el| {
+                el.child(ui::muted("Добавить и списать может менеджер: программа попросит его логин и пароль.", cx))
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for GoodsView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let shop = !Status::get(cx).warehouse();
+        let list = self.render_list(cx);
+        let card = self.render_card(cx);
+        let more = self.found.len() >= SHOWN;
+        let finder = div()
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                this.down(window, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                if !this.text(cx).is_empty() {
+                    this.search.update(cx, |s, cx| s.set_value("", window, cx));
+                    this.load(false, window, cx);
+                }
+            }))
+            .child(Input::new(&self.search).large().id("goods-search").aria_label("Поиск товара"));
+        let head = ui::head(cx)
+            .child(div().flex_1().child("Товар"))
+            .when(shop, |el| el.child(div().w(px(110.)).text_right().child("Цена")))
+            .child(div().w(px(110.)).text_right().child("Здесь"));
+        h_flex()
+            .id("goods")
+            .size_full()
+            .p_4()
+            .gap_4()
+            .items_start()
+            .child(
+                ui::panel(v_flex().w(relative(0.46)).h_full().p_4().gap_2(), cx).child(finder).child(head).child(
+                    div()
+                        .id("products")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_focus(&self.list)
+                        .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                            this.step(false, window, cx);
+                            cx.stop_propagation();
+                        }))
+                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                            match event.keystroke.key.as_str() {
+                                "down" => this.step(true, window, cx),
+                                "up" => this.step(false, window, cx),
+                                _ => return,
+                            }
+                            cx.stop_propagation();
+                        }))
+                        .child(list)
+                        .when(more, |el| el.child(ui::muted("Показаны первые 60, уточните поиск", cx).p_3())),
+                ),
+            )
+            .child(
+                ui::panel(v_flex().flex_1().min_w_0().h_full(), cx)
+                    .child(div().id("card").size_full().overflow_y_scroll().p_5().child(card)),
+            )
+    }
+}
+
+// ---------------------------------------------------------------------- окно «Добавить» / «Списать»
+
+pub struct AdjustForm {
+    kind: &'static str,
+    card: Card,
+    /// Вошёл менеджер: подтверждение не нужно.
+    manager: bool,
+    /// Один номер на окно: повтор после обрыва связи не проведёт изменение дважды.
+    uuid: String,
+    reasons: Vec<&'static str>,
+    amount: Entity<InputState>,
+    reason: Entity<InputState>,
+    login: Entity<InputState>,
+    password: Entity<InputState>,
+    problem: String,
+    busy: bool,
+    goods: WeakEntity<GoodsView>,
+    _subs: Vec<Subscription>,
+}
+
+impl AdjustForm {
+    fn open(kind: &'static str, card: Card, manager: bool, goods: WeakEntity<GoodsView>, window: &mut Window, cx: &mut App) {
+        let warehouse = Status::get(cx).warehouse();
+        let form = cx.new(|cx| {
+            let mut input = |cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx));
+            let (amount, reason, login) = (input(cx), input(cx), input(cx));
+            let password = cx.new(|cx| InputState::new(window, cx).masked(true));
+            // Подсказки причин зависят от набранного.
+            let subs = vec![cx.subscribe(&reason, |_, _, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    cx.notify();
+                }
+            })];
+            Self {
+                kind,
+                card,
+                manager,
+                uuid: uuid::Uuid::new_v4().to_string(),
+                reasons: reasons(kind, warehouse),
+                amount,
+                reason,
+                login,
+                password,
+                problem: String::new(),
+                busy: false,
+                goods: goods.clone(),
+                _subs: subs,
+            }
+        });
+        let focus = form.read(cx).amount.read(cx).focus_handle(cx);
+        let (locked, ok) = (form.downgrade(), form.downgrade());
+        ui::open(
+            window,
+            cx,
+            form,
+            ui::Modal { width: 520., focus: Some(focus) },
+            move |cx| locked.upgrade().is_some_and(|f| f.read(cx).busy),
+            move |window, cx| {
+                ok.update(cx, |form, cx| form.submit(window, cx)).ok();
+                false
+            },
+            move |window, cx| {
+                goods.update(cx, |g, cx| g.focus_scan(window, cx)).ok();
+            },
+        );
+    }
+
+    fn value(field: &Entity<InputState>, cx: &App) -> String {
+        field.read(cx).value().to_string()
+    }
+
+    fn select_amount(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.amount.update(cx, |f, cx| {
+            f.focus(window, cx);
+            f.select_all(window, cx);
+        });
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        // Обязательные поля (required в форме app.js): пустое получает курсор, запроса нет.
+        let mut required = vec![&self.amount, &self.reason];
+        if !self.manager {
+            required.extend([&self.login, &self.password]);
+        }
+        if let Some(empty) = required.into_iter().find(|f| Self::value(f, cx).trim().is_empty()) {
+            empty.update(cx, |f, cx| f.focus(window, cx));
+            return;
+        }
+        self.problem.clear();
+        let qty = Self::value(&self.amount, cx);
+        if let Err(problem) = checked_amount(&qty, self.card.product.whole) {
+            self.problem = problem.into();
+            self.select_amount(window, cx);
+            cx.notify();
+            return;
+        }
+        let manager = (!self.manager)
+            .then(|| Manager { username: Self::value(&self.login, cx), password: Self::value(&self.password, cx) });
+        let (kind, id, reason, uuid) = (self.kind, self.card.product.id, Self::value(&self.reason, cx), self.uuid.clone());
+        self.busy = true;
+        cx.notify();
+        bridge::run(
+            window,
+            cx,
+            move |kassa| kassa.adjust(kind, id, &qty, &reason, manager.as_ref(), &uuid).and_then(bridge::typed::<Adjusted>),
+            |this, result, window, cx| {
+                this.busy = false;
+                this.password.update(cx, |f, cx| f.set_value("", window, cx));
+                match result {
+                    Ok(done) => {
+                        let unit = &this.card.product.unit;
+                        let text = format!(
+                            "Остаток обновлён: было {} {unit}, стало {} {unit}",
+                            num::qty(done.before),
+                            num::qty(done.after)
+                        );
+                        window.close_dialog(cx);
+                        toast::show(text, cx);
+                        let id = this.card.product.id;
+                        this.goods
+                            .update(cx, |g, cx| {
+                                g.open(id, window, cx);
+                                g.focus_scan(window, cx);
+                            })
+                            .ok();
+                        shell::refresh(window, cx);
+                    }
+                    Err(problem) => {
+                        // Пароль стёрт: менеджеру ввести его снова; «не менеджер» — значит, не тот логин.
+                        let field = if this.manager {
+                            &this.amount
+                        } else if problem.contains("не менеджер") {
+                            &this.login
+                        } else {
+                            &this.password
+                        };
+                        field.update(cx, |f, cx| f.focus(window, cx));
+                        this.problem = problem;
+                    }
+                }
+                cx.notify();
+            },
+        );
+    }
+}
+
+impl Render for AdjustForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = &self.card.product;
+        let title = if self.kind == "add" { "Добавить товар" } else { "Списать товар" };
+        let typed = Self::value(&self.reason, cx);
+        let this = cx.entity().downgrade();
+        let chips =
+            h_flex().gap_1().flex_wrap().children(suggested(&self.reasons, &typed).into_iter().enumerate().map(|(ix, text)| {
+                let this = this.clone();
+                Button::new(("reason", ix)).small().outline().label(text).on_click(move |_, window, cx| {
+                    this.update(cx, |form, cx| {
+                        form.reason.update(cx, |f, cx| {
+                            f.set_value(text, window, cx);
+                            f.focus(window, cx);
+                        });
+                        cx.notify();
+                    })
+                    .ok();
+                })
+            }));
+        let border = cx.theme().border;
+        let busy = self.busy;
+        v_flex()
+            .gap_3()
+            .child(ui::title(title))
+            .child(div().child(p.name.clone()))
+            .child(ui::muted(format!("Сейчас: {} {}", num::qty(p.stock), p.unit), cx))
+            .child(ui::field(format!("Количество, {}", p.unit), Input::new(&self.amount).large().id("adjust-qty"), None, cx))
+            .child(ui::field(
+                "Причина",
+                v_flex().gap_1p5().child(Input::new(&self.reason).id("adjust-reason")).child(chips),
+                None,
+                cx,
+            ))
+            .when(!self.manager, |el| {
+                el.child(
+                    v_flex()
+                        .gap_2()
+                        .p_3()
+                        .rounded(px(14.))
+                        .border_1()
+                        .border_color(border)
+                        .child(div().font_semibold().child("Подтверждение менеджера"))
+                        .child(ui::muted("Остатки меняет менеджер: попросите его ввести логин и пароль.", cx))
+                        .child(ui::field("Логин", Input::new(&self.login).id("adjust-login"), None, cx))
+                        .child(ui::field("Пароль", Input::new(&self.password).id("adjust-password"), None, cx)),
+                )
+            })
+            .child(ui::problem(&self.problem, cx))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("adjust-submit")
+                            .primary()
+                            .label("Провести")
+                            .loading(busy)
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    )
+                    .child(Button::new("adjust-cancel").label("Отмена").disabled(busy).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            window.close_dialog(cx);
+                            this.goods.update(cx, |g, cx| g.focus_scan(window, cx)).ok();
+                        },
+                    ))),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Не `use super::*`: вместе с gpui_kit::* пришёл бы его макрос `test` вместо обычного #[test].
+    use super::{checked_amount, reasons, suggested};
+
+    #[test]
+    fn reasons_and_suggestions() {
+        assert_eq!(reasons("add", false), ["Нашёлся при пересчёте", "Вернули без чека", "Ошибка в приходе"]);
+        assert_eq!(reasons("writeoff", false).last(), Some(&"Для нужд магазина"));
+        assert_eq!(reasons("writeoff", true).last(), Some(&"Для нужд склада"));
+        let all = reasons("writeoff", false);
+        assert_eq!(suggested(&all, "").len(), 5);
+        assert_eq!(suggested(&all, "пор"), ["Порча"]);
+        // Набрано целиком: подсказывать нечего.
+        assert!(suggested(&all, "брак").is_empty());
+    }
+
+    #[test]
+    fn amount_is_checked_before_the_request() {
+        assert_eq!(checked_amount("2", true), Ok(2000));
+        assert_eq!(checked_amount("0,5", false), Ok(500));
+        assert_eq!(checked_amount("1,5", true), Err("Нужно целое число больше нуля"));
+        assert_eq!(checked_amount("0", false), Err("Нужно число больше нуля"));
+        assert_eq!(checked_amount("abc", false), Err("Нужно число больше нуля"));
+        assert_eq!(checked_amount("4780000000", true), Err("Похоже на штрихкод. Введите количество"));
+        assert_eq!(checked_amount("4780000000017", true), Err("Нужно целое число больше нуля"));
+    }
+}
