@@ -276,8 +276,8 @@ struct Line {
 }
 
 /// Таблицы, которые меняют миграции после BASELINE: две миграции Django и миграции сервера.
-const CHANGED_TABLES: &str =
-    "'companies_device', 'stock_receipt', 'users_user', 'stock_transfer', 'stock_transferitem', 'stock_adjustment'";
+const CHANGED_TABLES: &str = "'companies_device', 'stock_receipt', 'users_user', 'stock_transfer', 'stock_transferitem', \
+     'stock_adjustment', 'releases_kassarelease'";
 
 /// Столбцы по порядку (с умолчаниями), ограничения и индексы таблиц из CHANGED_TABLES.
 fn schema_of(conn: &mut PgConnection) -> Vec<String> {
@@ -299,6 +299,16 @@ fn schema_of(conn: &mut PgConnection) -> Vec<String> {
     .into_iter()
     .map(|l| l.line)
     .collect()
+}
+
+/// Номера версий кассы, когда столбца app ещё нет (схема Django).
+fn release_versions(conn: &mut PgConnection) -> Vec<String> {
+    diesel::sql_query("SELECT version AS line FROM releases_kassarelease ORDER BY id")
+        .load::<Line>(conn)
+        .unwrap()
+        .into_iter()
+        .map(|l| l.line)
+        .collect()
 }
 
 /// Миграции сервера после BASELINE, по порядку.
@@ -327,6 +337,21 @@ fn django_database_gets_its_last_two_migrations_on_start() {
         let company = create_company(conn, "Компания Django");
         let shop = create_location(conn, &company, "store", "Магазин");
         let device = create_device(conn, &shop, "Касса");
+        // INSERT Django без столбца app: после отката на Django версии кассы продолжают загружаться.
+        conn.batch_execute(
+            "INSERT INTO releases_kassarelease (version, installer, signature, notes, is_published, created_at)
+             VALUES ('0.1.0', 'kassa/setup.exe', 'sig', '', true, now())",
+        )
+        .unwrap();
+        let release_apps = |conn: &mut PgConnection| -> Vec<String> {
+            diesel::sql_query("SELECT app || ' ' || version AS line FROM releases_kassarelease ORDER BY id")
+                .load::<Line>(conn)
+                .unwrap()
+                .into_iter()
+                .map(|l| l.line)
+                .collect()
+        };
+        assert_eq!(release_apps(conn), ["tauri 0.1.0"]);
         // Схема коммита Django без companies.0002 и stock.0002 (DDL из sqlmigrate на Postgres, обратно).
         let to_django_head = "
             ALTER TABLE companies_device DROP CONSTRAINT companies_device_location_id_9f5bcdcb_fk_companies_location_id;
@@ -362,12 +387,23 @@ fn django_database_gets_its_last_two_migrations_on_start() {
         assert_eq!((migrations(conn), baseline(conn)), (27, all_versions.clone()));
         let location: i64 = companies_device::table.find(device.id).select(companies_device::location_id).first(conn).unwrap();
         assert_eq!(location, shop.id);
+        // Версии из базы Django — версии Tauri; номер уникален уже в пределах программы.
+        assert_eq!(release_apps(conn), ["tauri 0.1.0"]);
+        conn.batch_execute(
+            "INSERT INTO releases_kassarelease (app, version, installer, signature, notes, is_published, created_at)
+             VALUES ('gpui', '0.1.0', 'kassa/gpui.exe', 'sig', '', true, now())",
+        )
+        .unwrap();
+        assert_eq!(release_apps(conn), ["tauri 0.1.0", "gpui 0.1.0"]);
         // 2. Поверх нашей базы восстановили копию до перехода: отметки есть, схема старая. Миграции
         // сервера, чьих столбцов нет, выполняются снова: иначе каждый запрос падал бы с 500.
+        // Версии GPUI откат убирает: без столбца app кассы на Tauri приняли бы их за свои.
         to_django_tables(conn);
+        assert_eq!(release_versions(conn), ["0.1.0"]);
         assert_eq!(ombor::db::migrate(conn).unwrap(), later_versions);
         assert_eq!((schema_of(conn), migrations(conn)), (reference.clone(), 27));
         assert_eq!(baseline(conn), all_versions);
+        assert_eq!(release_apps(conn), ["tauri 0.1.0"]);
         assert!(ombor::db::migrate(conn).unwrap().is_empty());
         // 3. Прежняя версия оборвалась между созданием таблицы отметок и отметкой. Столбцы миграций
         // сервера здесь уже есть: их DDL с IF NOT EXISTS проходит повторно без ошибки.

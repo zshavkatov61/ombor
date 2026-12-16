@@ -23,7 +23,7 @@ use crate::domain::{profile, py, sales, sessions, stock};
 use crate::error::{AppError, AppResult};
 use crate::models::{
     Adjustment, AdjustmentItem, Company, Device, KassaRelease, Location, Product, Receipt, Transfer, TransferItem, User,
-    adjustment_kind, place_kind, unit,
+    adjustment_kind, place_kind, release_app, unit,
 };
 use crate::num::{self, Parsed};
 use crate::schema::{
@@ -85,7 +85,7 @@ fn run(conn: &mut PgConnection, context: &Context, call: &Call) -> AppResult<Rep
     match &call.route {
         Route::Logout => logout(conn, session),
         Route::Catalog => catalog(conn, call, session),
-        Route::Stock => stock_view(conn, session),
+        Route::Stock => stock_view(conn, call, session),
         Route::Sync => sync(conn, call, session),
         Route::Transfers if method == "GET" => list_transfers(conn, session),
         Route::Transfers => order_transfer(conn, call, session),
@@ -379,9 +379,9 @@ fn stock_map(conn: &mut PgConnection, location_id: i64) -> AppResult<Value> {
 }
 
 /// Остатки своего места, а магазину ещё и подключённых складов, одним ответом.
-fn stock_view(conn: &mut PgConnection, session: &Session) -> AppResult<Reply> {
+fn stock_view(conn: &mut PgConnection, call: &Call, session: &Session) -> AppResult<Reply> {
     let place = &session.location;
-    let latest = latest_release(conn)?;
+    let latest = latest_release(conn, release_app::of(call.param("app").as_deref()))?;
     let own = stock_map(conn, place.id)?;
     let mut warehouses = Vec::new();
     if place.is_store() {
@@ -403,7 +403,8 @@ fn stock_view(conn: &mut PgConnection, session: &Session) -> AppResult<Reply> {
         "own": own,
         "store": own,
         "warehouses": warehouses,
-        // Касса сравнивает со своей версией и сразу проверяет обновление.
+        // Касса сравнивает со своей версией и сразу проверяет обновление. Версия своей программы:
+        // касса на GPUI спрашивает stock?app=gpui, без параметра — версия Tauri.
         "kassa_version": latest.map(|release| release.version).unwrap_or_default(),
     })))
 }
@@ -424,10 +425,12 @@ fn version_key(version: &str) -> Vec<i128> {
     key
 }
 
-/// KassaRelease.latest(): самая новая по номеру из выпущенных; при равных — первая по -created_at.
-fn latest_release(conn: &mut PgConnection) -> AppResult<Option<KassaRelease>> {
+/// KassaRelease.latest(): самая новая по номеру из выпущенных версий программы app (release_app);
+/// при равных — первая по -created_at.
+fn latest_release(conn: &mut PgConnection, app: &str) -> AppResult<Option<KassaRelease>> {
     let releases: Vec<KassaRelease> = releases_kassarelease::table
         .filter(releases_kassarelease::is_published.eq(true))
+        .filter(releases_kassarelease::app.eq(app))
         .order((releases_kassarelease::created_at.desc(), releases_kassarelease::id.desc()))
         .select(KassaRelease::as_select())
         .load(conn)?;
@@ -443,12 +446,14 @@ fn latest_release(conn: &mut PgConnection) -> AppResult<Option<KassaRelease>> {
 
 /// Обновление для updater-а Tauri: 204, если обновлять нечего. Открыт без входа: экран входа
 /// тоже проверяет обновления, а подменить установщик нельзя, касса проверяет подпись.
+/// Касса на GPUI добавляет app=gpui и получает в том же виде свой .exe и его подпись minisign;
+/// без параметра версии сравниваются только с версиями Tauri.
 fn kassa_update(conn: &mut PgConnection, context: &Context, call: &Call) -> AppResult<Reply> {
     let current = call.param("version").unwrap_or_default();
     if call.param("target").as_deref() != Some("windows") || call.param("arch").as_deref() != Some("x86_64") {
         return Ok(Reply::empty(StatusCode::NO_CONTENT));
     }
-    let Some(latest) = latest_release(conn)? else {
+    let Some(latest) = latest_release(conn, release_app::of(call.param("app").as_deref()))? else {
         return Ok(Reply::empty(StatusCode::NO_CONTENT));
     };
     if version_key(&latest.version) <= version_key(&current) {

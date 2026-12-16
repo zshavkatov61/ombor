@@ -1740,6 +1740,8 @@ static SALE_ITEM: Model = Model {
 
 // ---------------------------------------------------------------- releases
 
+pub const RELEASE_APPS: &[(&str, &str)] = crate::models::release_app::ALL;
+
 static KASSA_RELEASE: Model = Model {
     app: "releases",
     name: "kassarelease",
@@ -1748,27 +1750,37 @@ static KASSA_RELEASE: Model = Model {
     plural: "версии кассы",
     pk: Pk::BigInt,
     fields: &[
+        // Номер версии уникален в пределах программы (uniques ниже), а не на всю таблицу.
         char("version", "версия", 20)
-            .unique("")
             .checks(&[Check::Version])
-            .help("Та же, что в kassa/src-tauri/tauri.conf.json при сборке."),
+            .help("Tauri: та же, что в kassa/src-tauri/tauri.conf.json при сборке; GPUI: version в kassa/gpui/Cargo.toml."),
         base("installer", "installer", "установщик", Kind::File { upload_to: "kassa/" }).max(100),
         text("signature", "подпись").help("Содержимое файла .sig рядом с установщиком."),
         text("notes", "что нового").blank().help("Кассир увидит это в окне обновления."),
         boolean("is_published", "выпущена", true).help("Снимите, чтобы кассы перестали получать эту версию."),
         datetime("created_at", "загружена").created(),
+        char("app", "программа", 10).choices(RELEASE_APPS).default("tauri").help(
+            "Касса получает только версии своей программы. Tauri: установщик «…-setup.exe» из папки dist и его \
+             «…-setup.exe.sig». GPUI: сам переносимый .exe и его .sig, подписанный тем же ключом: \
+             npx @tauri-apps/cli signer sign -f ~/.tauri/ombor-kassa.key <файл>.",
+        ),
     ],
     repr: Repr::Sql("{t}.version"),
     ordering: &["-created_at"],
     admin: Some(Admin {
         icon: "download",
-        list_display: &["version", "is_published", "created_at"],
-        list_filter: &[Filter::Field("is_published")],
-        fields: &["version", "installer", "signature_file", "signature", "notes", "is_published"],
+        list_display: &["version", "app", "is_published", "created_at"],
+        list_filter: &[Filter::Field("app"), Filter::Field("is_published")],
+        fields: &["app", "version", "installer", "signature_file", "signature", "notes", "is_published"],
         ..ADMIN
     }),
     extra: false,
-    uniques: &[],
+    uniques: &[Unique {
+        name: "releases_kassarelease_app_version",
+        fields: &["app", "version"],
+        condition: None,
+        message: "Такая версия этой программы уже есть.",
+    }],
     hooks: Hooks::Release,
 };
 

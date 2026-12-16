@@ -181,6 +181,8 @@ diesel::table! {
         notes -> Text,
         is_published -> Bool,
         created_at -> Timestamptz,
+        #[max_length = 10]
+        app -> Varchar,
     }
 }
 

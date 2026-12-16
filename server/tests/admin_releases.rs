@@ -133,11 +133,15 @@ fn version() -> String {
 }
 
 async fn upload(browser: &Browser, version: &str, name: &str, signature: &[u8]) -> Page {
+    upload_for(browser, "tauri", version, name, signature).await
+}
+
+async fn upload_for(browser: &Browser, app: &str, version: &str, name: &str, signature: &[u8]) -> Page {
     let sig_name = format!("{name}.sig");
     browser
         .post_multipart(
             "/admin/releases/kassarelease/add/",
-            &[("version", version), ("signature", ""), ("notes", "Исправления"), ("is_published", "on")],
+            &[("app", app), ("version", version), ("signature", ""), ("notes", "Исправления"), ("is_published", "on")],
             &[("installer", name, b"MZ installer"), ("signature_file", &sig_name, signature)],
         )
         .await
@@ -209,7 +213,7 @@ async fn installer_goes_to_s3_like_file_field() {
     let page = browser
         .post_multipart(
             &change,
-            &[("version", &second), ("signature", "c2ln"), ("notes", "Исправления"), ("is_published", "on")],
+            &[("app", "tauri"), ("version", &second), ("signature", "c2ln"), ("notes", "Исправления"), ("is_published", "on")],
             &[("installer", "new-setup.exe", b"MZ new"), ("signature_file", "new-setup.exe.sig", b"bmV3")],
         )
         .await;
@@ -240,7 +244,7 @@ async fn release_form_rules() {
     let page = browser
         .post_multipart(
             "/admin/releases/kassarelease/add/",
-            &[("version", &v), ("signature", ""), ("notes", ""), ("is_published", "on")],
+            &[("app", "tauri"), ("version", &v), ("signature", ""), ("notes", ""), ("is_published", "on")],
             &[("installer", "setup.exe", b"MZ")],
         )
         .await;
@@ -248,20 +252,24 @@ async fn release_form_rules() {
     let page = browser
         .post_multipart(
             "/admin/releases/kassarelease/add/",
-            &[("version", "1.2"), ("signature", "c2ln"), ("notes", ""), ("is_published", "on")],
+            &[("app", "tauri"), ("version", "1.2"), ("signature", "c2ln"), ("notes", ""), ("is_published", "on")],
             &[("installer", "setup.exe", b"MZ")],
         )
         .await;
     assert!(page.text().contains("Версия пишется так: 1.2.3"));
     let page = browser
-        .post_multipart("/admin/releases/kassarelease/add/", &[("version", &v), ("signature", "c2ln"), ("notes", "")], &[])
+        .post_multipart(
+            "/admin/releases/kassarelease/add/",
+            &[("app", "tauri"), ("version", &v), ("signature", "c2ln"), ("notes", "")],
+            &[],
+        )
         .await;
     assert!(page.text().contains("Обязательное поле."), "без установщика");
     // Подпись из текстового поля; черновик не рассылает update.
     let page = browser
         .post_multipart(
             "/admin/releases/kassarelease/add/",
-            &[("version", &v), ("signature", "  c2ln  "), ("notes", "")],
+            &[("app", "tauri"), ("version", &v), ("signature", "  c2ln  "), ("notes", "")],
             &[("installer", "draft.exe", b"MZ")],
         )
         .await;
@@ -271,11 +279,12 @@ async fn release_form_rules() {
     let page = browser
         .post_multipart(
             "/admin/releases/kassarelease/add/",
-            &[("version", &v), ("signature", "c2ln"), ("notes", "")],
+            &[("app", "tauri"), ("version", &v), ("signature", "c2ln"), ("notes", "")],
             &[("installer", "draft.exe", b"MZ")],
         )
         .await;
-    assert!(page.text().contains("Версия кассы с таким Версия уже существует."), "{}", page.text());
+    assert_eq!(page.status, 200);
+    assert!(page.text().contains("Такая версия этой программы уже есть."), "{}", page.text());
 }
 
 #[tokio::test]
@@ -286,12 +295,122 @@ async fn big_installers_fit_the_upload_limit() {
     let page = browser
         .post_multipart(
             "/admin/releases/kassarelease/add/",
-            &[("version", &v), ("signature", "c2ln"), ("notes", ""), ("is_published", "on")],
+            &[("app", "tauri"), ("version", &v), ("signature", "c2ln"), ("notes", ""), ("is_published", "on")],
             &[("installer", "big-setup.exe", &big)],
         )
         .await;
     assert_eq!(page.status, 302, "{}", page.text());
     assert_eq!(object("kassa/big-setup.exe").map(|d| d.len()), Some(big.len()));
+}
+
+// ---------------------------------------------------------------- программа: Tauri или GPUI
+
+#[tokio::test]
+async fn program_field_with_tauri_by_default() {
+    let browser = root().await;
+    let form = browser.get("/admin/releases/kassarelease/add/").await;
+    assert_eq!(form.status, 200);
+    assert!(form.has("<option value=\"tauri\" selected>Tauri (установщик)</option>"), "{}", form.body);
+    assert!(form.has("<option value=\"gpui\">GPUI (один .exe)</option>"), "{}", form.body);
+    let text = form.text();
+    assert!(text.contains("Программа"), "{text}");
+    assert!(text.contains("npx @tauri-apps/cli signer sign -f ~/.tauri/ombor-kassa.key <файл>"), "{text}");
+    // Программа выбирается первой: от неё зависит, какой файл загружать.
+    let at = |name: &str| form.body.find(&format!("name=\"{name}\"")).unwrap();
+    assert!(at("app") < at("version") && at("version") < at("installer"));
+    // Без программы форма не сохраняется (поле обязательное, как у Django).
+    let v = version();
+    let page = browser
+        .post_multipart(
+            "/admin/releases/kassarelease/add/",
+            &[("version", &v), ("signature", "c2ln"), ("notes", "")],
+            &[("installer", "setup.exe", b"MZ")],
+        )
+        .await;
+    assert_eq!(page.status, 200);
+    assert!(page.text().contains("Обязательное поле."));
+    let page = upload_for(&browser, "mac", &v, "setup.exe", b"c2ln").await;
+    assert!(page.text().contains("Выберите корректный вариант. mac нет среди допустимых значений."), "{}", page.text());
+    assert!(release(&v).is_none());
+}
+
+#[tokio::test]
+async fn gpui_release_keeps_portable_exe() {
+    let browser = root().await;
+    let v = version();
+    let page = upload_for(&browser, "gpui", &v, &format!("Ombor Kassa GPUI_{v}_x64-portable.exe"), b"c2lnbmF0dXJl\n").await;
+    assert_eq!(page.status, 302, "{}", page.text());
+    let saved = release(&v).unwrap();
+    assert_eq!(saved.app, "gpui");
+    assert_eq!(saved.installer, format!("kassa/Ombor_Kassa_GPUI_{v}_x64-portable.exe"));
+    assert_eq!(saved.signature, "c2lnbmF0dXJl");
+    assert_eq!(object(&saved.installer).as_deref(), Some(&b"MZ installer"[..]));
+    // Тот же номер у Tauri допустим: уникальность в пределах программы.
+    let page = upload(&browser, &v, &format!("Ombor Kassa_{v}_x64-setup.exe"), b"c2ln").await;
+    assert_eq!(page.status, 302, "{}", page.text());
+    let apps: Vec<String> = releases_kassarelease::table
+        .filter(releases_kassarelease::version.eq(&v))
+        .order(releases_kassarelease::app.asc())
+        .select(releases_kassarelease::app)
+        .load(&mut conn())
+        .unwrap();
+    assert_eq!(apps, ["gpui", "tauri"]);
+    // А повтор у GPUI — нет.
+    let page = upload_for(&browser, "gpui", &v, "again.exe", b"c2ln").await;
+    assert_eq!(page.status, 200);
+    assert!(page.text().contains("Такая версия этой программы уже есть."), "{}", page.text());
+    // Смена программы у сохранённой версии тоже проверяется: номер уже занят у Tauri.
+    let change = format!("/admin/releases/kassarelease/{}/change/", saved.id);
+    let form = browser.get(&change).await;
+    assert!(form.has("<option value=\"gpui\" selected>GPUI (один .exe)</option>"), "{}", form.body);
+    let page = browser
+        .post_multipart(
+            &change,
+            &[("app", "tauri"), ("version", &v), ("signature", "c2ln"), ("notes", ""), ("is_published", "on")],
+            &[],
+        )
+        .await;
+    assert_eq!(page.status, 200);
+    assert!(page.text().contains("Такая версия этой программы уже есть."), "{}", page.text());
+    // Свободный номер: программа меняется и попадает в журнал, как любое поле.
+    let other = version();
+    assert_eq!(upload(&browser, &other, "other-setup.exe", b"c2ln").await.status, 302);
+    let moved = release(&other).unwrap();
+    let page = browser
+        .post_multipart(
+            &format!("/admin/releases/kassarelease/{}/change/", moved.id),
+            &[("app", "gpui"), ("version", &other), ("signature", "c2ln"), ("notes", "Исправления"), ("is_published", "on")],
+            &[],
+        )
+        .await;
+    assert_eq!(page.status, 302, "{}", page.text());
+    assert_eq!(release(&other).unwrap().app, "gpui");
+    let entries = log_entries(&mut conn(), "releases", "kassarelease", &moved.id.to_string());
+    let changed: serde_json::Value = serde_json::from_str(&entries[1].2).unwrap();
+    assert_eq!(changed, serde_json::json!([{"changed": {"fields": ["Программа"]}}]));
+}
+
+#[tokio::test]
+async fn list_shows_program_and_filters_by_it() {
+    let browser = root().await;
+    let (tauri, gpui) = (version(), version());
+    assert_eq!(upload(&browser, &tauri, "list-setup.exe", b"c2ln").await.status, 302);
+    assert_eq!(upload_for(&browser, "gpui", &gpui, "list-portable.exe", b"c2ln").await.status, 302);
+    let list = browser.get("/admin/releases/kassarelease/").await;
+    assert_eq!(list.status, 200);
+    let text = list.text();
+    assert!(text.contains("Программа"), "{text}");
+    assert!(text.contains("GPUI (один .exe)") && text.contains("Tauri (установщик)"), "{text}");
+    assert!(list.has("href=\"?app__exact=gpui\""), "{}", list.body);
+    assert!(list.has("href=\"?app__exact=tauri\""), "{}", list.body);
+    let only = browser.get("/admin/releases/kassarelease/?app__exact=gpui").await;
+    assert_eq!(only.status, 200);
+    let text = only.text();
+    assert!(text.contains(&gpui), "{text}");
+    assert!(!text.contains(&tauri), "{text}");
+    let only = browser.get("/admin/releases/kassarelease/?app__exact=tauri").await;
+    let text = only.text();
+    assert!(text.contains(&tauri) && !text.contains(&gpui), "{text}");
 }
 
 #[tokio::test]

@@ -633,6 +633,22 @@ pub struct SaleItem {
     pub sale_id: i64,
 }
 
+/// Программа кассы, для которой выпущена версия. У каждой свои версии и свой файл обновления.
+pub mod release_app {
+    /// Касса на Tauri: обновление ставит установщик (…-setup.exe).
+    pub const TAURI: &str = "tauri";
+    /// Касса на GPUI: обновление — сам переносимый .exe.
+    pub const GPUI: &str = "gpui";
+
+    pub const ALL: &[(&str, &str)] = &[(TAURI, "Tauri (установщик)"), (GPUI, "GPUI (один .exe)")];
+
+    /// Параметр app в запросе кассы. Всё, кроме «gpui», — Tauri: установленные кассы на Tauri
+    /// параметра не шлют и должны получать свои версии, как раньше.
+    pub fn of(param: Option<&str>) -> &'static str {
+        if param == Some(GPUI) { GPUI } else { TAURI }
+    }
+}
+
 /// Версия программы кассы для Windows.
 #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
 #[diesel(table_name = releases_kassarelease, check_for_backend(diesel::pg::Pg))]
@@ -644,6 +660,8 @@ pub struct KassaRelease {
     pub notes: String,
     pub is_published: bool,
     pub created_at: Moment,
+    /// release_app: tauri или gpui.
+    pub app: String,
 }
 
 /// «1.10.0» больше «1.9.3»: версии сравниваются по числам. Неверная версия меньше любой.

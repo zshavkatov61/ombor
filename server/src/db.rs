@@ -162,7 +162,8 @@ fn migrate_locked(conn: &mut PgConnection) -> Result<Vec<String>, AppError> {
 
 /// Миграции сервера после BASELINE и по одному столбцу, который каждая добавляет. Новой
 /// миграции нужна строка здесь, а её DDL — с IF NOT EXISTS.
-const SERVER_MIGRATIONS: &[(&str, &str, &str)] = &[("20261216000000", "users_user", "is_manager")];
+const SERVER_MIGRATIONS: &[(&str, &str, &str)] =
+    &[("20261216000000", "users_user", "is_manager"), ("20261216100000", "releases_kassarelease", "app")];
 
 /// Копия старой базы, восстановленная поверх нашей, приносит таблицы без новых столбцов, а отметки
 /// в __diesel_schema_migrations (её в копии нет) остаются: сервер запустился бы «здоровым» и падал
