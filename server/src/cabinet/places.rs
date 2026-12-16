@@ -224,7 +224,7 @@ pub async fn places(mut web: Web, body: Bytes) -> Response {
                         name: place.name.clone(),
                         address: place.address.clone(),
                         is_active: place.is_active,
-                        links: linked.iter().map(|p| p.name.clone()).collect(),
+                        links: linked.iter().map(|p| link_label(p)).collect(),
                         people: people.get(&place.id).copied().unwrap_or(0),
                         kassas: kassas.get(&place.id).copied().unwrap_or(0),
                     }
@@ -250,15 +250,23 @@ pub async fn places(mut web: Web, body: Bytes) -> Response {
     finish(&mut web, &cab, "cabinet/places.html", outcome).await
 }
 
-/// Места другого вида компании: к ним подключают магазин или склад.
-fn candidates(conn: &mut PgConnection, company_id: i64, kind: &str) -> AppResult<Vec<Location>> {
+/// Места другого вида компании: к ним подключают магазин или склад. Закрытое место новой связи
+/// не даст (перемещения с ним невозможны), поэтому в списке только уже подключённое: иначе
+/// снятая из списка галочка молча удалила бы связь.
+fn candidates(conn: &mut PgConnection, company_id: i64, kind: &str, linked: &[i64]) -> AppResult<Vec<Location>> {
     let other = if kind == place_kind::STORE { place_kind::WAREHOUSE } else { place_kind::STORE };
     Ok(companies_location::table
         .filter(companies_location::company_id.eq(company_id))
         .filter(companies_location::kind.eq(other))
+        .filter(companies_location::is_active.eq(true).or(companies_location::id.eq_any(linked)))
         .order((companies_location::name.asc(), companies_location::id.asc()))
         .select(Location::as_select())
         .load(conn)?)
+}
+
+/// Название места в списках связей: закрытое помечено, чтобы было видно, почему связь не работает.
+fn link_label(place: &Location) -> String {
+    if place.is_active { place.name.clone() } else { format!("{} (закрыт)", place.name) }
 }
 
 /// Связанные места: у магазина его склады, у склада его магазины.
@@ -277,7 +285,7 @@ fn place_form(place: Option<&Location>, kind: &str, others: &[Location], linked:
     } else {
         "Какие магазины снабжает"
     };
-    let choices: Vec<(String, String)> = others.iter().map(|p| (p.id.to_string(), p.name.clone())).collect();
+    let choices: Vec<(String, String)> = others.iter().map(|p| (p.id.to_string(), link_label(p))).collect();
     let text = |value: Option<&str>| Data::Text(value.map(str::to_string));
     let mut fields = vec![
         Field::new("name", "Название", Widget::Input("text")).max_length(200).initial(text(place.map(|p| p.name.as_str()))),
@@ -449,7 +457,7 @@ pub async fn place_new(mut web: Web, Path(kind): Path<String>, body: Bytes) -> R
         .state
         .db
         .run(move |conn| {
-            let others = candidates(conn, company_id, &kind)?;
+            let others = candidates(conn, company_id, &kind, &[])?;
             let mut form = place_form(None, &kind, &others, &[]);
             if !post.is_empty() {
                 form.bind(&post);
@@ -504,8 +512,8 @@ pub async fn place_detail(mut web: Web, Path(pk): Path<String>, body: Bytes) -> 
                 .optional()?;
             let Some(place) = place else { return Ok(Outcome::Missing) };
             let which = post.get("form").unwrap_or_default().to_string();
-            let others = candidates(conn, company_id, &place.kind)?;
             let linked = linked_ids(conn, &place)?;
+            let others = candidates(conn, company_id, &place.kind, &linked)?;
             let mut form = place_form(Some(&place), &place.kind, &others, &linked);
             let mut account = account_form(Some("new"));
             let back = path("places_detail", &[&pk]);

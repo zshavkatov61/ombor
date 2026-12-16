@@ -7,7 +7,7 @@
 <form class="bar" data-auto>
   <div class="tabs"><a href="{{ query(status='', page='') }}"{% if not request.GET.status %} aria-current="true"{% endif %}>Все</a>{% for s in statuses %}<a href="{{ query(status=s.value, page='') }}"{% if request.GET.status == s.value %} aria-current="true"{% endif %}>{{ s.label }}{% if s.count %} <span class="muted">{{ s.count }}</span>{% endif %}</a>{% endfor %}</div>
   {% if request.GET.status %}<input type="hidden" name="status" value="{{ request.GET.status }}">{% endif %}
-  {% if places|length > 2 %}<select name="place" aria-label="Место"><option value="">Все места</option>{% for p in places %}<option value="{{ p.id }}"{% if request.GET.place == p.id|string %} selected{% endif %}>{{ p.name }}</option>{% endfor %}</select>{% endif %}
+  {% if places|length > 2 %}<select name="place" aria-label="Место"><option value="">Все места</option>{% for p in places %}<option value="{{ p.id }}"{% if request.GET.place == p.id|string %} selected{% endif %}>{{ p.name }}{% if not p.is_active %} (закрыт){% endif %}</option>{% endfor %}</select>{% endif %}
 </form>
 {% if page.object_list %}<div class="scroll"><table>
   <thead><tr><th>Номер</th><th>Состояние</th><th>Откуда</th><th>Куда</th><th class="num">Товаров</th><th>Создано</th><th>Кем</th></tr></thead>

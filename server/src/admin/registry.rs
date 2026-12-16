@@ -332,6 +332,9 @@ pub enum Repr {
     ContentType,
     /// Permission.__str__: «Приложение | модель | название».
     Permission,
+    /// Строка таблицы связи: «str(первый) → str(второй)» по двум её внешним ключам. В Django
+    /// здесь было «Location_warehouses object (6)».
+    Pair(&'static str, &'static str),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -676,14 +679,14 @@ static GROUP_PERMISSIONS: Model = Model {
     app: "auth",
     name: "group_permissions",
     table: "auth_group_permissions",
-    verbose: "Связь group-permission",
-    plural: "Связи group-permission",
+    verbose: "право группы",
+    plural: "права групп",
     pk: Pk::BigInt,
     fields: &[
         fk("group", "group_id", "группа", "auth.group", OnDelete::Cascade),
         fk("permission", "permission_id", "право", "auth.permission", OnDelete::Cascade),
     ],
-    repr: Repr::Sql("'Group_permissions object (' || {t}.id || ')'"),
+    repr: Repr::Pair("group", "permission"),
     ordering: &[],
     admin: None,
     extra: false,
@@ -762,7 +765,7 @@ static COMPANY: Model = Model {
         char("tin", "ИНН", 14).blank(),
         char("phone", "телефон", 30).blank(),
         boolean("is_active", "активна", true),
-        datetime("created_at", "created at").created(),
+        datetime("created_at", "создана").created(),
     ],
     repr: Repr::Sql("{t}.name"),
     ordering: &[],
@@ -782,14 +785,14 @@ static LOCATION_WAREHOUSES: Model = Model {
     app: "companies",
     name: "location_warehouses",
     table: "companies_location_warehouses",
-    verbose: "Связь from_location-to_location",
-    plural: "Связи from_location-to_location",
+    verbose: "связь магазина со складом",
+    plural: "связи магазинов со складами",
     pk: Pk::BigInt,
     fields: &[
         fk("from_location", "from_location_id", "магазин", "companies.location", OnDelete::Cascade),
         fk("to_location", "to_location_id", "склад", "companies.location", OnDelete::Cascade),
     ],
-    repr: Repr::Sql("'Location_warehouses object (' || {t}.id || ')'"),
+    repr: Repr::Pair("from_location", "to_location"),
     ordering: &[],
     admin: None,
     extra: false,
@@ -821,7 +824,7 @@ static LOCATION: Model = Model {
             "from_location_id",
             "to_location_id",
         ),
-        datetime("created_at", "created at").created(),
+        datetime("created_at", "создано").created(),
     ],
     repr: Repr::Sql("{t}.name"),
     ordering: &["name"],
@@ -851,13 +854,14 @@ static DEVICE: Model = Model {
     plural: "кассы и компьютеры складов",
     pk: Pk::BigInt,
     fields: &[
-        base("uuid", "uuid", "uuid", Kind::Uuid).unique(""),
+        // «Номер компьютера», как в ответах API кассе (device_uuid).
+        base("uuid", "uuid", "номер компьютера", Kind::Uuid).unique("Этот компьютер уже зарегистрирован."),
         fk("location", "location_id", "место", "companies.location", OnDelete::Cascade),
         char("name", "название", 100),
         boolean("is_active", "подключена", true),
-        char("app_version", "app version", 20).blank(),
+        char("app_version", "версия программы", 20).blank(),
         datetime("last_seen", "была на связи").optional(),
-        datetime("created_at", "created at").created(),
+        datetime("created_at", "добавлена").created(),
     ],
     repr: Repr::Sql("{t}.name"),
     ordering: &["name"],
@@ -878,14 +882,14 @@ static USER_GROUPS: Model = Model {
     app: "users",
     name: "user_groups",
     table: "users_user_groups",
-    verbose: "Связь user-group",
-    plural: "Связи user-group",
+    verbose: "связь пользователя с группой",
+    plural: "связи пользователей с группами",
     pk: Pk::BigInt,
     fields: &[
         fk("user", "user_id", "пользователь", "users.user", OnDelete::Cascade),
         fk("group", "group_id", "группа", "auth.group", OnDelete::Cascade),
     ],
-    repr: Repr::Sql("'User_groups object (' || {t}.id || ')'"),
+    repr: Repr::Pair("user", "group"),
     ordering: &[],
     admin: None,
     extra: false,
@@ -897,14 +901,14 @@ static USER_PERMISSIONS: Model = Model {
     app: "users",
     name: "user_user_permissions",
     table: "users_user_user_permissions",
-    verbose: "Связь user-permission",
-    plural: "Связи user-permission",
+    verbose: "право пользователя",
+    plural: "права пользователей",
     pk: Pk::BigInt,
     fields: &[
         fk("user", "user_id", "пользователь", "users.user", OnDelete::Cascade),
         fk("permission", "permission_id", "право", "auth.permission", OnDelete::Cascade),
     ],
-    repr: Repr::Sql("'User_user_permissions object (' || {t}.id || ')'"),
+    repr: Repr::Pair("user", "permission"),
     ordering: &[],
     admin: None,
     extra: false,
@@ -1030,7 +1034,8 @@ static USER_EMAIL: Model = Model {
         fk("user", "user_id", "пользователь", "users.user", OnDelete::Cascade).log("User"),
         boolean("is_verified", "подтверждён", false).log("Verified").help("Указывает, подтверждён ли адрес электронной почты."),
     ],
-    repr: Repr::Sql("{t}.email || ' (' || CASE WHEN {t}.is_verified THEN 'verified' ELSE 'unverified' END || ')'"),
+    // У Django «(verified)» и «(unverified)»; в старых записях журнала они так и остались.
+    repr: Repr::Sql("{t}.email || ' (' || CASE WHEN {t}.is_verified THEN 'подтверждён' ELSE 'не подтверждён' END || ')'"),
     ordering: &["-created_at", "-id"],
     admin: Some(Admin {
         icon: "mail",
@@ -1045,7 +1050,8 @@ static USER_EMAIL: Model = Model {
         name: "unique_verified_email",
         fields: &["email"],
         condition: Some(Condition::IsTrue("is_verified")),
-        message: "",
+        // Подтверждённый адрес один на всех (им входят), даже у того же пользователя.
+        message: "Такой адрес уже подтверждён.",
     }],
     hooks: Hooks::None,
 };
@@ -1058,8 +1064,8 @@ static DEVICE_TOKEN: Model = Model {
     plural: "сессии касс",
     pk: Pk::BigInt,
     fields: &[
-        char("token_hash", "token hash", 64).unique(""),
-        datetime("created_at", "created at").created(),
+        char("token_hash", "хэш токена", 64).unique(""),
+        datetime("created_at", "вход").created(),
         datetime("last_seen", "была на связи").optional(),
         base("ip", "ip", "IP", Kind::Inet).optional(),
         fk("device", "device_id", "касса или компьютер склада", "companies.device", OnDelete::Cascade),
@@ -1176,8 +1182,8 @@ static PRODUCT: Model = Model {
             .default("0"),
         boolean("is_marked", "маркированный товар", false),
         boolean("is_active", "продаётся", true),
-        datetime("created_at", "created at").created(),
-        datetime("updated_at", "updated at").touched(),
+        datetime("created_at", "создан").created(),
+        datetime("updated_at", "изменён").touched(),
     ],
     repr: Repr::Sql("{t}.name"),
     ordering: &["name", "id"],
@@ -1383,7 +1389,7 @@ static RECEIPT: Model = Model {
         fk("created_by", "created_by_id", "создал", "users.user", OnDelete::SetNull).nullable(),
         fk("warehouse", "warehouse_id", "склад", "companies.location", OnDelete::Protect),
         fk("supplier", "supplier_id", "поставщик", "stock.supplier", OnDelete::Protect).optional(),
-        base("uuid", "uuid", "uuid", Kind::Uuid).optional(),
+        base("uuid", "uuid", "UUID", Kind::Uuid).optional(),
     ],
     repr: Repr::Sql("'Приход №' || {t}.number"),
     ordering: &["-id"],
@@ -1437,7 +1443,7 @@ static TRANSFER: Model = Model {
     pk: Pk::BigInt,
     fields: &[
         int("number", "номер"),
-        base("uuid", "uuid", "uuid", Kind::Uuid).optional(),
+        base("uuid", "uuid", "UUID", Kind::Uuid).optional(),
         char("status", "статус", 10).choices(TRANSFER_STATUSES),
         char("comment", "комментарий", 300).blank(),
         char("reject_reason", "причина отказа", 300).blank(),
@@ -1583,14 +1589,14 @@ static SHIFT: Model = Model {
     plural: "смены",
     pk: Pk::BigInt,
     fields: &[
-        base("uuid", "uuid", "uuid", Kind::Uuid).unique(""),
+        base("uuid", "uuid", "UUID", Kind::Uuid).unique(""),
         int("number", "номер"),
         datetime("opened_at", "открыта"),
         datetime("closed_at", "закрыта").optional(),
         decimal("opening_cash", "наличные на начало", 14, 2).default("0"),
         decimal("closing_cash", "наличные на конец", 14, 2).optional(),
         fk("cashier", "cashier_id", "кассир", "users.user", OnDelete::SetNull).nullable(),
-        fk("device", "device_id", "программа", "companies.device", OnDelete::Protect),
+        fk("device", "device_id", "касса", "companies.device", OnDelete::Protect),
         fk("store", "store_id", "магазин", "companies.location", OnDelete::Protect),
     ],
     repr: Repr::Sql("'Смена №' || {t}.number"),
@@ -1616,7 +1622,7 @@ static SALE: Model = Model {
     plural: "чеки",
     pk: Pk::BigInt,
     fields: &[
-        base("uuid", "uuid", "uuid", Kind::Uuid).unique(""),
+        base("uuid", "uuid", "UUID", Kind::Uuid).unique(""),
         char("kind", "вид", 6).choices(SALE_KINDS),
         int("number", "номер"),
         decimal("total", "сумма", 14, 2),
@@ -1748,6 +1754,8 @@ pub fn content_type_label(app_label: &str, model_name: &str) -> String {
 }
 
 /// Подписи из change_message, которые Django переводит при показе истории (gettext).
+/// Остальные английские подписи Django показывал как есть; они переводятся здесь же, только
+/// при показе: в журнале остаётся то, что записал Django (и старые записи до перевода полей).
 pub fn translate_log_label(label: &str) -> &str {
     match label {
         "Username" => "Имя пользователя",
@@ -1764,6 +1772,18 @@ pub fn translate_log_label(label: &str) -> &str {
         "user" => "пользователь",
         "group" => "группа",
         "permission" => "право",
+        "Superuser status" => "Статус суперпользователя",
+        "Groups" => "Группы",
+        "User permissions" => "Права пользователя",
+        "Last login" => "Последний вход",
+        "Date joined" => "Дата регистрации",
+        "Email address" => "Адрес электронной почты",
+        "Verified" => "Подтверждён",
+        "Company" => "Компания",
+        "Location" => "Склад или магазин",
+        // Поля кассы до перевода подписей (uuid был только у кассы с изменением в админке).
+        "Uuid" => "Номер компьютера",
+        "App version" => "Версия программы",
         other => other,
     }
 }

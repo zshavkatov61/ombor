@@ -131,7 +131,7 @@ async fn company_delete_lists_cascade_like_nested_objects() {
             "Краткая статистика".into(),
             "Компании: 1".into(),
             "Склады и магазины: 4".into(),
-            "Связи from_location-to_location: 3".into(),
+            "Связи магазинов со складами: 3".into(),
             "Кассы и компьютеры складов: 1".into(),
             "Сессии касс: 1".into(),
             "Пользователи: 5".into(),
@@ -142,20 +142,20 @@ async fn company_delete_lists_cascade_like_nested_objects() {
             "Объекты".into(),
             format!("Компания: {}", w.company.name),
             "Склад или магазин: Магазин 1".into(),
-            format!("Связь from_location-to_location: Location_warehouses object ({})", links[0]),
+            "Связь магазина со складом: Магазин 1 → Склад 1".into(),
             "Касса или компьютер склада: Касса 1".into(),
             format!("Сессия кассы: Касса 1, {}", w.shop1_user.username),
             format!("Пользователь: {}", w.shop1_user.username),
             "Склад или магазин: Магазин 2".into(),
-            format!("Связь from_location-to_location: Location_warehouses object ({})", links[1]),
-            format!("Связь from_location-to_location: Location_warehouses object ({})", links[2]),
+            "Связь магазина со складом: Магазин 2 → Склад 1".into(),
+            "Связь магазина со складом: Магазин 2 → Склад 2".into(),
             format!("Пользователь: {}", w.shop2_user.username),
             "Склад или магазин: Склад 1".into(),
             format!("Пользователь: {}", w.wh1_user.username),
             "Склад или магазин: Склад 2".into(),
             format!("Пользователь: {}", w.wh2_user.username),
             format!("Пользователь: {}", w.boss.username),
-            format!("Email пользователя: {}@example.com (unverified)", w.prefix),
+            format!("Email пользователя: {}@example.com (не подтверждён)", w.prefix),
             format!("Сессия кабинета: {}, {}", w.boss.username, created.format("%d.%m.%Y %H:%M")),
             "Товар: Сахар".into(),
             "Товар: Чай".into(),
@@ -164,9 +164,11 @@ async fn company_delete_lists_cascade_like_nested_objects() {
             "Нет, отменить и вернуться к выбору".into(),
         ],
     );
-    // Ссылки только на модели админки; связь многие-ко-многим без ссылки.
+    // Ссылки только на модели админки; связь многие-ко-многим без ссылки, а вместо
+    // «Location_warehouses object (N)» Django в ней видно, какой магазин с каким складом.
+    assert_eq!(links.len(), 3);
     assert!(page.has(&format!("<a href=\"/admin/companies/location/{}/change/\">Магазин 1</a>", w.shop1.id)));
-    assert!(page.has(&format!("Location_warehouses object ({})</li>", links[0])));
+    assert!(page.has("Связь магазина со складом: Магазин 1 → Склад 1</li>"), "{}", page.body);
 
     events_ready().await;
     let hub = server().state.hub.clone();
@@ -388,4 +390,60 @@ async fn log_entries_are_read_only() {
     assert!(by_user.text().contains("1 запись в журнале"), "{}", by_user.text());
     let bad = browser.get("/admin/admin/logentry/?logentry_user=abc").await;
     assert_eq!(bad.status, 302);
+}
+
+/// Связи пользователя с группой и правами в подтверждении удаления: по-русски и с тем, что
+/// связано, а не «Связь user-group: User_groups object (1)» как у Django.
+#[tokio::test]
+async fn user_and_group_links_are_named_in_delete_tree() {
+    let w = make_world();
+    let browser = root().await;
+    let conn = &mut conn();
+    let group = format!("{} кассиры", w.prefix);
+    let group_id: i32 = diesel::insert_into(auth_group::table)
+        .values(auth_group::name.eq(&group))
+        .returning(auth_group::id)
+        .get_result(conn)
+        .unwrap();
+    let view_company: i32 = auth_permission::table
+        .inner_join(django_content_type::table)
+        .filter(django_content_type::app_label.eq("companies"))
+        .filter(auth_permission::codename.eq("view_company"))
+        .select(auth_permission::id)
+        .first(conn)
+        .unwrap();
+    diesel::insert_into(auth_group_permissions::table)
+        .values((auth_group_permissions::group_id.eq(group_id), auth_group_permissions::permission_id.eq(view_company)))
+        .execute(conn)
+        .unwrap();
+    diesel::insert_into(users_user_groups::table)
+        .values((users_user_groups::user_id.eq(w.shop1_user.id), users_user_groups::group_id.eq(group_id)))
+        .execute(conn)
+        .unwrap();
+    grant(conn, w.shop1_user.id, "catalog.change_product");
+    let user = &w.shop1_user.username;
+    let page = browser.get(&format!("/admin/users/user/{}/delete/", w.shop1_user.id)).await;
+    assert_eq!(page.status, 200);
+    let text = page.text();
+    in_order(
+        &text,
+        &[
+            "Связи пользователей с группами: 1".into(),
+            "Права пользователей: 1".into(),
+            format!("Связь пользователя с группой: {user} → {group}"),
+            format!("Право пользователя: {user} → Каталог | товар | Может изменять"),
+        ],
+    );
+    assert!(!text.contains("object ("), "{text}");
+    let page = browser.get(&format!("/admin/auth/group/{group_id}/delete/")).await;
+    let text = page.text();
+    in_order(
+        &text,
+        &[
+            "Права групп: 1".into(),
+            "Связи пользователей с группами: 1".into(),
+            format!("Право группы: {group} → Компании, склады и магазины | компания | Может просматривать"),
+            format!("Связь пользователя с группой: {user} → {group}"),
+        ],
+    );
 }

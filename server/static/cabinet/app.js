@@ -21,6 +21,28 @@ window.addEventListener("pageshow", () =>
   document.querySelectorAll("form[data-sent]").forEach((form) => delete form.dataset.sent)
 );
 
+// «Куда» следует за «Откуда»: остаются только места, куда из выбранного можно везти
+// (data-targets у варианта). Сервер всё равно проверяет пару при отправке.
+document.querySelectorAll("select[data-routes]").forEach((from) => {
+  const to = document.getElementById(from.dataset.routes);
+  if (!to) return;
+  const follow = () => {
+    const allowed = from.selectedOptions[0]?.dataset.targets;
+    const ids = allowed === undefined ? null : allowed.split(",");
+    const options = [...to.options].filter((option) => option.value);
+    for (const option of options) {
+      const off = ids !== null && !ids.includes(option.value);
+      option.hidden = off;
+      option.disabled = off;
+    }
+    if (to.selectedOptions[0]?.disabled) to.value = "";
+    const open = options.filter((option) => !option.disabled);
+    if (ids && open.length === 1) to.value = open[0].value;
+  };
+  from.addEventListener("change", follow);
+  follow();
+});
+
 // Редактор строк: поиск товара по названию, артикулу или штрихкоду
 const editor = document.querySelector("[data-lines]");
 if (editor) {

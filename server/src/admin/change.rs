@@ -292,7 +292,7 @@ fn widget(model: &Model, field: &'static Field, form: &Form, extras: &Extras, pu
         Kind::Fk { .. } if raw_id => {
             w.kind = "rawid";
             if let Some(target) = field.target() {
-                w.lookup = format!("{}?_to_field=id&_popup=1", target.url());
+                w.lookup = lookup_url(model, field, target, form);
                 if let Some(label) = extras.fk_labels.get(field.name) {
                     w.link = Some(format!("{}{}/change/", target.url(), w.value));
                     w.link_text = label.clone();
@@ -310,7 +310,7 @@ fn widget(model: &Model, field: &'static Field, form: &Form, extras: &Extras, pu
         Kind::M2m { .. } if raw_id => {
             w.kind = "rawid_many";
             if let Some(target) = field.target() {
-                w.lookup = format!("{}?_to_field=id&_popup=1", target.url());
+                w.lookup = lookup_url(model, field, target, form);
             }
         }
         Kind::M2m { .. } => {
@@ -343,6 +343,28 @@ fn widget(model: &Model, field: &'static Field, form: &Form, extras: &Extras, pu
     w
 }
 
+/// Окно выбора (raw_id) сразу только с подходящими объектами: у магазина склады его компании,
+/// у пользователя места вида его роли и его компании, у товара категории его компании.
+/// admin.js меняет эти фильтры, когда в форме меняют вид, роль или компанию.
+fn lookup_url(model: &Model, field: &Field, target: &Model, form: &Form) -> String {
+    let mut url = format!("{}?_to_field=id&_popup=1", target.url());
+    let raw = |name: &str| form.raw.get(name).map(Raw::text).unwrap_or_default();
+    let kind = match (model.app, model.name, field.name) {
+        ("companies", "location", "warehouses") => Some("warehouse".to_string()),
+        ("users", "user", "location") => Some(raw("role")).filter(|role| matches!(role.as_str(), "warehouse" | "store")),
+        ("catalog", "product", "category") => None,
+        _ => return url,
+    };
+    if let Some(kind) = kind {
+        url.push_str(&format!("&kind__exact={kind}"));
+    }
+    // Номер компании без пробелов вокруг: с ними фильтр неверный, и окно показало бы всё.
+    if let Ok(company) = raw("company").trim().parse::<i64>() {
+        url.push_str(&format!("&company__id__exact={company}"));
+    }
+    url
+}
+
 /// Поле только для чтения (AdminReadonlyField): связь ссылкой, файл ссылкой, текст с <br>.
 fn readonly_widget(model: &Model, name: &str, row: Option<&Row>, public: &dyn Fn(&str) -> String) -> Widget {
     let mut w = Widget { name: name.to_string(), kind: "readonly", ..Widget::default() };
@@ -350,7 +372,7 @@ fn readonly_widget(model: &Model, name: &str, row: Option<&Row>, public: &dyn Fn
         w.label = "Превью".into();
         let picture = row.map(|r| query::text_of(r.get("picture"))).unwrap_or_default();
         w.html = if picture.is_empty() {
-            "No Image".into()
+            "Нет фото".into()
         } else {
             format!(r#"<img src="{}" height="200" alt="">"#, escape(&public(&picture)))
         };
@@ -377,6 +399,10 @@ fn readonly_widget(model: &Model, name: &str, row: Option<&Row>, public: &dyn Fn
             }
         }
         Kind::Password => password_summary(&query::text_of(row.get(field.column))).0,
+        // Сообщение журнала хранится JSON-ом: на странице записи оно такое же, как в списке.
+        _ if model.app == "admin" && model.name == "logentry" && field.name == "change_message" => {
+            escape(&log::render(&query::text_of(row.get(field.column))))
+        }
         _ => display::readonly_html(field, row, public),
     };
     w.help = field.help.to_string();
@@ -550,6 +576,7 @@ async fn form_view(
                 if is_user(model) {
                     user_clean(conn, &mut form, initial_row.as_ref(), pk_for_check.is_none())?;
                 }
+                company_rules(conn, &mut form, initial_row.as_ref(), pk_for_check.as_deref())?;
                 form.validate_constraints(conn, pk_for_check.as_deref())?;
                 form.validate_unique(conn, pk_for_check.as_deref())?;
                 if is_user(model) && pk_for_check.is_none() {
@@ -573,6 +600,7 @@ async fn form_view(
         if form.is_valid() && inline_ok {
             return save(web, ctx, model, pk, row, form, data, inline_inputs, editable_inline).await;
         }
+        keep_saved_links(&mut form, &m2m);
     } else {
         form = form.initial(row.as_ref(), &m2m);
     }
@@ -738,35 +766,67 @@ fn special_clean(form: &mut Form, data: &FormData, row: Option<&Row>) {
     }
 }
 
+/// Значение поля для правил модели: присланное без ошибки или, если поля нет в форме или оно
+/// с ошибкой, сохранённое (как поля экземпляра в model.clean() у Django).
+fn current_value(form: &Form, initial: Option<&Row>, name: &str) -> Option<String> {
+    if form.fields.iter().any(|f| f.name == name) && !form.errors.contains_key(name) {
+        return match form.value(name) {
+            Some(Clean::Str(s)) if !s.is_empty() => Some(s.clone()),
+            _ => None,
+        };
+    }
+    let column = form.model.field(name).map(|f| f.column).unwrap_or(name);
+    initial.map(|row| query::text_of(row.get(column))).filter(|s| !s.is_empty())
+}
+
+/// Ключ связанного объекта числом: «07» и «7» — один и тот же объект.
+fn id_of(value: Option<String>) -> Option<i64> {
+    value.and_then(|v| v.trim().parse().ok())
+}
+
+/// Поле прислано без ошибки и отличается от сохранённого значения.
+fn differs(form: &Form, row: &Row, name: &str) -> bool {
+    let Some(field) = form.model.field(name) else { return false };
+    if !form.fields.iter().any(|f| f.name == name) || form.errors.contains_key(name) {
+        return false;
+    }
+    let new = current_value(form, None, name);
+    let old = Some(query::text_of(row.get(field.column))).filter(|s| !s.is_empty());
+    if field.is_fk() { id_of(new) != id_of(old) } else { new != old }
+}
+
 /// User.clean() и ограничение user_role_matches_location.
 fn user_clean(conn: &mut PgConnection, form: &mut Form, initial: Option<&Row>, add: bool) -> QueryResult<()> {
-    let current = |name: &str, column: &str, form: &Form| -> Option<String> {
-        if form.fields.iter().any(|f| f.name == name) && !form.errors.contains_key(name) {
-            return match form.value(name) {
-                Some(Clean::Str(s)) if !s.is_empty() => Some(s.clone()),
-                _ => None,
-            };
-        }
-        initial.map(|row| query::text_of(row.get(column))).filter(|s| !s.is_empty())
-    };
-    let role = current("role", "role", form).unwrap_or_else(|| "company".to_string());
-    let location = current("location", "location_id", form);
-    let company = current("company", "company_id", form);
-    if role == "company" {
-        if location.is_some() {
-            form.non_field.push("Аккаунт компании не привязывается к складу или магазину.".into());
-        }
-    } else if location.is_none() {
-        form.non_field.push("Выберите склад или магазин.".into());
-    } else if let Some(location) = &location {
-        let mut sql = Sql::new("SELECT kind AS v FROM companies_location WHERE id = ");
-        sql.bind(Some(location.clone()), "bigint");
-        let kind = sql.strings(conn)?.into_iter().flatten().next().unwrap_or_default();
-        let mut sql = Sql::new("SELECT company_id::text AS v FROM companies_location WHERE id = ");
-        sql.bind(Some(location.clone()), "bigint");
-        let location_company = sql.strings(conn)?.into_iter().flatten().next();
-        if kind != role || location_company != company {
-            form.non_field.push("Роль не подходит к выбранному складу или магазину.".into());
+    let role = current_value(form, initial, "role").unwrap_or_else(|| "company".to_string());
+    let location = current_value(form, initial, "location");
+    let company = id_of(current_value(form, initial, "company"));
+    // Роль или место с ошибкой поля: сначала она. Django сравнивал роль с прежним местом и
+    // добавлял к «Выберите корректный вариант» ещё и «Роль не подходит».
+    let place_errors = form.errors.contains_key("role") || form.errors.contains_key("location");
+    if !place_errors {
+        if role == "company" {
+            if location.is_some() {
+                form.non_field.push("Аккаунт компании не привязывается к складу или магазину.".into());
+            }
+        } else if let Some(location) = &location {
+            let mut sql = Sql::new("SELECT kind || ' ' || company_id AS v FROM companies_location WHERE id = ");
+            sql.bind(Some(location.clone()), "bigint");
+            let found = sql.strings(conn)?.into_iter().flatten().next().unwrap_or_default();
+            let (kind, location_company) = found.split_once(' ').unwrap_or_default();
+            // У Django на всё это один текст «Роль не подходит…», даже когда дело в компании.
+            if kind != role {
+                form.non_field.push("Роль не подходит к выбранному складу или магазину.".into());
+            } else if !form.errors.contains_key("company") {
+                match company {
+                    None => form.non_field.push("Укажите компанию пользователя.".into()),
+                    Some(company) if location_company.parse::<i64>().ok() != Some(company) => {
+                        form.non_field.push("Склад или магазин другой компании.".into());
+                    }
+                    Some(_) => {}
+                }
+            }
+        } else {
+            form.non_field.push("Выберите склад или магазин.".into());
         }
     }
     // Django показывал здесь ещё и «Нарушено ограничение "user_role_matches_location"»: те же
@@ -783,6 +843,178 @@ fn user_clean(conn: &mut PgConnection, form: &mut Form, initial: Option<&Row>, a
             form.values.remove("username");
             form.add_error("username", "Пользователь с таким именем уже существует.");
         }
+    }
+    Ok(())
+}
+
+/// Правила принадлежности компании, которых не было в формах Django (там окна выбора и
+/// сохранение принимали объекты любой компании): место, товар, категория и поставщик.
+fn company_rules(conn: &mut PgConnection, form: &mut Form, initial: Option<&Row>, pk: Option<&str>) -> QueryResult<()> {
+    match (form.model.app, form.model.name) {
+        ("companies", "location") => location_clean(conn, form, initial, pk),
+        ("catalog", "product") => product_clean(conn, form, initial, pk),
+        ("catalog", "category") => keep_company(conn, form, initial, pk, "категории", |_, _| Some("товары")),
+        ("stock", "supplier") => keep_company(conn, form, initial, pk, "поставщика", |_, _| Some("приходы")),
+        _ => Ok(()),
+    }
+}
+
+/// Что уже ссылается на объект: подписи обратных связей из реестра (label), без повторов.
+/// label даёт None для связей, которые не мешают (их меняет эта же форма).
+fn usage(
+    conn: &mut PgConnection,
+    model: &Model,
+    pk: &str,
+    label: impl Fn(&Model, &Field) -> Option<&'static str>,
+) -> QueryResult<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for (child, field) in super::registry::reverse_relations(model) {
+        let Some(text) = label(child, field) else { continue };
+        if out.iter().any(|t| t == text) {
+            continue;
+        }
+        let mut sql =
+            Sql::new(format!("SELECT count(*) AS n FROM (SELECT 1 FROM {} WHERE {} = ", q(child.table), q(field.column)));
+        sql.bind(Some(pk.to_string()), field.sql_type());
+        sql.push(" LIMIT 1) x");
+        if sql.count(conn)? > 0 {
+            out.push(text.to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// Компанию объекта, на который уже что-то ссылается, не меняют: связанное осталось бы
+/// у прежней компании (остатки, документы, товары в категории).
+fn keep_company(
+    conn: &mut PgConnection,
+    form: &mut Form,
+    initial: Option<&Row>,
+    pk: Option<&str>,
+    whose: &str,
+    label: impl Fn(&Model, &Field) -> Option<&'static str>,
+) -> QueryResult<()> {
+    let (Some(row), Some(pk)) = (initial, pk) else { return Ok(()) };
+    if !differs(form, row, "company") {
+        return Ok(());
+    }
+    let used = usage(conn, form.model, pk, label)?;
+    if !used.is_empty() {
+        form.values.remove("company");
+        form.add_error("company", format!("Компанию нельзя изменить: у {whose} есть {}.", i18n::text_list(&used, "и")));
+    }
+    Ok(())
+}
+
+/// Склад или магазин. Вид и компанию места, у которого уже есть пользователи, кассы, остатки
+/// или документы, не меняют. Подключённые склады бывают только у магазина и только склады
+/// его компании, как в кабинете (places::candidates); иначе касса магазина видела бы
+/// остатки чужой компании.
+fn location_clean(conn: &mut PgConnection, form: &mut Form, initial: Option<&Row>, pk: Option<&str>) -> QueryResult<()> {
+    if let (Some(row), Some(pk)) = (initial, pk) {
+        let (kind_changed, company_changed) = (differs(form, row, "kind"), differs(form, row, "company"));
+        if kind_changed || company_changed {
+            let store = query::text_of(row.get("kind")) == "store";
+            let used = usage(conn, form.model, pk, |child, field| match (child.app, child.name, field.name) {
+                // Свои склады магазина задаёт эта же форма, они проверяются ниже.
+                ("companies", "location_warehouses", "from_location") => None,
+                ("companies", "location_warehouses", _) => Some("подключённые магазины"),
+                ("companies", "device", _) => Some(if store { "кассы" } else { "компьютеры склада" }),
+                ("users", "user", _) => Some("пользователи"),
+                ("stock", "stock" | "movement", _) => Some("остатки"),
+                _ => Some("документы"),
+            })?;
+            if !used.is_empty() {
+                let (whose, list) = (if store { "магазина" } else { "склада" }, i18n::text_list(&used, "и"));
+                if kind_changed {
+                    let new = if store { "склад" } else { "магазин" };
+                    form.values.remove("kind");
+                    form.add_error("kind", format!("Вид нельзя изменить: у {whose} есть {list}. Создайте новый {new}."));
+                }
+                if company_changed {
+                    form.values.remove("company");
+                    form.add_error("company", format!("Компанию нельзя изменить: у {whose} есть {list}."));
+                }
+            }
+        }
+    }
+    let mut ids: Vec<i64> = match form.value("warehouses") {
+        Some(Clean::Ids(ids)) => ids.iter().filter_map(|id| id.parse().ok()).collect(),
+        _ => return Ok(()),
+    };
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    // Вид после этого сохранения; с ошибкой поля вида остаётся прежний.
+    match current_value(form, initial, "kind").as_deref() {
+        Some("store") => {}
+        Some(_) => {
+            form.values.remove("warehouses");
+            form.add_error("warehouses", "Склады подключаются только к магазину.");
+            return Ok(());
+        }
+        None => return Ok(()),
+    }
+    let list = format!("{{{}}}", ids.iter().map(i64::to_string).collect::<Vec<_>>().join(","));
+    let mut sql = Sql::new("SELECT count(*) AS n FROM companies_location WHERE id = ANY(");
+    sql.bind(Some(list), "bigint[]");
+    sql.push(") AND kind = 'warehouse'");
+    if let Some(company) = id_of(current_value(form, initial, "company")) {
+        sql.push(" AND company_id = ");
+        sql.bind(Some(company.to_string()), "bigint");
+    }
+    if let Some(pk) = pk {
+        // Склад, который сейчас становится магазином, в базе ещё склад: к себе не подключается.
+        sql.push(" AND id <> ");
+        sql.bind(Some(pk.to_string()), "bigint");
+    }
+    if sql.count(conn)? < ids.len() as i64 {
+        form.values.remove("warehouses");
+        form.add_error("warehouses", "Магазин подключается только к складам своей компании.");
+    }
+    Ok(())
+}
+
+/// Форма места вернулась с ошибкой. У склада admin.js прячет и очищает подключённые склады,
+/// поэтому поле снова показывает сохранённые связи: иначе после возврата вида «Магазин» они
+/// молча пропали бы при следующем сохранении.
+fn keep_saved_links(form: &mut Form, m2m: &HashMap<String, Vec<String>>) {
+    if form.model.app != "companies" || form.model.name != "location" {
+        return;
+    }
+    let kind = form.raw.get("kind").map(Raw::text).unwrap_or_default();
+    let posted = form.raw.get("warehouses").map(Raw::text).unwrap_or_default();
+    let saved = m2m.get("warehouses").cloned().unwrap_or_default();
+    if kind != "store" && posted.trim().is_empty() && !saved.is_empty() {
+        form.raw.insert("warehouses", Raw::Text(saved.join(",")));
+    }
+}
+
+/// Товар: компанию товара с остатками или документами не меняют (они остались бы у прежней
+/// компании), категория — только своей компании.
+fn product_clean(conn: &mut PgConnection, form: &mut Form, initial: Option<&Row>, pk: Option<&str>) -> QueryResult<()> {
+    keep_company(conn, form, initial, pk, "товара", |child, _| match (child.app, child.name) {
+        // Штрихкоды переходят в новую компанию вместе с товаром (save_barcodes).
+        ("catalog", "barcode") => None,
+        ("stock", "stock" | "movement") => Some("остатки"),
+        _ => Some("документы"),
+    })?;
+    if form.errors.contains_key("category") {
+        return Ok(());
+    }
+    let (Some(category), Some(company)) =
+        (id_of(current_value(form, initial, "category")), id_of(current_value(form, initial, "company")))
+    else {
+        return Ok(());
+    };
+    let mut sql = Sql::new("SELECT company_id::text AS v FROM catalog_category WHERE id = ");
+    sql.bind(Some(category.to_string()), "bigint");
+    let owner = id_of(sql.strings(conn)?.into_iter().flatten().next());
+    if owner != Some(company) {
+        form.values.remove("category");
+        form.add_error("category", "Категория другой компании.");
     }
     Ok(())
 }
@@ -1043,6 +1275,7 @@ async fn save(
         })
         .collect();
     let key = pk.clone();
+    let old_company = row.as_ref().and_then(|r| r.get("company_id")).and_then(|v| v.as_i64());
     let result = web
         .state
         .db
@@ -1083,7 +1316,7 @@ async fn save(
             let repr = query::load_object(conn, model, &pk)?.map(|r| query::text_of(r.get("__repr"))).unwrap_or_default();
             let flag = if add { log::ADDITION } else { log::CHANGE };
             log::write(conn, user_id, model, &pk, &repr, flag, &log::encode(&subs))?;
-            after_save(conn, model, &pk)?;
+            after_save(conn, model, &pk, old_company)?;
             Ok((pk, repr))
         })
         .await;
@@ -1231,13 +1464,20 @@ fn save_barcodes(conn: &mut PgConnection, inline: &Inline, pk: &str, inputs: &[I
     Ok(out)
 }
 
-/// Сигналы post_save из Django: события кассам после фиксации.
-fn after_save(conn: &mut PgConnection, model: &Model, pk: &str) -> QueryResult<()> {
+/// Сигналы post_save из Django: события кассам после фиксации. old_company: компания объекта
+/// до сохранения.
+fn after_save(conn: &mut PgConnection, model: &Model, pk: &str, old_company: Option<i64>) -> QueryResult<()> {
     let Some(row) = query::load_object(conn, model, pk)? else { return Ok(()) };
     match model.hooks {
         Hooks::Catalog => {
-            if let Some(company) = row.get("company_id").and_then(|v| v.as_i64()) {
+            let company = row.get("company_id").and_then(|v| v.as_i64());
+            if let Some(company) = company {
                 events::notify_catalog(conn, company)?;
+            }
+            // Товар перешёл в другую компанию: кассы прежней тоже убирают его из каталога
+            // (Django слал событие только новой).
+            if let Some(old) = old_company.filter(|old| Some(*old) != company) {
+                events::notify_catalog(conn, old)?;
             }
         }
         Hooks::Device => {

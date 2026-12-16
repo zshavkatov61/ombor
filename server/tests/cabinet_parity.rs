@@ -371,8 +371,11 @@ async fn transfer_actions_follow_rights() {
     let detail = shop.get(&path).await;
     assert!(detail.contains("Документ отменён."));
     assert!(detail.contains("<span class=\"tag canceled\">Отменено</span>"));
-    // Склад отклоняет нельзя: заявки уже нет.
-    assert_eq!(Browser::force_login(&w.wh1_user).post(&path, &[("action", "reject")]).await.status, 404);
+    // Склад отклонить уже не может: заявку отменили, кнопка со старой страницы говорит об этом.
+    let wh = Browser::force_login(&w.wh1_user);
+    let page = wh.post(&path, &[("action", "reject")]).await;
+    assert_eq!((page.status, page.location.as_deref()), (302, Some(path.as_str())));
+    assert!(wh.get(&path).await.contains("<p class=\"note error\" role=\"status\">Документ уже обработан: отменено.</p>"));
 }
 
 #[tokio::test]

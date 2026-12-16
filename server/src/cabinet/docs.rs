@@ -23,7 +23,7 @@ use crate::domain::stock::{self as services, Quantities};
 use crate::error::{AppError, AppResult};
 use crate::models::{
     Adjustment, AdjustmentItem, Location, Product, Receipt, ReceiptItem, Supplier, Transfer, TransferItem, User, adjustment_kind,
-    place_kind, role, transfer_status,
+    role, transfer_status,
 };
 use crate::schema::{
     catalog_product, companies_location, companies_location_warehouses as links, stock_adjustment, stock_adjustmentitem,
@@ -342,15 +342,19 @@ pub async fn transfers(mut web: Web, body: Bytes) -> Response {
         .db
         .run(move |conn| {
             let places = own_ids(conn, &user)?;
+            let status = get.get("status").filter(|s| transfer_status::ALL.iter().any(|(v, _)| v == s)).map(str::to_string);
+            let place = to_int(get.get("place"));
+            // Числа на вкладках — с тем же фильтром места, что и список: иначе вкладка обещает
+            // документы, которых под ней нет.
+            let scope: Vec<i64> = if place != 0 { vec![place] } else { places.clone() };
             let counts: HashMap<String, i64> = stock_transfer::table
                 .filter(stock_transfer::source_id.eq_any(&places).or(stock_transfer::target_id.eq_any(&places)))
+                .filter(stock_transfer::source_id.eq_any(&scope).or(stock_transfer::target_id.eq_any(&scope)))
                 .group_by(stock_transfer::status)
                 .select((stock_transfer::status, diesel::dsl::count(stock_transfer::id)))
                 .load::<(String, i64)>(conn)?
                 .into_iter()
                 .collect();
-            let status = get.get("status").filter(|s| transfer_status::ALL.iter().any(|(v, _)| v == s)).map(str::to_string);
-            let place = to_int(get.get("place"));
             let filtered = || {
                 let mut query = my_transfers(&places);
                 if let Some(status) = &status {
@@ -374,15 +378,67 @@ pub async fn transfers(mut web: Web, body: Bytes) -> Response {
                 .iter()
                 .map(|(value, label)| StatusTab { value, label, count: counts.get(*value).copied().unwrap_or(0) })
                 .collect();
-            let visible = access::visible_locations(conn, &user)?;
+            // В фильтре — видимые места и все, с кем были перемещения: у склада это и другие
+            // склады, которых он не видит, и закрытые места со старыми документами.
+            let options: Vec<Location> = if user.is_company() {
+                access::visible_locations(conn, &user)?
+            } else {
+                let mut ids: Vec<i64> = access::visible_locations_query(&user).select(companies_location::id).load(conn)?;
+                ids.extend(my_transfers(&places).select(stock_transfer::source_id).distinct().load::<i64>(conn)?);
+                ids.extend(my_transfers(&places).select(stock_transfer::target_id).distinct().load::<i64>(conn)?);
+                companies_location::table
+                    .filter(companies_location::id.eq_any(ids))
+                    .order((companies_location::name.asc(), companies_location::id.asc()))
+                    .select(Location::as_select())
+                    .load(conn)?
+            };
             Ok(Outcome::Page(minijinja::context! {
                 page => Value::from(Serde(&pager.page(rows))),
                 statuses => Value::from(Serde(&statuses)),
-                places => places_value(&visible),
+                places => places_value(&options),
             }))
         })
         .await;
     finish(&mut web, &cab, "cabinet/transfers.html", outcome).await
+}
+
+/// Можно ли везти из source в target: склад — в подключённые к нему магазины и другие склады,
+/// магазин — только в подключённые склады. Те же правила, что у check_route, без запросов к базе.
+/// links: пары (магазин, склад).
+fn may_go(links: &[(i64, i64)], source: &Location, target: &Location) -> bool {
+    if source.id == target.id || source.company_id != target.company_id {
+        return false;
+    }
+    match (source.is_warehouse(), target.is_warehouse()) {
+        (true, true) => true,
+        (true, false) => links.contains(&(target.id, source.id)),
+        (false, true) => links.contains(&(source.id, target.id)),
+        (false, false) => false,
+    }
+}
+
+/// Отправитель в форме: data-targets говорит app.js, какие места оставить в «Куда».
+#[derive(Serialize)]
+struct SourceView {
+    id: i64,
+    name: String,
+    targets: String,
+}
+
+/// Почему форма пуста у склада или магазина, если связь есть, но место на том конце закрыто:
+/// «Компания ещё не подключила вас» было бы неправдой.
+fn closed_note(user: &User, closed: &[&Location]) -> Option<String> {
+    let names: Vec<String> = closed.iter().map(|p| format!("«{}»", p.name)).collect();
+    let (one, many, ask) = if user.is_store() {
+        ("Склад", "Склады", "подключить вас к другому складу")
+    } else {
+        ("Магазин", "Магазины", "подключить к вам другой магазин")
+    };
+    match names.as_slice() {
+        [] => None,
+        [name] => Some(format!("{one} {name} закрыт. Попросите компанию открыть его или {ask}.")),
+        _ => Some(format!("{many} {} закрыты. Попросите компанию открыть их или {ask}.", names.join(", "))),
+    }
 }
 
 /// mode=request: магазин заказывает. mode=ship: отправитель сразу отгружает.
@@ -406,31 +462,47 @@ pub async fn transfer_new(mut web: Web, body: Bytes) -> Response {
         .db
         .run(move |conn| {
             let own: Vec<Location> = access::own_locations(conn, &user)?.into_iter().filter(|p| p.is_active).collect();
-            let partners: Vec<Location> = access::visible_locations(conn, &user)?.into_iter().filter(|p| p.is_active).collect();
-            let (sources, targets): (Vec<Location>, Vec<Location>) = if mode == "request" {
+            let visible = access::visible_locations(conn, &user)?;
+            let (sources, pool): (Vec<Location>, Vec<Location>) = if mode == "request" {
                 (
-                    partners.iter().filter(|p| p.is_warehouse()).cloned().collect(),
+                    visible.iter().filter(|p| p.is_warehouse() && p.is_active).cloned().collect(),
                     own.iter().filter(|p| p.is_store()).cloned().collect(),
                 )
-            } else if user.is_warehouse() {
-                // Склад отгружает подключённым магазинам и другим складам компании.
-                let here = user.location_id.unwrap_or_default();
-                let linked = links::table.filter(links::to_location_id.eq(here)).select(links::from_location_id);
-                let targets: Vec<Location> = companies_location::table
+            } else {
+                // Получать может любое работающее место компании: склад отгружает и другим
+                // складам, которых он не видит. Лишнее отсеет may_go.
+                let all: Vec<Location> = companies_location::table
                     .filter(companies_location::company_id.eq(company_id))
                     .filter(companies_location::is_active.eq(true))
-                    .filter(companies_location::id.eq_any(linked).or(companies_location::kind.eq(place_kind::WAREHOUSE)))
-                    .filter(companies_location::id.ne(here))
                     .order((companies_location::name.asc(), companies_location::id.asc()))
                     .select(Location::as_select())
                     .load(conn)?;
-                (own.clone(), targets)
+                (own.clone(), all)
+            };
+            let ids: Vec<i64> = sources.iter().chain(&pool).map(|p| p.id).collect();
+            let pairs: Vec<(i64, i64)> = links::table
+                .filter(links::from_location_id.eq_any(&ids))
+                .filter(links::to_location_id.eq_any(&ids))
+                .select((links::from_location_id, links::to_location_id))
+                .load(conn)?;
+            // Куда можно из каждого отправителя. Списки «Откуда» и «Куда» — только места хотя бы
+            // с одной допустимой парой: иначе форма предлагает то, что check_route всё равно
+            // отклонит (магазин в магазин, склад в себя, неподключённый магазин).
+            let routes: Vec<(Location, Vec<i64>)> = sources
+                .into_iter()
+                .map(|source| {
+                    let to: Vec<i64> = pool.iter().filter(|t| may_go(&pairs, &source, t)).map(|t| t.id).collect();
+                    (source, to)
+                })
+                .filter(|(_, to)| !to.is_empty())
+                .collect();
+            let sources: Vec<Location> = routes.iter().map(|(source, _)| source.clone()).collect();
+            let targets: Vec<Location> = pool.into_iter().filter(|t| routes.iter().any(|(_, to)| to.contains(&t.id))).collect();
+            // Своя подсказка у компании в шаблоне; складу и магазину — закрытые места на том конце связи.
+            let closed = if user.is_company() {
+                None
             } else {
-                let targets = match user.location_id {
-                    Some(here) => partners.iter().filter(|p| p.id != here).cloned().collect(),
-                    None => partners.clone(),
-                };
-                (own.clone(), targets)
+                closed_note(&user, &visible.iter().filter(|p| !p.is_active).collect::<Vec<_>>())
             };
             let data = if is_post { &post } else { &get };
             let source = pick(&sources, data.get("source")).cloned();
@@ -471,14 +543,29 @@ pub async fn transfer_new(mut web: Web, body: Bytes) -> Response {
                     Err(e) => return Err(e),
                 }
             }
+            // Сам выбирается только единственный вариант. Получатель — единственный у выбранного
+            // отправителя, а пока отправитель не выбран — единственный вообще.
             let source_id = source.map(|p| p.id).or_else(|| (sources.len() == 1).then(|| sources[0].id));
-            let target_id = target.map(|p| p.id).or_else(|| (targets.len() == 1).then(|| targets[0].id));
+            let target_id = target.map(|p| p.id).or_else(|| {
+                let all: Vec<i64> = targets.iter().map(|t| t.id).collect();
+                let to = routes.iter().find(|(s, _)| Some(s.id) == source_id).map_or(&all, |(_, to)| to);
+                (to.len() == 1).then(|| to[0])
+            });
+            let source_views: Vec<SourceView> = routes
+                .iter()
+                .map(|(source, to)| SourceView {
+                    id: source.id,
+                    name: source.name.clone(),
+                    targets: to.iter().map(i64::to_string).collect::<Vec<_>>().join(","),
+                })
+                .collect();
             Ok(Outcome::Page(minijinja::context! {
                 mode => page_mode,
-                sources => places_value(&sources),
+                sources => Value::from(Serde(&source_views)),
                 targets => places_value(&targets),
                 source => source_id,
                 target => target_id,
+                closed => closed,
                 error => error,
                 lines_script => json_script(&lines, "initial-lines"),
             }))
@@ -553,7 +640,22 @@ fn transfer_work(conn: &mut PgConnection, user: &User, pk: i64, post: &Params, i
             _ => false,
         };
         if !allowed {
-            return Ok(Outcome::Missing);
+            // Кнопка со страницы, открытой раньше: документ тем временем отгрузили, приняли или
+            // отменили с другого входа. Это свой документ, поэтому не 404, а он сам с причиной.
+            // У заявки, которая всё ещё ждёт отгрузки, такой кнопки не было ни на одной странице.
+            let our_side = match action {
+                "ship" | "reject" => from_us,
+                "receive" => to_us,
+                "cancel" => from_us || to_us,
+                _ => false,
+            };
+            if !our_side || requested_status {
+                return Ok(Outcome::Missing);
+            }
+            return Ok(Outcome::Failed {
+                message: format!("Документ уже обработан: {}.", transfer.status_label().to_lowercase()),
+                to: path("transfers_detail", &[&pk]),
+            });
         }
         for (key, value) in post.items() {
             if let Some(id) = key.strip_prefix("qty_") {

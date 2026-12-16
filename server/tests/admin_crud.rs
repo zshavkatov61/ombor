@@ -10,7 +10,11 @@ use std::time::Duration;
 
 use common::*;
 use diesel::prelude::*;
-use ombor::schema::{catalog_barcode, catalog_product, companies_company, companies_location, companies_location_warehouses};
+use ombor::models::{Location, Product};
+use ombor::schema::{
+    catalog_barcode, catalog_category, catalog_product, companies_company, companies_location, companies_location_warehouses,
+    stock_supplier,
+};
 use support::*;
 
 async fn root() -> Browser {
@@ -21,6 +25,80 @@ async fn root() -> Browser {
 
 fn company_id(name: &str) -> i64 {
     companies_company::table.filter(companies_company::name.eq(name)).select(companies_company::id).first(&mut conn()).unwrap()
+}
+
+async fn post_pairs(browser: &Browser, path: &str, pairs: &[(String, String)]) -> Page {
+    let refs: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    browser.post(path, &refs).await
+}
+
+/// Поля формы с заменой и добавлением значений.
+fn with(mut pairs: Vec<(String, String)>, changes: &[(&str, &str)]) -> Vec<(String, String)> {
+    for (key, value) in changes {
+        match pairs.iter_mut().find(|(k, _)| k == key) {
+            Some(pair) => pair.1 = value.to_string(),
+            None => pairs.push((key.to_string(), value.to_string())),
+        }
+    }
+    pairs
+}
+
+/// Подключённые склады магазина из базы.
+fn warehouses_of(store: i64) -> Vec<i64> {
+    companies_location_warehouses::table
+        .filter(companies_location_warehouses::from_location_id.eq(store))
+        .select(companies_location_warehouses::to_location_id)
+        .order(companies_location_warehouses::to_location_id)
+        .load(&mut conn())
+        .unwrap()
+}
+
+fn place(id: i64) -> Location {
+    companies_location::table.find(id).select(Location::as_select()).first(&mut conn()).unwrap()
+}
+
+/// Форма места с сохранёнными значениями, как её отправит страница изменения.
+fn place_form(place: &Location, changes: &[(&str, &str)]) -> Vec<(String, String)> {
+    let linked: Vec<String> = warehouses_of(place.id).iter().map(i64::to_string).collect();
+    let pairs = vec![
+        ("company".to_string(), place.company_id.to_string()),
+        ("kind".to_string(), place.kind.clone()),
+        ("name".to_string(), place.name.clone()),
+        ("is_active".to_string(), "on".to_string()),
+        ("warehouses".to_string(), linked.join(",")),
+    ];
+    with(pairs, changes)
+}
+
+/// Форма товара с сохранёнными значениями, без строк штрихкодов (они не меняются).
+fn product_form(product: &Product, changes: &[(&str, &str)]) -> Vec<(String, String)> {
+    let pairs = vec![
+        ("company".to_string(), product.company_id.to_string()),
+        ("category".to_string(), product.category_id.map(|c| c.to_string()).unwrap_or_default()),
+        ("name".to_string(), product.name.clone()),
+        ("sku".to_string(), product.sku.clone()),
+        ("unit".to_string(), product.unit.clone()),
+        ("sale_price".to_string(), product.sale_price.to_string()),
+        ("cost_price".to_string(), product.cost_price.to_string()),
+        ("min_stock".to_string(), product.min_stock.to_string()),
+        ("vat_percent".to_string(), product.vat_percent.to_string()),
+        ("is_active".to_string(), "on".to_string()),
+        ("barcodes-TOTAL_FORMS".to_string(), "0".to_string()),
+        ("barcodes-INITIAL_FORMS".to_string(), "0".to_string()),
+    ];
+    with(pairs, changes)
+}
+
+fn product(id: i64) -> Product {
+    catalog_product::table.find(id).select(Product::as_select()).first(&mut conn()).unwrap()
+}
+
+fn create_category(company: i64, name: &str) -> i64 {
+    diesel::insert_into(catalog_category::table)
+        .values((catalog_category::company_id.eq(company), catalog_category::name.eq(name)))
+        .returning(catalog_category::id)
+        .get_result(&mut conn())
+        .unwrap()
 }
 
 #[tokio::test]
@@ -237,6 +315,201 @@ async fn location_warehouses_through_raw_ids() {
     );
     let history = browser.get(&format!("/admin/companies/location/{id}/history/")).await;
     assert!(history.text().contains("Изменено Работает и Подключённые склады."), "{}", history.text());
+}
+
+/// Окно выбора подключённых складов показывает склады компании магазина, и сохраняются только
+/// они: ни чужая компания, ни магазин, ни сам магазин (касса магазина видит остатки этих складов).
+#[tokio::test]
+async fn store_links_only_to_warehouses_of_its_company() {
+    let w = make_world();
+    let other = make_world();
+    let browser = root().await;
+    let shop = format!("/admin/companies/location/{}/change/", w.shop1.id);
+    let page = browser.get(&shop).await;
+    let lookup = format!(
+        "href=\"/admin/companies/location/?_to_field=id&_popup=1&kind__exact=warehouse&company__id__exact={}\"",
+        w.company.id
+    );
+    assert!(page.has(&lookup), "{}", page.body);
+    let popup = browser
+        .get(&format!(
+            "/admin/companies/location/?_to_field=id&_popup=1&kind__exact=warehouse&company__id__exact={}",
+            w.company.id
+        ))
+        .await;
+    for (place, shown) in [(&w.wh1, true), (&w.wh2, true), (&w.shop1, false), (&w.shop2, false), (&other.wh1, false)] {
+        assert_eq!(popup.has(&format!("data-lookup-value=\"{}\"", place.id)), shown, "{} {}", place.name, place.id);
+    }
+
+    let wrong = "Магазин подключается только к складам своей компании.";
+    for bad in [format!("{},{}", w.wh1.id, w.shop2.id), other.wh1.id.to_string(), w.shop1.id.to_string()] {
+        let page = post_pairs(&browser, &shop, &place_form(&w.shop1, &[("warehouses", &bad)])).await;
+        assert_eq!(page.status, 200, "{bad}");
+        assert!(page.text().contains(wrong), "{bad}: {}", page.text());
+        assert_eq!(warehouses_of(w.shop1.id), [w.wh1.id], "{bad}");
+    }
+    let both = format!("{},{}", w.wh1.id, w.wh2.id);
+    let page = post_pairs(&browser, &shop, &place_form(&w.shop1, &[("warehouses", &both)])).await;
+    assert_eq!(page.status, 302, "{}", page.text());
+    assert_eq!(warehouses_of(w.shop1.id), [w.wh1.id, w.wh2.id]);
+
+    // У склада подключённых складов не бывает: ни при изменении, ни при добавлении.
+    let only_store = "Склады подключаются только к магазину.";
+    let wh1 = format!("/admin/companies/location/{}/change/", w.wh1.id);
+    let page = post_pairs(&browser, &wh1, &place_form(&w.wh1, &[("warehouses", &w.wh2.id.to_string())])).await;
+    assert_eq!(page.status, 200);
+    assert!(page.text().contains(only_store), "{}", page.text());
+    assert!(warehouses_of(w.wh1.id).is_empty());
+    let company = w.company.id.to_string();
+    let wh2 = w.wh2.id.to_string();
+    let new = |kind: &str, warehouses: &str| {
+        with(Vec::new(), &[("company", &company), ("kind", kind), ("name", "Новое место"), ("warehouses", warehouses)])
+    };
+    let page = post_pairs(&browser, "/admin/companies/location/add/", &new("warehouse", &wh2)).await;
+    assert!(page.text().contains(only_store), "{}", page.text());
+    let page = post_pairs(&browser, "/admin/companies/location/add/", &new("store", &other.wh2.id.to_string())).await;
+    assert!(page.text().contains(wrong), "{}", page.text());
+    let page = post_pairs(&browser, "/admin/companies/location/add/", &new("store", &wh2)).await;
+    assert_eq!(page.status, 302, "{}", page.text());
+}
+
+/// Вид и компанию места с пользователями, кассами, связями, остатками или документами не меняют:
+/// роль пользователей перестала бы совпадать с местом, а остатки ушли бы в чужую компанию.
+/// Пустое место поменять можно; свои склады магазина задаёт эта же форма.
+#[tokio::test]
+async fn used_place_keeps_kind_and_company() {
+    let w = make_world();
+    fill(&w);
+    let other = make_world();
+    let browser = root().await;
+    let path = |place: &Location| format!("/admin/companies/location/{}/change/", place.id);
+    let page = post_pairs(&browser, &path(&w.wh2), &place_form(&w.wh2, &[("kind", "store")])).await;
+    assert_eq!(page.status, 200);
+    let text = page.text();
+    assert!(
+        text.contains("Вид нельзя изменить: у склада есть подключённые магазины и пользователи. Создайте новый магазин."),
+        "{text}"
+    );
+    let moved = other.company.id.to_string();
+    let page =
+        post_pairs(&browser, &path(&w.wh1), &place_form(&w.wh1, &[("company", &moved), ("name", "Склад 1 перенос")])).await;
+    assert_eq!(page.status, 200);
+    let text = page.text();
+    assert!(
+        text.contains("Компанию нельзя изменить: у склада есть подключённые магазины, пользователи, остатки и документы."),
+        "{text}"
+    );
+    let page = post_pairs(&browser, &path(&w.shop1), &place_form(&w.shop1, &[("kind", "warehouse"), ("warehouses", "")])).await;
+    assert!(
+        page.text().contains("Вид нельзя изменить: у магазина есть кассы и пользователи. Создайте новый склад."),
+        "{}",
+        page.text()
+    );
+    // Скрипт очистил скрытое поле складов, но форма с ошибкой показывает сохранённые связи:
+    // вернув вид «Магазин», их не потеряют.
+    assert!(page.has(&format!("name=\"warehouses\" id=\"id_warehouses\" value=\"{}\"", w.wh1.id)), "{}", page.body);
+    assert_eq!((place(w.wh2.id).kind.as_str(), place(w.wh1.id).company_id), ("warehouse", w.company.id));
+    assert_eq!((place(w.shop1.id).kind.as_str(), warehouses_of(w.shop1.id)), ("store", vec![w.wh1.id]));
+
+    // Новый магазин, подключённый к складу, но без всего остального: становится складом,
+    // связь снимается этой же формой (скрипт очищает скрытое поле), потом меняет компанию.
+    let fresh = create_location(&mut conn(), &w.company, "store", "Магазин 9");
+    link(&mut conn(), &fresh, &w.wh1);
+    let page = post_pairs(&browser, &path(&fresh), &place_form(&fresh, &[("kind", "warehouse"), ("warehouses", "")])).await;
+    assert_eq!(page.status, 302, "{}", page.text());
+    assert!(warehouses_of(fresh.id).is_empty());
+    let page = post_pairs(&browser, &path(&fresh), &place_form(&place(fresh.id), &[("company", &moved)])).await;
+    assert_eq!(page.status, 302, "{}", page.text());
+    assert_eq!((place(fresh.id).kind.as_str(), place(fresh.id).company_id), ("warehouse", other.company.id));
+}
+
+/// Категория товара — только своей компании; окно выбора показывает категории компании товара.
+/// Компанию товара с остатками и документами, категории с товарами и поставщика с приходами
+/// не меняют; товар без них переходит вместе со штрихкодами, и кассы обеих компаний узнают.
+#[tokio::test]
+async fn product_category_and_supplier_stay_in_their_company() {
+    let w = make_world();
+    let other = make_world();
+    let browser = root().await;
+    let own = create_category(w.company.id, "Напитки");
+    let alien = create_category(other.company.id, "Чужая категория");
+    let tea = format!("/admin/catalog/product/{}/change/", w.tea.id);
+    let page = browser.get(&tea).await;
+    let lookup = format!("href=\"/admin/catalog/category/?_to_field=id&_popup=1&company__id__exact={}\"", w.company.id);
+    assert!(page.has(&lookup), "{}", page.body);
+    let popup = browser.get(&format!("/admin/catalog/category/?_to_field=id&_popup=1&company__id__exact={}", w.company.id)).await;
+    assert!(popup.has(&format!("data-lookup-value=\"{own}\"")) && !popup.has(&format!("data-lookup-value=\"{alien}\"")));
+
+    let page = post_pairs(&browser, &tea, &product_form(&w.tea, &[("category", &alien.to_string())])).await;
+    assert_eq!(page.status, 200);
+    assert!(page.text().contains("Категория другой компании."), "{}", page.text());
+    assert_eq!(product(w.tea.id).category_id, None);
+    let page = post_pairs(&browser, &tea, &product_form(&w.tea, &[("category", &own.to_string())])).await;
+    assert_eq!(page.status, 302, "{}", page.text());
+    assert_eq!(product(w.tea.id).category_id, Some(own));
+    // Сменили только компанию товара: прежняя категория теперь чужая.
+    let moved = other.company.id.to_string();
+    let page = post_pairs(&browser, &tea, &product_form(&product(w.tea.id), &[("company", &moved)])).await;
+    assert!(page.text().contains("Категория другой компании."), "{}", page.text());
+
+    // Категорию с товарами в другую компанию не переносят.
+    let category = format!("/admin/catalog/category/{own}/change/");
+    let page = browser.post(&category, &[("company", &moved), ("name", "Напитки")]).await;
+    assert_eq!(page.status, 200);
+    assert!(page.text().contains("Компанию нельзя изменить: у категории есть товары."), "{}", page.text());
+
+    // Товар с остатками и приходом остаётся в своей компании.
+    fill(&w);
+    let sugar = format!("/admin/catalog/product/{}/change/", w.sugar.id);
+    let page = post_pairs(&browser, &sugar, &product_form(&product(w.sugar.id), &[("company", &moved)])).await;
+    assert_eq!(page.status, 200);
+    assert!(page.text().contains("Компанию нельзя изменить: у товара есть остатки и документы."), "{}", page.text());
+    assert_eq!(product(w.sugar.id).company_id, w.company.id);
+
+    // Товар без остатков и документов переходит, штрихкоды с ним, кассы обеих компаний узнают.
+    let salt = create_product(&mut conn(), &w.company, "Соль", "pcs", "3000");
+    create_barcode(&mut conn(), &salt, "4780000000555");
+    events_ready().await;
+    let hub = server().state.hub.clone();
+    let mut old_company = hub.join(vec![format!("company.{}", w.company.id)]);
+    let mut new_company = hub.join(vec![format!("company.{}", other.company.id)]);
+    let page = post_pairs(
+        &browser,
+        &format!("/admin/catalog/product/{}/change/", salt.id),
+        &product_form(&salt, &[("company", &moved)]),
+    )
+    .await;
+    assert_eq!(page.status, 302, "{}", page.text());
+    assert_eq!(product(salt.id).company_id, other.company.id);
+    let codes: Vec<i64> = catalog_barcode::table
+        .filter(catalog_barcode::product_id.eq(salt.id))
+        .select(catalog_barcode::company_id)
+        .load(&mut conn())
+        .unwrap();
+    assert_eq!(codes, [other.company.id]);
+    for member in [&mut old_company, &mut new_company] {
+        let got = tokio::time::timeout(Duration::from_secs(3), member.events.recv()).await.unwrap();
+        assert_eq!(got.as_deref(), Some("catalog"));
+    }
+
+    // Поставщика с приходами в другую компанию не переносят.
+    let supplier: ombor::models::Supplier = diesel::insert_into(stock_supplier::table)
+        .values((
+            stock_supplier::name.eq("Поставщик Х"),
+            stock_supplier::phone.eq(""),
+            stock_supplier::company_id.eq(w.company.id),
+        ))
+        .returning(ombor::models::Supplier::as_returning())
+        .get_result(&mut conn())
+        .unwrap();
+    let lines = serde_json::json!([line(&w.tea, "1", Some("10000"))]);
+    ombor::domain::stock::create_receipt(&mut conn(), &w.wh1_user, &w.wh1, &lines, Some(&supplier), "", None).unwrap();
+    let path = format!("/admin/stock/supplier/{}/change/", supplier.id);
+    let page = browser.post(&path, &[("company", &moved), ("name", "Поставщик Х"), ("phone", "")]).await;
+    assert_eq!(page.status, 200);
+    assert!(page.text().contains("Компанию нельзя изменить: у поставщика есть приходы."), "{}", page.text());
+    let page = browser.post(&path, &[("company", &w.company.id.to_string()), ("name", "Поставщик Х"), ("phone", "+998")]).await;
+    assert_eq!(page.status, 302, "{}", page.text());
 }
 
 #[tokio::test]

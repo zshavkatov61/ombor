@@ -113,16 +113,26 @@ pub async fn stock(mut web: Web, body: Bytes) -> Response {
 fn stock_page(conn: &mut PgConnection, user: &User, company_id: i64, get: &Params) -> AppResult<Value> {
     use crate::schema::companies_location as places_t;
     // Магазин видит свой остаток первым, остальные начинают со складов.
-    let query = access::visible_locations_query(user).filter(places_t::is_active.eq(true));
+    let query = access::visible_locations_query(user);
     let query = if user.is_store() {
         query.order((places_t::kind.asc(), places_t::name.asc()))
     } else {
         query.order((places_t::kind.desc(), places_t::name.asc()))
     };
-    let places: Vec<Location> = query.select(Location::as_select()).load(conn)?;
+    let visible: Vec<Location> = query.select(Location::as_select()).load(conn)?;
+    let mut places: Vec<Location> = visible.iter().filter(|p| p.is_active).cloned().collect();
     let chosen = to_int(get.get("place"));
-    let picked: Vec<Location> = places.iter().filter(|p| p.id == chosen).cloned().collect();
-    let columns = if picked.is_empty() { places.clone() } else { picked };
+    // Выбранное место показывается и закрытым (кнопка «Остатки» на его карточке: что ещё надо
+    // вывезти), а чужое или неизвестное — пустой таблицей, а не остатками всех мест.
+    let picked = visible.iter().find(|p| p.id == chosen);
+    let columns: Vec<Location> = match picked {
+        Some(place) => vec![place.clone()],
+        None if chosen == 0 => places.clone(),
+        None => Vec::new(),
+    };
+    if let Some(place) = picked.filter(|p| !p.is_active) {
+        places.push(Location { name: format!("{} (закрыт)", place.name), ..place.clone() });
+    }
     let column_ids: Vec<i64> = columns.iter().map(|c| c.id).collect();
     let state = get.get("state").unwrap_or_default().to_string();
     let filtered = || -> ProductQuery {
@@ -206,6 +216,7 @@ fn stock_page(conn: &mut PgConnection, user: &User, company_id: i64, get: &Param
         rows => Value::from(Serde(&rows)),
         page => Value::from(Serde(&pager.page(Vec::<()>::new()))),
         chosen => chosen,
+        missing => chosen != 0 && picked.is_none(),
         categories => categories_value(&categories),
     })
 }

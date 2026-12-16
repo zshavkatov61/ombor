@@ -324,38 +324,87 @@
     });
   }
 
+  // Фильтры окна выбора: значение ставит фильтр, пустое убирает. Остальное в адресе
+  // (_popup, _to_field) не трогается, поэтому вызывать можно сколько угодно раз.
+  function setLookupFilters(lookup, filters) {
+    if (!lookup) return;
+    var url = new URL(lookup.getAttribute("href"), window.location.href);
+    Object.keys(filters).forEach(function (key) {
+      if (filters[key]) url.searchParams.set(key, filters[key]);
+      else url.searchParams.delete(key);
+    });
+    lookup.setAttribute("href", url.pathname + url.search);
+  }
+
+  // Номер компании из поля формы. Сервер принимает его и с пробелами вокруг, а фильтр окна
+  // с пробелами неверный, и окно показало бы места всех компаний; не число — без фильтра.
+  function companyId(company) {
+    var id = company ? company.value.trim() : "";
+    return /^\d+$/.test(id) ? id : "";
+  }
+
+  // Поле скрывается вместе со строкой формы; значение откладывается и возвращается, если поле
+  // снова нужно (случайно переключили и вернули). Возвращает sync(show).
+  function toggleRow(input, label) {
+    var row = input.closest(".form-row");
+    var saved = { value: "", label: "" };
+    return function (show) {
+      row.classList.toggle("hidden", !show);
+      if (!show && input.value) {
+        saved = { value: input.value, label: label ? label.innerHTML : "" };
+        input.value = "";
+        if (label) label.innerHTML = "";
+      } else if (show && !input.value && saved.value) {
+        input.value = saved.value;
+        if (label) label.innerHTML = saved.label;
+      }
+    };
+  }
+
   // Пользователь: у аккаунта компании места нет, поле «Склад или магазин» показывается только
   // для входа склада или магазина. Окно выбора открывается с местами этого вида и этой компании.
   function initUserRole() {
     var role = $('select[name="role"]');
     var input = $("#id_location");
-    var row = input && input.closest(".form-row");
-    if (!role || !input || !row) return;
+    if (!role || !input || !input.closest(".form-row")) return;
     var lookup = $("#lookup_id_location");
-    var label = document.querySelector('[data-label-for="id_location"]');
     var company = $("#id_company");
-    var base = lookup ? lookup.getAttribute("href") : "";
-    // Случайно переключили на «Компанию» и обратно: выбранное место возвращается.
-    var saved = { value: "", label: "" };
+    var show = toggleRow(input, document.querySelector('[data-label-for="id_location"]'));
     function sync() {
       var place = role.value === "warehouse" || role.value === "store";
-      row.classList.toggle("hidden", !place);
-      if (!place && input.value) {
-        saved = { value: input.value, label: label ? label.innerHTML : "" };
-        input.value = "";
-        if (label) label.innerHTML = "";
-      } else if (place && !input.value && saved.value) {
-        input.value = saved.value;
-        if (label) label.innerHTML = saved.label;
-      }
-      if (lookup && base) {
-        var url = base + (base.indexOf("?") === -1 ? "?" : "&") + "kind__exact=" + encodeURIComponent(role.value);
-        if (company && company.value) url += "&company__id__exact=" + encodeURIComponent(company.value);
-        lookup.setAttribute("href", url);
-      }
+      show(place);
+      setLookupFilters(lookup, { kind__exact: place ? role.value : "", company__id__exact: companyId(company) });
     }
     role.addEventListener("change", sync);
     if (company) company.addEventListener("change", sync);
+    sync();
+  }
+
+  // Склад или магазин: подключённые склады бывают только у магазина, у склада поле скрыто.
+  // Окно выбора показывает склады той же компании, как выбор в кабинете.
+  function initPlaceLinks() {
+    var kind = $('select[name="kind"]');
+    var input = $("#id_warehouses");
+    if (!kind || !input || !input.closest(".form-row")) return;
+    var lookup = $("#lookup_id_warehouses");
+    var company = $("#id_company");
+    var show = toggleRow(input, null);
+    function sync() {
+      show(kind.value === "store");
+      setLookupFilters(lookup, { kind__exact: "warehouse", company__id__exact: companyId(company) });
+    }
+    kind.addEventListener("change", sync);
+    if (company) company.addEventListener("change", sync);
+    sync();
+  }
+
+  // Товар: окно выбора категории показывает категории компании товара.
+  function initProductCategory() {
+    var lookup = $("#lookup_id_category");
+    var company = $("#id_company");
+    if (!lookup || !company) return;
+    function sync() { setLookupFilters(lookup, { company__id__exact: companyId(company) }); }
+    company.addEventListener("change", sync);
     sync();
   }
 
@@ -406,6 +455,8 @@
     initDual();
     initLookups();
     initUserRole();
+    initPlaceLinks();
+    initProductCategory();
     initInlines();
     initCancel();
     // Меню пользователя закрывается щелчком мимо него.

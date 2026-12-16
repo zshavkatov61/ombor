@@ -321,3 +321,55 @@ async fn location_lookup_window_filters_by_kind_and_company() {
     assert_eq!(page.status, 302);
     assert_eq!(page.location.as_deref(), Some("/admin/companies/location/?e=1&_popup=1&_to_field=id"));
 }
+
+/// Номер компании с пробелами вокруг (вставили из буфера) не ломает окно выбора: int() в
+/// Python их пропускает, и окно показывает места этой компании, а не все. Форма пользователя
+/// сразу открывает окно с видом роли и компанией. Поиск в окне и в списке оставляет
+/// сортировку, как search_form.html в Django.
+#[tokio::test]
+async fn lookup_window_keeps_filters_with_spaces_and_sort_after_search() {
+    let w = make_world();
+    let other = make_world();
+    staff(&mut conn(), &format!("{}_root", w.prefix), true, &[]);
+    let browser = Browser::login(&format!("{}_root", w.prefix)).await;
+    let base = "/admin/companies/location/?_to_field=id&_popup=1";
+    for company in [format!("%20{}", w.company.id), format!("{}%20", w.company.id)] {
+        let page = browser.get(&format!("{base}&kind__exact=store&company__id__exact={company}")).await;
+        assert_eq!(page.status, 200, "{company}: {:?}", page.location);
+        for (place, shown) in [(&w.shop1, true), (&w.shop2, true), (&w.wh1, false), (&other.shop1, false)] {
+            assert_eq!(page.has(&format!("data-lookup-value=\"{}\"", place.id)), shown, "{company}: {}", place.name);
+        }
+    }
+    let page = browser.get(&format!("/admin/companies/location/?company__id__exact=%20{}", w.company.id)).await;
+    assert!(page.text().contains("4 результата"), "{}", page.text());
+
+    // Форма пользователя склада: окно сразу со складами его компании; компания с пробелами
+    // после ошибки формы тоже даёт верный фильтр.
+    let path = format!("/admin/users/user/{}/change/", w.wh1_user.id);
+    let form = browser.get(&path).await;
+    let lookup = format!("href=\"{base}&kind__exact=warehouse&company__id__exact={}\"", w.company.id);
+    assert!(form.has(&lookup), "{}", form.body);
+    let spaced = format!(" {} ", w.company.id);
+    let page = browser.post(&path, &[("username", &w.wh1_user.username), ("company", &spaced), ("role", "store")]).await;
+    assert_eq!(page.status, 200);
+    assert!(page.has(&format!("href=\"{base}&kind__exact=store&company__id__exact={}\"", w.company.id)), "{}", page.body);
+
+    // Поиск оставляет сортировку (o) вместе с режимом окна и фильтром.
+    let sorted = format!("{base}&company__id__exact={}&o=-0", w.company.id);
+    let page = browser.get(&sorted).await;
+    for (name, value) in [
+        ("_popup", "1".to_string()),
+        ("_to_field", "id".into()),
+        ("company__id__exact", w.company.id.to_string()),
+        ("o", "-0".into()),
+    ] {
+        assert!(page.has(&format!("<input type=\"hidden\" name=\"{name}\" value=\"{value}\">")), "{name}: {}", page.body);
+    }
+    assert!(!page.has("<input type=\"hidden\" name=\"q\""));
+    let q: String = form_urlencoded::byte_serialize("Склад".as_bytes()).collect();
+    let page = browser.get(&format!("{sorted}&q={q}")).await;
+    let at = |place: &ombor::models::Location| page.body.find(&format!("data-lookup-value=\"{}\"", place.id)).unwrap();
+    assert!(at(&w.wh2) < at(&w.wh1), "по названию в обратном порядке");
+    let list = browser.get("/admin/companies/location/?o=-1").await;
+    assert!(list.has("<input type=\"hidden\" name=\"o\" value=\"-1\">"), "{}", list.body);
+}

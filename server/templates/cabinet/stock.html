@@ -22,5 +22,5 @@
 </table></div>
 <p class="legend"><span><span class="cell-low">12</span>меньше минимума</span><span><span class="cell-minus">−3</span>продано больше, чем числилось</span></p>
 {% include "cabinet/_pager.html" %}
-{% else %}<div class="empty"><p>{% if request.GET.q or request.GET.state or request.GET.category %}По этим условиям ничего нет.{% else %}Товаров пока нет.{% endif %}</p>{% if request.GET %}<a class="btn" href="{{ url('stock') }}">Сбросить фильтры</a>{% elif not user.is_store %}<a class="btn" href="{{ url('products_new') }}">Добавить товар</a>{% endif %}</div>{% endif %}
+{% else %}<div class="empty"><p>{% if missing %}Такого склада или магазина нет.{% elif request.GET.q or request.GET.state or request.GET.category %}По этим условиям ничего нет.{% else %}Товаров пока нет.{% endif %}</p>{% if request.GET %}<a class="btn" href="{{ url('stock') }}">Сбросить фильтры</a>{% elif not user.is_store %}<a class="btn" href="{{ url('products_new') }}">Добавить товар</a>{% endif %}</div>{% endif %}
 {% endblock %}

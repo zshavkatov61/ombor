@@ -91,9 +91,9 @@ enum Int {
 }
 
 /// int(value) для целого столбца; слишком большое по модулю число — не ошибка, а выход за
-/// диапазон, как IntegerFieldOverflow.
+/// диапазон, как IntegerFieldOverflow. Пробелы вокруг int() в Python пропускает.
 fn parse_int(raw: &str) -> Result<Int, Incorrect> {
-    match raw.parse::<i64>() {
+    match raw.trim().parse::<i64>() {
         Ok(value) => Ok(Int::Value(value)),
         Err(e) => match e.kind() {
             std::num::IntErrorKind::PosOverflow => Ok(Int::Over),
@@ -343,7 +343,7 @@ fn spec_condition(spec: &Spec, model: &Model, params: &Params, sql: &mut Sql) ->
     match spec {
         Spec::LogUser { .. } => {
             if let Some(value) = params.get("logentry_user") {
-                match parse_int(value.trim())? {
+                match parse_int(value)? {
                     Int::Value(id) => {
                         sql.push(" AND t.\"user_id\" = ");
                         sql.bind(Some(id.to_string()), "bigint");
@@ -1067,7 +1067,8 @@ pub async fn view(web: &mut Web, ctx: &Ctx, model: &'static Model, request: Requ
         clear_filters => clear_filters,
         search_fields => !model.admin().search_fields.is_empty(),
         q => params.get("q").unwrap_or_default(),
-        search_hidden => params.map.iter().filter(|(k, _)| k.as_str() != "q" && k.as_str() != "o").flat_map(|(k, vs)| vs.iter().map(move |v| (k.clone(), v.clone()))).collect::<Vec<_>>(),
+        // Как search_form.html: всё, кроме самого поиска, остаётся, и сортировка (o) тоже.
+        search_hidden => params.map.iter().filter(|(k, _)| k.as_str() != "q").flat_map(|(k, vs)| vs.iter().map(move |v| (k.clone(), v.clone()))).collect::<Vec<_>>(),
         filtered => filtered,
         result_count => loaded.result_count,
         full_count => loaded.full_count,

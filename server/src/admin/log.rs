@@ -199,7 +199,22 @@ mod tests {
     #[test]
     fn messages_are_rendered_like_django() {
         let stored = "[{\"changed\": {\"fields\": [\"Username\", \"Name\", \"Superuser status\", \"Groups\"]}}]";
-        assert_eq!(render(stored), "Изменено Имя пользователя, Имя, Superuser status и Groups.");
+        assert_eq!(render(stored), "Изменено Имя пользователя, Имя, Статус суперпользователя и Группы.");
+        // Подписи, которые Django оставлял английскими, и старые записи до перевода полей.
+        let stored = "[{\"changed\": {\"fields\": [\"User permissions\", \"Last login\", \"Date joined\"]}}]";
+        assert_eq!(render(stored), "Изменено Права пользователя, Последний вход и Дата регистрации.");
+        assert_eq!(
+            render("[{\"changed\": {\"fields\": [\"Company\", \"Location\"]}}]"),
+            "Изменено Компания и Склад или магазин."
+        );
+        assert_eq!(
+            render("[{\"changed\": {\"fields\": [\"App version\", \"Uuid\"]}}]"),
+            "Изменено Версия программы и Номер компьютера."
+        );
+        assert_eq!(
+            render("[{\"changed\": {\"fields\": [\"Email address\", \"Verified\"]}}]"),
+            "Изменено Адрес электронной почты и Подтверждён."
+        );
         assert_eq!(render("[{\"added\": {}}]"), "Добавлено.");
         assert_eq!(render("[]"), "Ни одно поле не изменено.");
         assert_eq!(render("[{\"changed\": {\"fields\": [\"password\"]}}]"), "Изменено пароль.");

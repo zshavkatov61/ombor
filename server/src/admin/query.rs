@@ -159,12 +159,36 @@ pub fn repr_expr(model: &Model, alias: &str) -> String {
             "json_build_object('flag', {alias}.action_flag, 'repr', {alias}.object_repr, 'msg', {alias}.change_message)::text"
         ),
         Repr::ContentType => content_type_case(alias),
+        // Названия стандартных прав Django хранит по-английски («Can add product»); показываются
+        // они по-русски, по кодовому названию. В базе название не меняется.
         Repr::Permission => format!(
-            "(SELECT {} FROM django_content_type x_ct WHERE x_ct.id = {alias}.content_type_id) || ' | ' || {alias}.name",
+            "(SELECT {} || ' | ' || CASE {alias}.codename WHEN 'add_' || x_ct.model THEN 'Может добавлять' \
+             WHEN 'change_' || x_ct.model THEN 'Может изменять' WHEN 'delete_' || x_ct.model THEN 'Может удалять' \
+             WHEN 'view_' || x_ct.model THEN 'Может просматривать' ELSE {alias}.name END \
+             FROM django_content_type x_ct WHERE x_ct.id = {alias}.content_type_id)",
             content_type_case("x_ct")
         ),
+        Repr::Pair(left, right) => {
+            // Свои псевдонимы от псевдонима строки: вложенные запросы не перекрывают внешние.
+            let side = |name: &str, inner: String| -> String {
+                let Some((field, target)) = model.field(name).and_then(|f| f.target().map(|t| (f, t))) else {
+                    return "''".into();
+                };
+                format!(
+                    "(SELECT {} FROM {} {inner} WHERE {inner}.{} = {alias}.{})",
+                    repr_expr(target, &inner),
+                    q(target.table),
+                    q(target.pk.column()),
+                    q(field.column)
+                )
+            };
+            format!("{} || ' → ' || {}", side(left, format!("{alias}_l")), side(right, format!("{alias}_r")))
+        }
     }
 }
+
+/// Право, оставшееся от удалённого приложения django-rosetta: в выборе прав его не показываем.
+const DEAD_PERMISSIONS: &[&str] = &["can_change_rosetta_messages"];
 
 /// Подпись типа содержимого: CASE по известным моделям, иначе «app | model».
 fn content_type_case(alias: &str) -> String {
@@ -346,6 +370,7 @@ pub fn choices(conn: &mut PgConnection, key: &str) -> QueryResult<Vec<(String, S
     };
     let mut aliases = Aliases::default();
     let mut terms: Vec<String> = ordering.iter().flat_map(|name| order_terms(target, "t", name, &mut aliases, 0)).collect();
+    let mut filter = String::new();
     if target.name == "permission" {
         // Meta.ordering у Permission: по приложению, модели и кодовому названию.
         terms = vec![
@@ -353,10 +378,12 @@ pub fn choices(conn: &mut PgConnection, key: &str) -> QueryResult<Vec<(String, S
             "(SELECT x_c.model FROM django_content_type x_c WHERE x_c.id = t.content_type_id) ASC".into(),
             "t.codename ASC".into(),
         ];
+        let dead: Vec<String> = DEAD_PERMISSIONS.iter().map(|code| literal(code)).collect();
+        filter = format!(" WHERE t.codename NOT IN ({})", dead.join(", "));
     }
     terms.push(format!("t.{} ASC", q(target.pk.column())));
     let sql = Sql::new(format!(
-        "SELECT t.{}::text AS pk, ({}) AS label FROM {} t ORDER BY {}",
+        "SELECT t.{}::text AS pk, ({}) AS label FROM {} t{filter} ORDER BY {}",
         q(target.pk.column()),
         repr_expr(target, "t"),
         q(target.table),

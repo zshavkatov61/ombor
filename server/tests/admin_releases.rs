@@ -304,7 +304,8 @@ async fn user_picture_upload_and_clear() {
     let date_joined =
         |page: &Page| (input_value(&page.body, "date_joined_0").unwrap(), input_value(&page.body, "date_joined_1").unwrap());
     let form = browser.get(&path).await;
-    assert!(form.text().contains("No Image"));
+    // У Django «No Image»; подписи админки по-русски.
+    assert!(form.text().contains("Превью: Нет фото"), "{}", form.text());
     let (day, at) = date_joined(&form);
     let company = w.company.id.to_string();
     let fields = [

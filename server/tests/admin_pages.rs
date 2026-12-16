@@ -143,3 +143,64 @@ async fn groups_use_dual_list_and_log_permissions() {
     let form = browser.get(&format!("/admin/users/user/{me}/change/")).await;
     assert_eq!(form.body.matches("name=\"_save\"").count(), 2);
 }
+
+/// Подписи без verbose_name у Django, названия прав, сообщения журнала и запись журнала
+/// показываются по-русски; в базе журнал остаётся как у Django.
+#[tokio::test]
+async fn labels_permissions_and_log_messages_are_russian() {
+    use diesel::prelude::*;
+    use ombor::schema::django_admin_log;
+    let w = make_world();
+    let root = format!("{}_labels", w.prefix);
+    let me = staff(&mut conn(), &root, true, &[]);
+    let browser = Browser::login(&root).await;
+    for (path, russian, english) in [
+        ("/admin/companies/company/".to_string(), "Создана", "Created at"),
+        ("/admin/catalog/product/".to_string(), "Изменён", "Updated at"),
+        ("/admin/companies/device/".to_string(), "Версия программы", "App version"),
+        (format!("/admin/companies/device/{}/change/", w.device.id), "Номер компьютера:", "Uuid"),
+        (format!("/admin/companies/device/{}/change/", w.device.id), "Версия программы:", "App version"),
+        ("/admin/users/devicetoken/".to_string(), "Сессии касс", "Created at"),
+    ] {
+        let page = browser.get(&path).await;
+        assert_eq!(page.status, 200, "{path}");
+        let text = page.text();
+        assert!(text.contains(russian) && !text.contains(english), "{path}: {text}");
+    }
+    // Тот же номер компьютера: понятная ошибка поля, а не «… с таким Uuid уже существует».
+    let uuid = w.device.uuid.to_string();
+    let shop = w.shop1.id.to_string();
+    let page = browser
+        .post("/admin/companies/device/add/", &[("uuid", &uuid), ("location", &shop), ("name", "Касса 2"), ("is_active", "on")])
+        .await;
+    assert_eq!(page.status, 200);
+    assert!(page.text().contains("Этот компьютер уже зарегистрирован."), "{}", page.text());
+
+    // Права в выборе по-русски, без права удалённого приложения rosetta.
+    let form = browser.get("/admin/auth/group/add/").await;
+    let text = form.text();
+    assert!(text.contains("Компании, склады и магазины | компания | Может изменять"), "{text}");
+    assert!(text.contains("Продажи | чек | Может просматривать"), "{text}");
+    assert!(!text.contains("Can ") && !text.contains("rosetta"), "{text}");
+
+    // Журнал: английские подписи Django и старых записей показываются по-русски, и в истории,
+    // и на странице записи (там раньше был JSON).
+    let stored = "[{\"changed\": {\"fields\": [\"Superuser status\", \"Groups\", \"Location\"]}}]";
+    let model = ombor::admin::registry::find("users", "user").unwrap();
+    let object = w.wh1_user.id.to_string();
+    ombor::admin::log::write(&mut conn(), me.id, model, &object, &w.wh1_user.username, 2, stored).unwrap();
+    let russian = "Изменено Статус суперпользователя, Группы и Склад или магазин.";
+    let history = browser.get(&format!("/admin/users/user/{object}/history/")).await;
+    assert!(history.text().contains(russian), "{}", history.text());
+    let id: i32 = django_admin_log::table
+        .filter(django_admin_log::user_id.eq(me.id))
+        .select(django_admin_log::id)
+        .order(django_admin_log::id.desc())
+        .first(&mut conn())
+        .unwrap();
+    let entry = browser.get(&format!("/admin/admin/logentry/{id}/change/")).await;
+    assert_eq!(entry.status, 200);
+    let text = entry.text();
+    assert!(text.contains(&format!("Сообщение об изменении: {russian}")), "{text}");
+    assert!(!text.contains("\"changed\""), "{text}");
+}

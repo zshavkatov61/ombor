@@ -237,13 +237,20 @@ async fn role_must_match_location_like_user_clean() {
     let form = change_form(&browser, target.id).await;
     let company = w.company.id.to_string();
     let shop = w.shop1.id.to_string();
+    let other = make_world();
+    let other_shop = other.shop1.id.to_string();
+    let role_mismatch = "Роль не подходит к выбранному складу или магазину.";
     let cases: Vec<ChangeCase> = vec![
         (vec![("role", "store")], vec!["Выберите склад или магазин."]),
         (vec![("role", "company"), ("location", &shop)], vec!["Аккаунт компании не привязывается к складу или магазину."]),
-        (vec![("role", "warehouse"), ("location", &shop)], vec!["Роль не подходит к выбранному складу или магазину."]),
+        (vec![("role", "warehouse"), ("location", &shop)], vec![role_mismatch]),
+        // Вид подходит, дело в компании: у Django и здесь было «Роль не подходит…».
+        (vec![("role", "store"), ("location", &shop), ("company", "")], vec!["Укажите компанию пользователя."]),
+        (vec![("role", "store"), ("location", &other_shop), ("company", &company)], vec!["Склад или магазин другой компании."]),
+        // Место с ошибкой поля: только она, без сравнения роли с прежним местом.
         (
-            vec![("role", "store"), ("location", &shop), ("company", "")],
-            vec!["Роль не подходит к выбранному складу или магазину."],
+            vec![("role", "warehouse"), ("location", "999999999")],
+            vec!["Выберите корректный вариант. Вашего варианта нет среди допустимых значений."],
         ),
     ];
     for (changes, errors) in cases {
@@ -251,8 +258,11 @@ async fn role_must_match_location_like_user_clean() {
         assert_eq!(page.status, 200, "{changes:?}");
         let text = page.text();
         assert!(text.contains("Пожалуйста, исправьте ошибку ниже."), "{changes:?}: {text}");
-        for error in errors {
+        for error in &errors {
             assert!(text.contains(error), "{changes:?}: нет «{error}»");
+        }
+        if !errors.contains(&role_mismatch) {
+            assert!(!text.contains(role_mismatch), "{changes:?}: {text}");
         }
         // Одна понятная ошибка, без технического «Нарушено ограничение …» (оно было у Django).
         assert!(!text.contains("Нарушено ограничение"), "{changes:?}: {text}");
@@ -399,7 +409,16 @@ async fn email_added_in_admin_gets_timestamps_and_constraint_message() {
     assert!(updated >= created);
     let page = browser.post("/admin/users/useremail/add/", &[("email", &email), ("user", &boss), ("is_verified", "on")]).await;
     assert_eq!(page.status, 200);
-    assert!(page.text().contains("Нарушено ограничение \"unique_verified_email\"."), "{}", page.text());
+    // Понятный текст под полем адреса, а не «Нарушено ограничение "unique_verified_email"».
+    let text = page.text();
+    assert!(text.contains("Пожалуйста, исправьте ошибку ниже."), "{text}");
+    assert!(!text.contains("Нарушено ограничение"), "{text}");
+    let field = &page.body[page.body.find("field-email").expect("строка поля адреса")..];
+    let field = &field[..field.find("field-user").unwrap_or(field.len())];
+    assert!(text_of(field).contains("Такой адрес уже подтверждён."), "{}", page.body);
+    // Неподтверждённых одинаковых адресов может быть сколько угодно.
+    let page = browser.post("/admin/users/useremail/add/", &[("email", &email), ("user", &boss)]).await;
+    assert_eq!(page.status, 302, "{}", page.text());
     let page = browser.post("/admin/users/useremail/add/", &[("email", "not-an-email"), ("user", &boss)]).await;
     assert!(page.text().contains("Введите правильный адрес электронной почты."));
     // Сотрудник может войти в админку по подтверждённой почте.

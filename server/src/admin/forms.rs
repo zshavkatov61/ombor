@@ -377,15 +377,19 @@ impl Form {
                 sql.bind(Some(pk.to_string()), model.pk.sql_type());
             }
             if sql.count(conn)? > 0 {
+                // Без своего текста у условного ограничения Django писал «Нарушено ограничение
+                // "<имя>"»: техническое имя пользователю ни о чём не говорит, текст общий.
                 let message = if !unique.message.is_empty() {
                     unique.message.to_string()
-                } else if unique.condition.is_some() {
-                    format!("Нарушено ограничение \"{}\".", unique.name)
                 } else {
                     let labels: Vec<String> = unique.fields.iter().filter_map(|n| model.field(n)).map(|f| f.label()).collect();
                     format!("{} с такими значениями полей {} уже существует.", capfirst(model.verbose), text_list(&labels, "и"))
                 };
-                self.non_field.push(message);
+                // Ограничение по одному полю — ошибка этого поля (как code="unique" в Django).
+                match unique.fields {
+                    [field] => self.add_error(field, message),
+                    _ => self.non_field.push(message),
+                }
             }
         }
         Ok(())
