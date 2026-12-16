@@ -410,6 +410,9 @@ pub struct Admin {
     pub search_fields: &'static [&'static str],
     pub raw_id_fields: &'static [&'static str],
     pub filter_horizontal: &'static [&'static str],
+    /// Связи многие-ко-многим галочками: только подходящие строки, сгруппированные по столбцу,
+    /// чтобы форма показывала те, что подходят к выбранному значению другого поля.
+    pub checkboxes: &'static [Checks],
     pub readonly_fields: &'static [&'static str],
     /// Пусто: все редактируемые поля одним блоком.
     pub fieldsets: &'static [Fieldset],
@@ -434,6 +437,7 @@ const ADMIN: Admin = Admin {
     search_fields: &[],
     raw_id_fields: &[],
     filter_horizontal: &[],
+    checkboxes: &[],
     readonly_fields: &[],
     fieldsets: &[],
     add_fieldsets: &[],
@@ -445,6 +449,15 @@ const ADMIN: Admin = Admin {
     inlines: &[],
     save_on_top: false,
 };
+
+/// Поле многие-ко-многим галочками: filter — условие на строки цели (алиас t), group — столбец
+/// цели, по которому форма прячет неподходящие галочки (data-group).
+#[derive(Clone, Copy, Debug)]
+pub struct Checks {
+    pub field: &'static str,
+    pub filter: &'static str,
+    pub group: &'static str,
+}
 
 /// Учётные таблицы меняются только сервисами: в админке их можно лишь смотреть.
 const VIEW_ONLY: Admin = Admin { can_add: false, can_change: false, can_delete: false, ..ADMIN };
@@ -827,10 +840,7 @@ static LOCATION: Model = Model {
             "from_location_id",
             "to_location_id",
         )
-        .help(
-            "Склады, с которых магазин заказывает товар. Несколько складов — номера через запятую (2,5); \
-             кнопка поиска добавляет выбранный склад к списку.",
-        ),
+        .help("Склады своей компании, с которых магазин заказывает товар. Можно отметить несколько."),
         datetime("created_at", "создано").created(),
     ],
     repr: Repr::Sql("{t}.name"),
@@ -840,7 +850,9 @@ static LOCATION: Model = Model {
         list_display: &["name", "kind", "company", "is_active"],
         list_filter: &[Filter::Field("kind"), Filter::Field("is_active")],
         search_fields: &["name", "company__name"],
-        raw_id_fields: &["company", "warehouses"],
+        raw_id_fields: &["company"],
+        // Склады своей компании галочками, как в кабинете: номера через запятую путали.
+        checkboxes: &[Checks { field: "warehouses", filter: "t.kind = 'warehouse'", group: "company_id" }],
         ..ADMIN
     }),
     extra: false,

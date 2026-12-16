@@ -23,6 +23,11 @@
 <select name="{{ w.name }}" id="id_{{ w.name }}" multiple class="dual-source" data-dual data-title="{{ w.label|lower }}" size="10">
   {% for o in w.options %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
 </select>
+{% elif w.kind == 'checks' %}
+<div class="checks" id="id_{{ w.name }}" data-checks role="group" aria-label="{{ w.label }}">
+  {% for o in w.options %}<label class="check-row" data-group="{{ o.group }}"><input type="checkbox" name="{{ w.name }}" value="{{ o.value }}"{% if o.selected %} checked{% endif %}> <span>{{ o.label }}</span></label>{% endfor %}
+  <p class="checks-empty help" data-checks-empty hidden></p>
+</div>
 {% elif w.kind == 'select_many' %}
 <select name="{{ w.name }}" id="id_{{ w.name }}" multiple size="8">
   {% for o in w.options %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}

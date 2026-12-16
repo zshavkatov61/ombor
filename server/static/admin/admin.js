@@ -409,17 +409,35 @@
   // Окно выбора показывает склады той же компании, как выбор в кабинете.
   function initPlaceLinks() {
     var kind = $('select[name="kind"]');
-    var input = $("#id_warehouses");
-    if (!kind || !input || !input.closest(".form-row")) return;
-    var lookup = $("#lookup_id_warehouses");
+    var box = $("#id_warehouses[data-checks]");
+    if (!kind || !box || !box.closest(".form-row")) return;
+    var row = box.closest(".form-row");
     var company = $("#id_company");
-    var show = toggleRow(input, null);
+    var empty = box.querySelector("[data-checks-empty]");
+    var rows = Array.prototype.slice.call(box.querySelectorAll(".check-row"));
+    // Отметки, снятые при скрытии (вид «Склад» или другая компания), возвращаются, если
+    // пользователь передумал: случайное переключение не теряет выбор.
+    var kept = {};
     function sync() {
-      show(kind.value === "store");
-      setLookupFilters(lookup, { kind__exact: "warehouse", company__id__exact: companyId(company) });
+      var store = kind.value === "store";
+      row.classList.toggle("hidden", !store);
+      var id = companyId(company);
+      var visible = 0;
+      rows.forEach(function (label) {
+        var input = label.querySelector("input");
+        var show = store && id !== "" && label.getAttribute("data-group") === id;
+        label.hidden = !show;
+        if (!show && input.checked) { kept[input.value] = true; input.checked = false; }
+        else if (show && kept[input.value]) { input.checked = true; delete kept[input.value]; }
+        if (show) visible++;
+      });
+      if (empty) {
+        empty.hidden = visible > 0;
+        empty.textContent = id === "" ? "Сначала выберите компанию." : "У этой компании пока нет складов: сначала добавьте склад.";
+      }
     }
     kind.addEventListener("change", sync);
-    if (company) company.addEventListener("change", sync);
+    if (company) { company.addEventListener("change", sync); company.addEventListener("input", sync); }
     sync();
   }
 

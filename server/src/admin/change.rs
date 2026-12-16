@@ -35,6 +35,8 @@ pub struct Opt {
     value: String,
     label: String,
     selected: bool,
+    /// Для галочек: значение, по которому форма показывает только подходящие (data-group).
+    group: String,
 }
 
 /// Поле формы для шаблона.
@@ -180,6 +182,7 @@ fn password_summary(encoded: &str) -> (String, String) {
 #[derive(Default)]
 struct Extras {
     options: HashMap<&'static str, Vec<(String, String)>>,
+    grouped: HashMap<&'static str, Vec<(String, String, String)>>,
     fk_labels: HashMap<&'static str, String>,
     inlines: Vec<(Inline, Vec<Row>)>,
 }
@@ -208,9 +211,14 @@ fn load_extras(
                     extras.fk_labels.insert(field.name, query::text_of(row.get("__repr")));
                 }
             }
-            Kind::M2m { to, .. } if !raw_id => {
-                extras.options.insert(field.name, query::choices(conn, to)?);
-            }
+            Kind::M2m { to, .. } if !raw_id => match model.admin().checkboxes.iter().find(|c| c.field == field.name) {
+                Some(checks) => {
+                    extras.grouped.insert(field.name, query::grouped_choices(conn, to, checks.filter, checks.group)?);
+                }
+                None => {
+                    extras.options.insert(field.name, query::choices(conn, to)?);
+                }
+            },
             _ => {}
         }
     }
@@ -256,10 +264,20 @@ fn widget(model: &Model, field: &'static Field, form: &Form, extras: &Extras, pu
         w.kind = "select";
         let include_blank = field.blank || matches!(field.initial, super::registry::Initial::Empty);
         if include_blank {
-            w.options.push(Opt { value: String::new(), label: "---------".into(), selected: w.value.is_empty() });
+            w.options.push(Opt {
+                value: String::new(),
+                label: "---------".into(),
+                selected: w.value.is_empty(),
+                group: String::new(),
+            });
         }
         for (value, label) in field.choices {
-            w.options.push(Opt { value: value.to_string(), label: label.to_string(), selected: w.value == *value });
+            w.options.push(Opt {
+                value: value.to_string(),
+                label: label.to_string(),
+                selected: w.value == *value,
+                group: String::new(),
+            });
         }
         return w;
     }
@@ -301,16 +319,32 @@ fn widget(model: &Model, field: &'static Field, form: &Form, extras: &Extras, pu
         }
         Kind::Fk { .. } => {
             w.kind = "select";
-            w.options.push(Opt { value: String::new(), label: "---------".into(), selected: w.value.is_empty() });
+            w.options.push(Opt {
+                value: String::new(),
+                label: "---------".into(),
+                selected: w.value.is_empty(),
+                group: String::new(),
+            });
             for (value, label) in extras.options.get(field.name).cloned().unwrap_or_default() {
                 let selected = w.value == value;
-                w.options.push(Opt { value, label, selected });
+                w.options.push(Opt { value, label, selected, group: String::new() });
             }
         }
         Kind::M2m { .. } if raw_id => {
             w.kind = "rawid_many";
             if let Some(target) = field.target() {
                 w.lookup = lookup_url(model, field, target, form);
+            }
+        }
+        Kind::M2m { .. } if model.admin().checkboxes.iter().any(|c| c.field == field.name) => {
+            w.kind = "checks";
+            let chosen = match &raw {
+                Raw::Many(items) => items.clone(),
+                _ => Vec::new(),
+            };
+            for (value, label, group) in extras.grouped.get(field.name).cloned().unwrap_or_default() {
+                let selected = chosen.contains(&value);
+                w.options.push(Opt { value, label, selected, group });
             }
         }
         Kind::M2m { .. } => {
@@ -321,7 +355,7 @@ fn widget(model: &Model, field: &'static Field, form: &Form, extras: &Extras, pu
             };
             for (value, label) in extras.options.get(field.name).cloned().unwrap_or_default() {
                 let selected = chosen.contains(&value);
-                w.options.push(Opt { value, label, selected });
+                w.options.push(Opt { value, label, selected, group: String::new() });
             }
         }
         Kind::File { .. } | Kind::Image { .. } => {
@@ -1000,10 +1034,15 @@ fn keep_saved_links(form: &mut Form, m2m: &HashMap<String, Vec<String>>) {
         return;
     }
     let kind = form.raw.get("kind").map(Raw::text).unwrap_or_default();
-    let posted = form.raw.get("warehouses").map(Raw::text).unwrap_or_default();
+    // Галочки приходят списком: пустой список у склада — их снял скрипт, а не пользователь.
+    let posted = match form.raw.get("warehouses") {
+        Some(Raw::Many(items)) => items.is_empty(),
+        Some(other) => other.text().trim().is_empty(),
+        None => true,
+    };
     let saved = m2m.get("warehouses").cloned().unwrap_or_default();
-    if kind != "store" && posted.trim().is_empty() && !saved.is_empty() {
-        form.raw.insert("warehouses", Raw::Text(saved.join(",")));
+    if kind != "store" && posted && !saved.is_empty() {
+        form.raw.insert("warehouses", Raw::Many(saved));
     }
 }
 

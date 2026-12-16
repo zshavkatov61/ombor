@@ -514,3 +514,9 @@ ul.help { margin: 0; padding-left: 18px; }
   .sidebar, .topbar, .toasts, .submit-row, .actions, .filters { display: none !important; }
   .shell { display: block; }
 }
+
+/* Галочки связей (Admin.checkboxes): список, видны только подходящие к выбранной компании. */
+.checks { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; }
+.checks .check-row { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.checks .check-row[hidden] { display: none; }
+.checks .checks-empty { margin: 0; }

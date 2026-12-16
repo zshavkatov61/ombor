@@ -400,6 +400,38 @@ pub fn choices(conn: &mut PgConnection, key: &str) -> QueryResult<Vec<(String, S
         .collect())
 }
 
+/// Варианты для галочек (Admin.checkboxes): только строки цели под условием filter, у каждой
+/// ещё значение столбца group, по которому форма прячет неподходящие. (pk, str, group).
+pub fn grouped_choices(
+    conn: &mut PgConnection,
+    key: &str,
+    filter: &str,
+    group: &str,
+) -> QueryResult<Vec<(String, String, String)>> {
+    let Some(target) = model(key) else { return Ok(Vec::new()) };
+    let ordering = match &target.admin {
+        Some(admin) if !admin.ordering.is_empty() => admin.ordering,
+        _ => target.ordering,
+    };
+    let mut aliases = Aliases::default();
+    let mut terms: Vec<String> = ordering.iter().flat_map(|name| order_terms(target, "t", name, &mut aliases, 0)).collect();
+    terms.push(format!("t.{} ASC", q(target.pk.column())));
+    // filter и group заданы в реестре (не приходят из запроса), поэтому вставляются как есть.
+    let sql = Sql::new(format!(
+        "SELECT t.{}::text AS pk, ({}) AS label, t.{}::text AS grp FROM {} t WHERE {filter} ORDER BY {}",
+        q(target.pk.column()),
+        repr_expr(target, "t"),
+        q(group),
+        q(target.table),
+        terms.join(", ")
+    ));
+    let rows = sql.rows(conn)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (text_of(row.get("pk")), finish_repr(target, &text_of(row.get("label"))), text_of(row.get("grp"))))
+        .collect())
+}
+
 /// Строка значения из JSON: числа и строки как есть, null пусто.
 pub fn text_of(value: Option<&Value>) -> String {
     match value {

@@ -28,8 +28,23 @@ fn company_id(name: &str) -> i64 {
 }
 
 async fn post_pairs(browser: &Browser, path: &str, pairs: &[(String, String)]) -> Page {
+    let pairs = many(pairs);
     let refs: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     browser.post(path, &refs).await
+}
+
+/// «Подключённые склады» — галочки: браузер шлёт каждый склад отдельным значением. В тестах
+/// склады пишутся через запятую и здесь раскрываются в повторы, пустое значение — ни одного.
+fn many(pairs: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (key, value) in pairs {
+        if key == "warehouses" {
+            out.extend(value.split(',').filter(|v| !v.is_empty()).map(|v| (key.clone(), v.to_string())));
+        } else {
+            out.push((key.clone(), value.clone()));
+        }
+    }
+    out
 }
 
 /// Поля формы с заменой и добавлением значений.
@@ -263,6 +278,7 @@ async fn location_warehouses_through_raw_ids() {
         all
     };
     async fn post(browser: &Browser, path: &str, pairs: Vec<(String, String)>) -> Page {
+        let pairs = many(&pairs);
         let refs: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         browser.post(path, &refs).await
     }
@@ -301,7 +317,9 @@ async fn location_warehouses_through_raw_ids() {
     // Изменение: снят «работает», остался один склад.
     let change = format!("/admin/companies/location/{id}/change/");
     let form = browser.get(&change).await;
-    assert!(form.has(&format!("name=\"warehouses\" id=\"id_warehouses\" value=\"{},{}\"", w.wh1.id, w.wh2.id)), "{}", form.body);
+    for wh in [&w.wh1, &w.wh2] {
+        assert!(form.has(&format!("name=\"warehouses\" value=\"{}\" checked", wh.id)), "{}", form.body);
+    }
     assert!(form.has(&format!("<a href=\"/admin/companies/company/{}/change/\">{}</a>", w.company.id, w.company.name)));
     let mut changed = pairs(&[("warehouses", &w.wh1.id.to_string())], "Магазин 3");
     changed.retain(|(k, _)| k != "is_active");
@@ -326,20 +344,16 @@ async fn store_links_only_to_warehouses_of_its_company() {
     let browser = root().await;
     let shop = format!("/admin/companies/location/{}/change/", w.shop1.id);
     let page = browser.get(&shop).await;
-    let lookup = format!(
-        "href=\"/admin/companies/location/?_to_field=id&_popup=1&kind__exact=warehouse&company__id__exact={}\"",
-        w.company.id
-    );
-    assert!(page.has(&lookup), "{}", page.body);
-    let popup = browser
-        .get(&format!(
-            "/admin/companies/location/?_to_field=id&_popup=1&kind__exact=warehouse&company__id__exact={}",
-            w.company.id
-        ))
-        .await;
-    for (place, shown) in [(&w.wh1, true), (&w.wh2, true), (&w.shop1, false), (&w.shop2, false), (&other.wh1, false)] {
-        assert_eq!(popup.has(&format!("data-lookup-value=\"{}\"", place.id)), shown, "{} {}", place.name, place.id);
+    // Галочки: склады всех компаний с data-group компании (форма показывает только свои),
+    // магазинов среди них нет; подключённый склад отмечен.
+    let check = |place: &Location| {
+        format!("data-group=\"{}\"><input type=\"checkbox\" name=\"warehouses\" value=\"{}\"", place.company_id, place.id)
+    };
+    for (place, shown) in [(&w.wh1, true), (&w.wh2, true), (&other.wh1, true), (&w.shop1, false), (&w.shop2, false)] {
+        assert_eq!(page.body.contains(&check(place)), shown, "{} {}", place.name, place.id);
     }
+    assert!(page.has(&format!("name=\"warehouses\" value=\"{}\" checked", w.wh1.id)), "{}", page.body);
+    assert!(!page.has("lookup_id_warehouses"));
 
     let wrong = "Магазин подключается только к складам своей компании.";
     for bad in [format!("{},{}", w.wh1.id, w.shop2.id), other.wh1.id.to_string(), w.shop1.id.to_string()] {
@@ -407,7 +421,7 @@ async fn used_place_keeps_kind_and_company() {
     );
     // Скрипт очистил скрытое поле складов, но форма с ошибкой показывает сохранённые связи:
     // вернув вид «Магазин», их не потеряют.
-    assert!(page.has(&format!("name=\"warehouses\" id=\"id_warehouses\" value=\"{}\"", w.wh1.id)), "{}", page.body);
+    assert!(page.has(&format!("name=\"warehouses\" value=\"{}\" checked", w.wh1.id)), "{}", page.body);
     assert_eq!((place(w.wh2.id).kind.as_str(), place(w.wh1.id).company_id), ("warehouse", w.company.id));
     assert_eq!((place(w.shop1.id).kind.as_str(), warehouses_of(w.shop1.id)), ("store", vec![w.wh1.id]));
 
@@ -763,7 +777,7 @@ async fn linking_warehouse_tells_the_store_kassa() {
     let mut member = hub.join(vec![format!("place.{}", w.shop1.id)]);
     let path = format!("/admin/companies/location/{}/change/", w.shop1.id);
     let company = w.company.id.to_string();
-    let links = format!("{},{}", w.wh1.id, w.wh2.id);
+    let (wh1, wh2) = (w.wh1.id.to_string(), w.wh2.id.to_string());
     let page = browser
         .post(
             &path,
@@ -774,7 +788,8 @@ async fn linking_warehouse_tells_the_store_kassa() {
                 ("address", ""),
                 ("phone", ""),
                 ("is_active", "on"),
-                ("warehouses", &links),
+                ("warehouses", &wh1),
+                ("warehouses", &wh2),
             ],
         )
         .await;
