@@ -629,7 +629,8 @@ impl ReceiveView {
                     .child(
                         div().w(px(86.)).flex().justify_end().child(
                             Button::new(("receive-remove", product as u64))
-                                .link()
+                                .outline()
+                                .small()
                                 .label("Убрать")
                                 .on_click(cx.listener(move |this, _, window, cx| this.remove(product, window, cx))),
                         ),

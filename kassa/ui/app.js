@@ -466,7 +466,7 @@ function drawCart() {
         h("td", { class: "num" }, money(line.product.price)),
         h("td", { class: "num" }, field, ` ${line.product.unit}`),
         sum,
-        h("td", { class: "num" }, h("button", { class: "link", type: "button", onclick: () => { cart.splice(i, 1); drawCart(); $("scan").focus(); } }, "Убрать")));
+        h("td", { class: "num" }, h("button", { class: "btn small remove", type: "button", "aria-label": `Убрать ${line.product.name}`, onclick: () => { cart.splice(i, 1); drawCart(); $("scan").focus(); } }, "Убрать")));
     });
     box.replaceChildren(
       h("table", {},
@@ -672,7 +672,7 @@ async function drawOrder() {
     chosen.replaceChildren(h("h2", {}, "Заявка"), items.length
       ? h("div", { class: "form" }, h("table", {}, h("tbody", {}, items.map((i) => h("tr", {}, h("td", {}, i.name),
           h("td", { class: "num" }, h("input", { class: "qty", id: `order-${i.id}`, inputmode: "decimal", value: qty(i.qty), "aria-label": `Заказать: ${i.name}`, onfocus: (e) => e.target.select(), oninput: (e) => (i.qty = parse(e.target.value, 3)) }), ` ${i.unit}`),
-          h("td", { class: "num" }, h("button", { class: "link", type: "button", onclick: () => { draft.items.delete(i.id); drawDraft(); } }, "Убрать")))))), comment, h("div", {}, button))
+          h("td", { class: "num" }, h("button", { class: "btn small remove", type: "button", "aria-label": `Убрать ${i.name}`, onclick: () => { draft.items.delete(i.id); drawDraft(); } }, "Убрать")))))), comment, h("div", {}, button))
       : h("p", { class: "muted" }, "Нажмите на товар слева, чтобы добавить его в заявку."));
     if (focus) $(`order-${focus}`)?.focus();
   };
@@ -1589,7 +1589,7 @@ async function drawReceive() {
               .catch((error) => { fail(error); e.target.value = qty(line.qty); });
           },
         }), " ", line.unit),
-        h("td", { class: "num" }, h("button", { class: "link", type: "button", "aria-label": `Убрать ${line.name}`, onclick: () => invoke("doc_set", { product: line.product, qty: "" }).then((next) => { draft = next; drawLines(); input.focus(); }).catch(fail) }, "Убрать")))))));
+        h("td", { class: "num" }, h("button", { class: "btn small remove", type: "button", "aria-label": `Убрать ${line.name}`, onclick: () => invoke("doc_set", { product: line.product, qty: "" }).then((next) => { draft = next; drawLines(); input.focus(); }).catch(fail) }, "Убрать")))))));
   }
 
   screen.replaceChildren(h("div", { class: "till" },

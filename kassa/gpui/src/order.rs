@@ -295,7 +295,8 @@ impl OrderView {
                     )
                     .child(
                         Button::new(("order-remove", id as u64))
-                            .link()
+                            .outline()
+                            .small()
                             .label("Убрать")
                             .on_click(cx.listener(move |this, _, _, cx| this.remove(id, cx))),
                     )

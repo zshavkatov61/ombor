@@ -674,7 +674,8 @@ impl SaleView {
                     .child(
                         div().w(px(86.)).flex().justify_end().child(
                             Button::new(("remove", id))
-                                .link()
+                                .outline()
+                                .small()
                                 .label("Убрать")
                                 .on_click(cx.listener(move |this, _, window, cx| this.remove(id, window, cx))),
                         ),

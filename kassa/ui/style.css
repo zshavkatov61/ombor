@@ -132,6 +132,10 @@ dialog .due { margin: 0; }
 .head { display: flex; align-items: baseline; gap: var(--space-sm); flex-wrap: wrap; }
 .take { display: inline-flex; align-items: center; gap: var(--space-2xs); }
 .btn.small { min-height: 32px; padding: 0 var(--space-xs); font-size: var(--text-sm); font-weight: 400; }
+/* «Убрать» в строках чека, заявки и прихода: кнопка, а не ссылка; красная при наведении,
+   чтобы не спутать с соседним полем количества. */
+.btn.small.remove { padding: 0 var(--space-sm); color: var(--color-ink-2, var(--color-ink)); }
+.btn.small.remove:hover:not(:disabled), .btn.small.remove:focus-visible { color: var(--color-error); border-color: color-mix(in oklab, var(--color-error) 45%, var(--color-rule-2)); background: var(--tint-error, var(--color-paper-3)); }
 .diff { display: inline-flex; align-items: center; gap: var(--space-xs); white-space: nowrap; }
 .diff select { width: auto; min-height: 32px; padding-block: 0; }
 td input.note { min-width: 120px; }
