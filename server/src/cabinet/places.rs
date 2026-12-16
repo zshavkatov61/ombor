@@ -430,6 +430,12 @@ fn save_place(
                 added.iter().map(|id| (links::from_location_id.eq(*id), links::to_location_id.eq(saved.id))).collect();
             diesel::insert_into(links::table).values(&rows).execute(conn)?;
         }
+        // Программы этого места и мест, которые подключили или отключили, сразу берут новый
+        // список складов (иначе он обновится только при полном обмене, до 5 минут).
+        events::notify_stock(conn, &saved)?;
+        for id in gone.iter().chain(&added) {
+            events::notify(conn, &events::group::place(*id), events::what::STOCK)?;
+        }
         Ok(saved)
     })
 }

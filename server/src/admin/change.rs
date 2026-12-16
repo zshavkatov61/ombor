@@ -708,7 +708,7 @@ fn pseudo_widget(model: &Model, name: &str, form: &Form, row: Option<&Row>) -> O
             name: name.into(),
             label: SIGNATURE_FILE_LABEL.into(),
             kind: "file",
-            help: "Лежит рядом с установщиком после сборки: «…-setup.exe.sig». Можно вместо поля «Подпись».".into(),
+            help: "Лежит рядом с файлом после сборки или подписи: «….exe.sig». Можно вместо поля «Подпись».".into(),
             errors,
             ..Widget::default()
         }),
@@ -1500,6 +1500,18 @@ fn after_save(conn: &mut PgConnection, model: &Model, pk: &str, old_company: Opt
                 && let Ok(id) = pk.parse::<i64>()
             {
                 events::notify_device_off(conn, id)?;
+            }
+        }
+        Hooks::Place => {
+            if let Ok(id) = pk.parse::<i64>()
+                && let Some(place) = crate::schema::companies_location::table
+                    .find(id)
+                    .select(crate::models::Location::as_select())
+                    .first(conn)
+                    .optional()?
+            {
+                // Остатки места вместе со списком складов: магазин получает их заново.
+                events::notify_stock(conn, &place)?;
             }
         }
         Hooks::Release if row.get("is_published").and_then(|v| v.as_bool()) == Some(true) => {

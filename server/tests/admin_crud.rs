@@ -751,3 +751,41 @@ async fn number_and_choice_validation() {
     assert!(text.contains("ИКПУ состоит из 17 цифр."));
     assert!(text.contains("Выберите корректный вариант. 5 нет среди допустимых значений."));
 }
+
+/// Склад подключили к магазину в админке: касса магазина сразу получает stock и берёт новый
+/// список складов, а не ждёт полного обмена.
+#[tokio::test]
+async fn linking_warehouse_tells_the_store_kassa() {
+    let w = make_world();
+    let browser = root().await;
+    events_ready().await;
+    let hub = server().state.hub.clone();
+    let mut member = hub.join(vec![format!("place.{}", w.shop1.id)]);
+    let path = format!("/admin/companies/location/{}/change/", w.shop1.id);
+    let company = w.company.id.to_string();
+    let links = format!("{},{}", w.wh1.id, w.wh2.id);
+    let page = browser
+        .post(
+            &path,
+            &[
+                ("company", &company),
+                ("kind", "store"),
+                ("name", &w.shop1.name),
+                ("address", ""),
+                ("phone", ""),
+                ("is_active", "on"),
+                ("warehouses", &links),
+            ],
+        )
+        .await;
+    assert_eq!(page.status, 302, "{}", page.text());
+    let got = tokio::time::timeout(Duration::from_secs(3), member.events.recv()).await.unwrap();
+    assert_eq!(got.as_deref(), Some("stock"));
+    let linked: Vec<i64> = companies_location_warehouses::table
+        .filter(companies_location_warehouses::from_location_id.eq(w.shop1.id))
+        .select(companies_location_warehouses::to_location_id)
+        .order(companies_location_warehouses::to_location_id)
+        .load(&mut conn())
+        .unwrap();
+    assert_eq!(linked, vec![w.wh1.id, w.wh2.id]);
+}

@@ -396,6 +396,9 @@ pub enum Hooks {
     WebSession,
     /// post_delete DeviceToken: denied сессии кассы.
     DeviceToken,
+    /// Сохранение склада или магазина: связи и названия видят программы этого места и
+    /// подключённых магазинов сразу, а не при следующем полном обмене (до 5 минут).
+    Place,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -823,6 +826,10 @@ static LOCATION: Model = Model {
             "companies_location_warehouses",
             "from_location_id",
             "to_location_id",
+        )
+        .help(
+            "Склады, с которых магазин заказывает товар. Несколько складов — номера через запятую (2,5); \
+             кнопка поиска добавляет выбранный склад к списку.",
         ),
         datetime("created_at", "создано").created(),
     ],
@@ -843,7 +850,7 @@ static LOCATION: Model = Model {
         condition: None,
         message: "Такое название уже есть.",
     }],
-    hooks: Hooks::None,
+    hooks: Hooks::Place,
 };
 
 static DEVICE: Model = Model {

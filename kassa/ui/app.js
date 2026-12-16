@@ -641,7 +641,10 @@ async function drawOrder() {
   const warehouses = await invoke("warehouses").catch((e) => (fail(e), []));
   if (tab !== "order") return;
   if (!warehouses.length) {
-    return screen.replaceChildren(h("div", { class: "blank" }, h("p", {}, "К магазину не подключён ни один склад. Это делает компания в веб-кабинете.")));
+    // Склад подключают в кабинете или админке; сервер сообщает об этом сам, а кнопка
+    // забирает список сразу, если касса была без связи или событие не дошло.
+    const again = h("button", { class: "btn", type: "button", onclick: () => busy(again, async () => { await invoke("sync_now"); if (tab === "order") await drawOrder(); }) }, "Проверить ещё раз");
+    return screen.replaceChildren(h("div", { class: "blank", id: "order-empty" }, h("p", {}, "К магазину не подключён ни один склад. Это делает компания в веб-кабинете или администратор."), again));
   }
   if (!warehouses.some((w) => w.id === draft.warehouse)) { draft.warehouse = warehouses[0].id; draft.items.clear(); }
   const goods = h("tbody");
@@ -1635,7 +1638,8 @@ document.addEventListener("keydown", (e) => {
   if ((tab === "sale" || tab === "receive" || tab === "goods" || checking) && $("scan") && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey && !/^(INPUT|SELECT)$/.test(document.activeElement?.tagName)) $("scan").focus();
 });
 
-listen("synced", () => refresh().catch(fail));
+// После обмена пустой «Заказ со склада» перерисовывается сам: склад могли только что подключить.
+listen("synced", () => { refresh().catch(fail); if (state.logged_in && tab === "order" && $("order-empty")) drawOrder().catch(fail); });
 listen("update", () => refresh().catch(fail));
 listen("link", () => refresh().catch(fail));
 // Поставки поменялись на сервере: открытый список перерисовываем, оставляя выбранную поставку.
