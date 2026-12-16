@@ -12,9 +12,10 @@ use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 use std::time::{Duration, Instant};
 
-/// Настройки внешнего вида. Меняются в «Настройках» и переменными окружения
-/// KASSA_GLASS=0, KASSA_MOTION=0, KASSA_WINDOW_BLUR=1.
-#[derive(Clone, Copy)]
+/// Настройки внешнего вида. В «Настройках» один переключатель «Стекло и анимации», как в окне
+/// на Tauri; он хранится в папке программы (screen.json). Переменные окружения KASSA_GLASS=0,
+/// KASSA_MOTION=0, KASSA_WINDOW_BLUR=1 сильнее сохранённого.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
     pub glass: bool,
     pub motion: bool,
@@ -23,18 +24,31 @@ pub struct Look {
 
 impl Global for Look {}
 
+const FILE: &str = "screen.json";
+
+fn flag(name: &str) -> Option<bool> {
+    std::env::var(name).ok().map(|v| !matches!(v.as_str(), "0" | "false"))
+}
+
 impl Look {
-    pub fn from_env() -> Self {
-        let flag = |name: &str, default: bool| match std::env::var(name).ok().as_deref() {
-            Some("0") | Some("false") => false,
-            Some(_) => true,
-            None => default,
-        };
+    /// Сохранённый вид из папки программы, поверх него переменные окружения.
+    pub fn load(dir: &std::path::Path) -> Self {
+        let saved = std::fs::read_to_string(dir.join(FILE))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|v| v["glass"].as_bool())
+            .unwrap_or(true);
         Self {
-            glass: flag("KASSA_GLASS", true),
-            motion: flag("KASSA_MOTION", true),
-            window_blur: flag("KASSA_WINDOW_BLUR", false),
+            glass: flag("KASSA_GLASS").unwrap_or(saved),
+            motion: flag("KASSA_MOTION").unwrap_or(saved),
+            window_blur: flag("KASSA_WINDOW_BLUR").unwrap_or(false),
         }
+    }
+
+    /// Запоминает переключатель «Стекло и анимации».
+    pub fn save(self, dir: &std::path::Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(dir.join(FILE), serde_json::json!({"glass": self.glass && self.motion}).to_string())
     }
 
     pub fn get(cx: &App) -> Look {
@@ -148,12 +162,7 @@ pub struct Spring1D {
 
 impl Spring1D {
     pub fn new(spec: SpringSpec, value: f32) -> Self {
-        Self {
-            config: spring(spec),
-            state: SpringState { position: value, velocity: 0.0 },
-            target: value,
-            last: None,
-        }
+        Self { config: spring(spec), state: SpringState { position: value, velocity: 0.0 }, target: value, last: None }
     }
 
     pub fn set_target(&mut self, target: f32, animate: bool) {
@@ -200,13 +209,7 @@ pub enum Glass {
 }
 
 fn shadow(color: Hsla, x: f32, y: f32, blur: f32, spread: f32, inset: bool) -> BoxShadow {
-    BoxShadow {
-        color,
-        offset: point(px(x), px(y)),
-        blur_radius: px(blur),
-        spread_radius: px(spread),
-        inset,
-    }
+    BoxShadow { color, offset: point(px(x), px(y)), blur_radius: px(blur), spread_radius: px(spread), inset }
 }
 
 /// Тени стекла: внешняя мягкая тень, блик 0.8 px сверху-слева, слабый блик снизу-справа,
@@ -235,23 +238,15 @@ pub fn glass_fill(kind: Glass) -> Background {
     let (top, bottom) = match kind {
         Glass::Regular => (0.40, 0.18),
         Glass::Thick => (0.58, 0.36),
-        Glass::Overlay => (0.93, 0.86),
+        Glass::Overlay => (0.985, 0.965),
     };
-    linear_gradient(
-        150.,
-        linear_color_stop(hsla(0., 0., 1., top), 0.),
-        linear_color_stop(hsla(0.62, 0.3, 0.97, bottom), 1.),
-    )
+    linear_gradient(150., linear_color_stop(hsla(0., 0., 1., top), 0.), linear_color_stop(hsla(0.62, 0.3, 0.97, bottom), 1.))
 }
 
 /// Делает из div стеклянную (или, если стекло выключено, обычную плоскую) панель.
 pub fn glass<E: Styled>(el: E, kind: Glass, radius: Pixels, cx: &App) -> E {
     if Look::get(cx).glass {
-        el.bg(glass_fill(kind))
-            .rounded(radius)
-            .border_1()
-            .border_color(hsla(0., 0., 1., 0.38))
-            .shadow(glass_shadows(kind))
+        el.bg(glass_fill(kind)).rounded(radius).border_1().border_color(hsla(0., 0., 1., 0.38)).shadow(glass_shadows(kind))
     } else {
         let theme = cx.theme();
         el.bg(if kind == Glass::Regular { theme.background } else { theme.secondary })
@@ -269,13 +264,14 @@ pub fn backdrop(cx: &App) -> Div {
     }
     let alpha = if look.window_blur { 0.72 } else { 1.0 };
     let blob = |color: Hsla, x: f32, y: f32, size: f32| {
-        div()
-            .absolute()
-            .left(relative(x))
-            .top(relative(y))
-            .size(px(size))
-            .rounded_full()
-            .shadow(vec![shadow(color, 0., 0., size * 0.9, size * 0.35, false)])
+        div().absolute().left(relative(x)).top(relative(y)).size(px(size)).rounded_full().shadow(vec![shadow(
+            color,
+            0.,
+            0.,
+            size * 0.9,
+            size * 0.35,
+            false,
+        )])
     };
     div()
         .absolute()

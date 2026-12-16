@@ -1,13 +1,20 @@
 [package]
 name = "ombor-kassa-gpui"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 publish = false
-description = "Ombor Kassa on GPUI (spike)"
+description = "Ombor Kassa on GPUI: the same kassa/core as the Tauri window"
 
 [dependencies]
 # gpui-kit pins gpui =0.3.0 + gpui_platform =0.3.0 (with runtime_shaders) + gpui-component =1.0.0
 gpui-kit = { version = "=1.0.0" }
+# Касса без экрана: база, обмен с сервером, связь, печать (та же, что у окна на Tauri).
+kassa-core = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# События кассы приходят из её потоков, окно ждёт их в своём цикле.
+futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Логи GPUI (выбранный GPU, ошибки рендера): RUST_LOG=info
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 
