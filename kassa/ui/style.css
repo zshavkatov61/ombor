@@ -16,6 +16,9 @@ main { flex: 1; min-height: 0; overflow: auto; }
 
 .top { display: flex; align-items: center; gap: var(--space-md); padding: var(--space-xs) var(--space-md); background: var(--color-paper-2); border-bottom: 1px solid var(--color-rule); }
 .top nav { display: flex; gap: var(--space-3xs); }
+/* Обёртка вкладок нужна стеклу (glass.css); без него её словно нет. */
+.tabbar { display: contents; }
+.tab-glass, .tab-knob, .tab-lens { display: none; }
 .top nav button { min-height: 40px; padding: 0 var(--space-md); border: 0; border-radius: var(--radius-input); background: none; color: var(--color-ink-2); cursor: pointer; }
 .top nav button:hover { background: var(--color-paper-3); }
 .top nav button[aria-current] { background: var(--color-surface); color: var(--color-ink); box-shadow: 0 0 0 1px var(--color-rule); }
@@ -48,6 +51,11 @@ main { flex: 1; min-height: 0; overflow: auto; }
 input:not([type=checkbox], [type=radio]), select { width: 100%; min-height: 40px; padding: var(--space-2xs) var(--space-sm); border: 1px solid var(--color-rule-2); border-radius: var(--radius-input); background: var(--color-surface); color: var(--color-ink); user-select: text; }
 input:focus-visible, select:focus-visible { outline-offset: -1px; }
 input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--color-accent-2); }
+/* Переключатель («Стекло и анимации»). */
+input[type=checkbox][role=switch] { appearance: none; position: relative; flex: none; width: 44px; height: 26px; margin: 0; border-radius: var(--radius-pill); background: oklch(66% 0.012 45); cursor: pointer; }
+input[role=switch]::before { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: var(--color-surface); box-shadow: 0 1px 3px oklch(21% 0.012 38 / 0.3); }
+input[role=switch]:checked { background: var(--color-accent-2); }
+input[role=switch]:checked::before { transform: translateX(18px); }
 .field { display: grid; gap: var(--space-2xs); }
 .field > span:first-child { font-weight: 500; }
 .field small { color: var(--color-muted); }

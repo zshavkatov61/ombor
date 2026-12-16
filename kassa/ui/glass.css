@@ -1,0 +1,232 @@
+/*
+ * «Стекло и анимации» (glass.js включает класс .glass на <html>; без него — прежний плоский вид).
+ * Материалы и свет на ободке перенесены из rust-glass, https://github.com/MasterKPG/rust-glass
+ * (Copyright rust-glass authors, MIT OR Apache-2.0):
+ *   REGULAR (панель вкладок, «На связи», тост): размытие 4.2px, насыщенность 1.45, яркость фона 0.62–1.0,
+ *     тень 0.16 / 16 / y 6;
+ *   THICK (панели, окна, меню): размытие 11px, насыщенность 1.6, яркость 0.68–1.0, тень 0.26 / 34 / y 14;
+ *   LENS (капля вкладки на ходу): без размытия, ободок 1.0, тёмный край 0.92.
+ * Яркость фона 0.62–1.0 — это белый слой с непрозрачностью 0.62 поверх размытого фона: под тёмным
+ * текстом стекло не темнее 62 %, контраст не ниже AA. Свет падает слева сверху: тонкая светлая
+ * линия у края и мягкое свечение внутрь сильнее там, слабее с противоположной стороны.
+ * Преломление края (SVG-фильтр в backdrop-filter) glass.js ставит сам, только в Chromium.
+ */
+
+.glass {
+  --glass-bg:
+    radial-gradient(56% 64% at 4% 0%, oklch(85% 0.075 283 / 0.9), transparent 72%),
+    radial-gradient(48% 60% at 100% 100%, oklch(87% 0.095 52 / 0.95), transparent 72%),
+    radial-gradient(36% 46% at 66% 14%, oklch(91% 0.06 22 / 0.85), transparent 70%),
+    radial-gradient(40% 52% at 24% 96%, oklch(92% 0.035 205 / 0.6), transparent 70%),
+    linear-gradient(160deg, oklch(94% 0.03 290), oklch(95.5% 0.02 60) 55%, oklch(94% 0.035 48));
+  /* Ободок: светлая линия и мягкое свечение у освещённого края (слева сверху), слабая линия
+     с другой стороны, свечение дальнего края внутрь (inner_glow), лёгкая тень ближнего (inner_shadow),
+     затемнение там, где поверхность уходит вниз, и тонкий тёмный край (dark_edge 0.22). */
+  --rim:
+    inset 0.8px 0.8px 0 rgb(255 255 255 / 0.7),
+    inset 0 0 0 0.8px rgb(255 255 255 / 0.26),
+    inset 3px 3px 4px -2px rgb(255 255 255 / 0.34),
+    inset -8px -8px 16px -10px rgb(255 255 255 / 0.16),
+    inset 6px 6px 12px -10px rgb(40 20 10 / 0.05),
+    inset 0 0 8px -3px rgb(40 20 10 / 0.05),
+    0 0 0 0.5px rgb(40 20 10 / 0.11);
+  --shadow-regular: 0 6px 16px oklch(28% 0.03 40 / 0.16);
+  --shadow-thick: 0 14px 34px oklch(28% 0.03 40 / 0.26);
+  --filter-regular: blur(4.2px) saturate(1.45);
+  --filter-thick: blur(11px) saturate(1.6);
+  --light-regular: rgb(255 255 255 / 0.62);
+  --light-thick: rgb(255 255 255 / 0.68);
+  --radius-panel: 20px;
+  --radius-input: 10px;
+}
+
+.glass body { background-color: oklch(95% 0.02 60); background-image: var(--glass-bg); }
+
+/* --- Материалы --- */
+
+/* REGULAR: мелкое стекло поверх фона */
+.glass :is(.tab-glass, .top .link-state, .top .btn, :where(#toast)) {
+  -webkit-backdrop-filter: var(--filter-regular);
+  backdrop-filter: var(--filter-regular);
+  box-shadow: var(--rim), var(--shadow-regular);
+}
+/* THICK: панели экрана, окна, карточки */
+.glass :is(.till > .left, .till > .right, .split > section, :where(#screen, .screen-ghost) > :is(.page, .blank), .settings > *, .center > form, .update-card, dialog) {
+  background-color: var(--panel-fill, var(--light-thick));
+  -webkit-backdrop-filter: var(--filter-thick);
+  backdrop-filter: var(--filter-thick);
+  box-shadow: var(--rim), var(--shadow-thick);
+  border-radius: var(--radius-panel);
+}
+/* Программная отрисовка: без backdrop-filter, заливки чуть плотнее. */
+.glass[data-glass="lite"] :is(.tab-glass, .top .link-state, .top .btn, :where(#toast), .till > .left, .till > .right, .split > section, :where(#screen, .screen-ghost) > :is(.page, .blank), .settings > *, .center > form, .update-card, dialog) {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.glass[data-glass="lite"] { --light-regular: rgb(255 255 255 / 0.7); --light-thick: rgb(255 255 255 / 0.74); }
+
+/* --- Верх: панель вкладок, «На связи», обновление --- */
+
+.glass .top { background: none; border-bottom: 0; padding: 10px 12px 0; gap: 12px; }
+/* Стекло панели вкладок — отдельный слой под ними, а не сама панель: иначе панель стала бы
+   «корнем фона» для линзы, и та видела бы только полупрозрачную заливку без фона страницы. */
+.glass .tabbar { display: flex; position: relative; isolation: isolate; padding: 4px; border-radius: var(--radius-pill); }
+.glass .tab-glass { display: block; position: absolute; inset: 0; z-index: 0; border-radius: inherit; pointer-events: none; background-color: var(--light-regular); }
+.glass .top nav { position: relative; z-index: 1; }
+.glass .top nav button { position: relative; border-radius: var(--radius-pill); color: var(--color-ink-2); }
+.glass .top nav button:hover { background: rgb(255 255 255 / 0.42); }
+.glass .top nav button[aria-current] { background: none; box-shadow: none; color: var(--color-ink); }
+/* Капля: в покое плотная, с ободком и тенью (thumb в rust-glass), на ходу сверху проявляется линза. */
+.glass .tab-knob, .glass .tab-lens { display: block; position: absolute; left: 0; top: 0; border-radius: var(--radius-pill); pointer-events: none; transform-origin: 50% 50%; }
+.glass .tab-knob {
+  z-index: 0;
+  background: rgb(255 255 255 / 0.94);
+  box-shadow: inset 0.6px 0.6px 0 rgb(255 255 255 / 1), inset 0 0 0 0.6px rgb(255 255 255 / 0.3), 0 0 0 0.5px rgb(40 20 10 / 0.12), 0 2.5px 9px oklch(28% 0.03 40 / 0.15);
+}
+.glass .tab-lens {
+  z-index: 2;
+  visibility: hidden;
+  opacity: 0;
+  background: rgb(255 255 255 / 0.15);
+  box-shadow:
+    inset 0.75px 0.75px 0 rgb(255 255 255 / 0.95),
+    inset 0 0 0 0.75px rgb(255 255 255 / 0.06),
+    inset 3px 3px 4px -2px rgb(255 255 255 / 0.4),
+    inset -8px -8px 14px -8px rgb(255 255 255 / 0.2),
+    inset 5px 5px 10px -7px rgb(40 20 10 / 0.09),
+    0 0 0 0.6px rgb(40 20 10 / 0.3),
+    0 5px 9px oklch(28% 0.03 40 / 0.17);
+}
+.glass .tab-lens.on { visibility: visible; }
+/* Линза в покое не держит backdrop-filter: невидимое стекло не стоит видеокарте ничего. */
+.glass .tab-lens:not(.on) { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+.glass .place .who:hover { color: var(--color-ink); }
+
+.glass .top .btn { border-color: transparent; border-radius: var(--radius-pill); background-color: var(--light-regular); }
+.glass .top .btn:hover { background-color: rgb(255 255 255 / 0.8); }
+/* Связь: тонированное стекло, цвет меняется плавно. */
+.glass .link-state {
+  position: relative;
+  background-color: color-mix(in oklab, var(--tint-success) 82%, transparent);
+  transition: background-color 0.25s var(--ease-out);
+}
+.glass .link-state.off { background-color: color-mix(in oklab, var(--tint-warn) 86%, transparent); }
+.glass .link-state.bad { background-color: color-mix(in oklab, var(--tint-error) 90%, transparent); }
+.glass .link-state:hover { box-shadow: var(--rim), var(--shadow-regular), 0 0 0 1px var(--color-rule-2); }
+
+/* --- Экраны: панели с просветами фона --- */
+
+.glass .till, .glass .split { gap: 12px; padding: 12px; }
+.glass .till > .right { border-inline-start: 0; }
+.glass .split > section + section { border-inline-start: 0; }
+.glass :where(#screen, .screen-ghost) > :is(.page, .blank) { margin: 12px; }
+.glass :where(#screen, .screen-ghost) > .page { height: calc(100% - 24px); }
+.glass .settings { grid-template-columns: repeat(2, minmax(0, 468px)); gap: 24px; padding: 12px; align-items: start; }
+.glass .settings > * { padding: var(--space-lg); }
+.glass .center { grid-template-columns: minmax(0, 428px); }
+.glass .center > form { padding: var(--space-lg); }
+.glass .center > h1 { padding-inline: var(--space-lg); }
+.glass .update { background-color: oklch(95% 0.02 60); background-image: var(--glass-bg); }
+.glass .update-card { padding: var(--space-xl); }
+.glass .notes { background: rgb(255 255 255 / 0.6); }
+
+/* Таблицы на стекле: шапка плотнее, чтобы строки под ней не мешали читать. */
+.glass th { background: oklch(99% 0.004 60); }
+.glass :is(th, td) { border-bottom-color: rgb(60 35 20 / 0.11); }
+.glass tbody tr.pick:hover { background: rgb(255 255 255 / 0.62); }
+.glass tbody tr.on { background: color-mix(in oklab, var(--tint-accent) 78%, white); }
+.glass tbody tr.hit { animation-duration: 450ms; }
+.glass .due b { transform-origin: 0 50%; }
+
+/* Кнопки и поля на панели — обычные заливки, без стекла на стекле. */
+.glass .btn {
+  position: relative;
+  border-color: transparent;
+  background-color: rgb(255 255 255 / 0.92);
+  box-shadow: inset 0 0.8px 0 rgb(255 255 255 / 0.9), 0 0 0 0.6px rgb(40 20 10 / 0.16), 0 1px 3px rgb(40 20 10 / 0.08);
+}
+.glass .btn:hover { background-color: #fff; }
+.glass .btn:active { background-color: rgb(255 255 255 / 0.78); }
+.glass .btn.primary {
+  background-color: var(--color-accent);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.45), inset 0 -1px 0 oklch(54% 0.165 29 / 0.25), 0 0 0 0.6px oklch(54% 0.165 29 / 0.45), 0 4px 12px oklch(60% 0.14 30 / 0.3);
+}
+.glass .btn.primary:hover:not(:disabled) { background-color: color-mix(in oklab, var(--color-accent) 88%, var(--color-ink)); }
+.glass .btn:disabled { box-shadow: 0 0 0 0.6px rgb(40 20 10 / 0.14); }
+.glass :is(input:not([type=checkbox], [type=radio]), select) {
+  border-color: rgb(60 35 20 / 0.2);
+  background-color: rgb(255 255 255 / 0.94);
+  box-shadow: inset 0 1px 2px rgb(40 20 10 / 0.06);
+}
+.glass input:not([type=checkbox], [type=radio]):disabled { background-color: rgb(255 255 255 / 0.5); }
+.glass .finder input { border-radius: 14px; background-color: #fff; box-shadow: inset 0 1px 2px rgb(40 20 10 / 0.06), 0 1px 4px rgb(40 20 10 / 0.06); }
+.glass input[aria-invalid=true] { border-color: var(--color-error); background-color: var(--tint-error); }
+.glass .choice { background: rgb(60 35 20 / 0.08); border-radius: 12px; }
+.glass .choice button { position: relative; border-radius: 9px; }
+.glass .choice button[aria-pressed=true] { background: #fff; box-shadow: inset 0.6px 0.6px 0 #fff, 0 0 0 0.5px rgb(40 20 10 / 0.14), 0 2px 6px rgb(40 20 10 / 0.12); }
+.glass .manager { border-color: rgb(60 35 20 / 0.18); border-radius: 14px; }
+.glass .tag { background: rgb(60 35 20 / 0.08); }
+.glass .tag.requested { background: var(--tint-warn); } .glass .tag.shipped { background: var(--tint-accent); }
+.glass .tag.received { background: var(--tint-success); } .glass :is(.tag.rejected, .tag.error) { background: var(--tint-error); }
+
+/* Свет нажатия: пятно из точки нажатия гаснет после отпускания (glass.js, --glow).
+   Оно над заливкой кнопки, но под надписью: надпись читается и во время нажатия. */
+.glass :is(.btn, .top nav button, .choice button, .link-state) { isolation: isolate; }
+.glass :is(.btn, .top nav button, .choice button, .link-state)::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(circle var(--gr, 40px) at var(--gx, 50%) var(--gy, 50%), rgb(255 255 255 / 0.6), rgb(255 255 255 / 0) 100%);
+  opacity: var(--glow, 0);
+}
+
+/* Подсказки поиска меняются с каждой буквой: плотная заливка без backdrop-filter. */
+.glass .hits { background: var(--color-surface); border-radius: 14px; box-shadow: var(--rim), var(--shadow-thick); }
+.glass .hits li { border-radius: 9px; }
+.glass .hits li[aria-selected=true], .glass .hits li:hover { background: color-mix(in oklab, var(--tint-accent) 70%, white); }
+
+/* --- Тост: тёмное тонированное стекло, ошибка — красное; текст светлый, контраст AA --- */
+
+.glass #toast {
+  inset: auto 0 var(--space-lg) 0;
+  width: fit-content;
+  margin-inline: auto;
+  transform: none;
+  border-radius: 16px;
+  background-color: oklch(23% 0.015 38 / 0.86);
+}
+.glass #toast.error { background-color: color-mix(in oklab, var(--color-error) 95%, transparent); }
+.glass[data-glass="lite"] #toast { background-color: oklch(23% 0.015 38 / 0.94); }
+.glass[data-glass="lite"] #toast.error { background-color: var(--color-error); }
+
+/* --- Окна --- */
+
+/* Без размытия текст страницы просвечивал бы сквозь окно: заливка почти плотная. */
+.glass[data-glass="lite"] dialog { --panel-fill: rgb(255 255 255 / 0.96); }
+.glass dialog::backdrop {
+  background: oklch(30% 0.02 40 / 0.12);
+  -webkit-backdrop-filter: blur(6px) saturate(1.3);
+  backdrop-filter: blur(6px) saturate(1.3);
+  transition: opacity 0.22s var(--ease-out);
+}
+@starting-style { .glass dialog[open]::backdrop { opacity: 0; } }
+.glass[data-glass="lite"] dialog::backdrop { background: oklch(30% 0.02 40 / 0.28); -webkit-backdrop-filter: none; backdrop-filter: none; }
+
+/* Призраки: прежний экран и закрытое окно тают поверх, не принимая нажатий. */
+.glass-ghost { position: fixed; pointer-events: none; }
+.screen-ghost { z-index: var(--z-raised); overflow: hidden; }
+.screen-ghost > * { height: 100%; }
+.backdrop-ghost { inset: 0; z-index: var(--z-modal); background: oklch(30% 0.02 40 / 0.12); -webkit-backdrop-filter: blur(6px) saturate(1.3); backdrop-filter: blur(6px) saturate(1.3); }
+.glass[data-glass="lite"] .backdrop-ghost { background: oklch(30% 0.02 40 / 0.28); -webkit-backdrop-filter: none; backdrop-filter: none; }
+.dialog-ghost .due { margin: 0; }
+.dialog-ghost { z-index: var(--z-modal); padding: var(--space-lg); border-radius: var(--radius-panel); color: var(--color-ink); background-color: rgb(255 255 255 / 0.9); box-shadow: var(--rim), var(--shadow-thick); overflow: hidden; }
+
+/* Переключатель в настройках двигается плавно только со стеклом. */
+.glass input[role=switch], .glass input[role=switch]::before { transition: background-color 0.22s var(--ease-out), transform 0.3s var(--ease-out); }
+
+@media (prefers-reduced-motion: reduce) {
+  .glass dialog::backdrop, .glass .link-state, .glass input[role=switch], .glass input[role=switch]::before { transition: none; }
+}

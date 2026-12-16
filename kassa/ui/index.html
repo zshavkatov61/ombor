@@ -5,12 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ombor</title>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="glass.css">
 <script src="app.js" type="module"></script>
 </head>
 <body>
 <header class="top" id="top" hidden>
   <!-- Вкладки зависят от того, чей вход: касса магазина или склад (app.js, TABS). -->
-  <nav id="tabs" aria-label="Разделы"></nav>
+  <!-- Стекло панели, капля под выбранной вкладкой и линза над ней видны только со стеклом (glass.js). -->
+  <div class="tabbar" id="tabbar"><span class="tab-glass" aria-hidden="true"></span><span class="tab-knob" aria-hidden="true"></span><nav id="tabs" aria-label="Разделы"></nav><span class="tab-lens" aria-hidden="true"></span></div>
   <!-- Имя вошедшего открывает «Профиль»: кто вошёл, смена пароля, выход. -->
   <div class="place"><strong id="store"></strong><button type="button" class="who" id="cashier" aria-haspopup="dialog" title="Профиль: пароль и выход"></button></div>
   <button type="button" class="btn" id="upd" hidden></button>

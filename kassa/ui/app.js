@@ -1,3 +1,6 @@
+// Стекло и анимации: только внешний вид, касса работает и без него (glass.js).
+import * as glass from "./glass.js";
+
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
@@ -46,11 +49,13 @@ const lineTotal = (price, amount) => Number((BigInt(price) * BigInt(amount) + 50
 let toastTimer;
 function toast(text, bad = false) {
   const el = $("toast");
+  const again = !el.hidden;
   el.textContent = text;
   el.className = bad ? "error" : "";
   el.hidden = false;
+  glass.toastShown(el, again);
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (el.hidden = true), bad ? 7000 : 3000);
+  toastTimer = setTimeout(() => glass.toastGone(el, () => (el.hidden = true)), bad ? 7000 : 3000);
 }
 const fail = (error) => toast(String(error), true);
 
@@ -68,8 +73,10 @@ async function busy(button, action) {
 }
 
 function openDialog(...content) {
+  const wasOpen = dialog.open;
   dialog.replaceChildren(...content);
   if (!dialog.open) dialog.showModal();
+  glass.dialogOpened(wasOpen);
   const field = dialog.querySelector("[autofocus]");
   field?.focus();
   field?.select?.();
@@ -187,11 +194,14 @@ async function refresh() {
 function show(name, ...args) {
   tab = name;
   // Старый экран убираем сразу: нажатие не должно попасть в уже закрытую вкладку.
+  // Со стеклом он ещё мгновение тает поверх, но нажатий уже не принимает.
+  glass.screenChange();
   screen.replaceChildren();
   for (const button of $("tabs").children) {
     if (button.dataset.tab === name) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
+  glass.tabChanged();
   Promise.resolve(tabs[name](...args)).catch(fail);
 }
 $("tabs").addEventListener("click", (e) => e.target.dataset.tab && show(e.target.dataset.tab));
@@ -432,34 +442,36 @@ function drawCart() {
   const box = $("cart");
   if (!box) return;
   discount = Math.min(discount, gross());
+  let rows = [];
   if (!cart.length) {
     discount = 0;
     box.replaceChildren(h("div", { class: "blank" }, h("p", {}, "Чек пуст. Отсканируйте первый товар."), h("p", {}, "Чтобы пробить несколько штук, введите 3* и отсканируйте.")));
   } else {
+    rows = cart.map((line, i) => {
+      const sum = h("td", { class: "num" }, money(lineTotal(line.product.price, line.qty)));
+      const field = h("input", {
+        class: "qty", inputmode: "decimal", value: qty(line.qty), disabled: !!line.mark, "aria-label": `Количество: ${line.product.name}`,
+        onfocus: (e) => e.target.select(),
+        onkeydown: (e) => (e.key === "Enter" || e.key === "Escape") && $("scan").focus(),
+        onchange: (e) => {
+          const value = parse(e.target.value, 3);
+          if (!value || (line.product.whole && value % 1000)) toast(line.product.whole ? "Нужно целое число больше нуля" : "Нужно число больше нуля", true);
+          else line.qty = value;
+          drawCart();
+        },
+      });
+      const short = line.product.stock < line.qty;
+      return h("tr", {},
+        h("td", {}, line.product.name, short && h("small", { class: "minus" }, `По учёту осталось ${qty(line.product.stock)} ${line.product.unit}`), line.mark && h("small", {}, "Маркировка отсканирована")),
+        h("td", { class: "num" }, money(line.product.price)),
+        h("td", { class: "num" }, field, ` ${line.product.unit}`),
+        sum,
+        h("td", { class: "num" }, h("button", { class: "link", type: "button", onclick: () => { cart.splice(i, 1); drawCart(); $("scan").focus(); } }, "Убрать")));
+    });
     box.replaceChildren(
       h("table", {},
         h("thead", {}, h("tr", {}, h("th", {}, "Товар"), h("th", { class: "num" }, "Цена"), h("th", { class: "num" }, "Количество"), h("th", { class: "num" }, "Сумма"), h("th", {}))),
-        h("tbody", {}, cart.map((line, i) => {
-          const sum = h("td", { class: "num" }, money(lineTotal(line.product.price, line.qty)));
-          const field = h("input", {
-            class: "qty", inputmode: "decimal", value: qty(line.qty), disabled: !!line.mark, "aria-label": `Количество: ${line.product.name}`,
-            onfocus: (e) => e.target.select(),
-            onkeydown: (e) => (e.key === "Enter" || e.key === "Escape") && $("scan").focus(),
-            onchange: (e) => {
-              const value = parse(e.target.value, 3);
-              if (!value || (line.product.whole && value % 1000)) toast(line.product.whole ? "Нужно целое число больше нуля" : "Нужно число больше нуля", true);
-              else line.qty = value;
-              drawCart();
-            },
-          });
-          const short = line.product.stock < line.qty;
-          return h("tr", {},
-            h("td", {}, line.product.name, short && h("small", { class: "minus" }, `По учёту осталось ${qty(line.product.stock)} ${line.product.unit}`), line.mark && h("small", {}, "Маркировка отсканирована")),
-            h("td", { class: "num" }, money(line.product.price)),
-            h("td", { class: "num" }, field, ` ${line.product.unit}`),
-            sum,
-            h("td", { class: "num" }, h("button", { class: "link", type: "button", onclick: () => { cart.splice(i, 1); drawCart(); $("scan").focus(); } }, "Убрать")));
-        }))));
+        h("tbody", {}, rows)));
     box.scrollTop = box.scrollHeight;
   }
   $("totals").replaceChildren(
@@ -473,6 +485,8 @@ function drawCart() {
     h("div", { class: "due" }, h("span", { class: "muted" }, "К оплате, сум"), h("b", {}, money(total()))),
     h("button", { class: "btn primary huge", type: "button", id: "pay", disabled: !cart.length, onclick: askPayment }, "Оплата ", h("kbd", {}, "F9")),
     h("button", { class: "btn wide", type: "button", onclick: askShiftClose }, `Закрыть смену №${state.shift.number}`));
+  // Новая строка или новое количество вздрагивают, сумма к оплате тоже.
+  glass.cartDrawn(rows, cart, $("totals").querySelector(".due b"));
 }
 
 function askDiscount() {
@@ -1412,7 +1426,13 @@ async function drawSettings() {
     h("h2", {}, shop ? "Касса" : "Программа склада"),
     h("dl", { class: "facts" }, h("dt", {}, shop ? "Магазин" : "Склад"), h("dd", {}, state.store), h("dt", {}, shop ? "Касса" : "Компьютер"), h("dd", {}, state.device), h("dt", {}, shop ? "Кассир" : "Сотрудник"), h("dd", {}, state.cashier), h("dt", {}, "Менеджер"), h("dd", {}, state.manager ? "да" : "нет"), h("dt", {}, "Сервер"), h("dd", {}, state.server), h("dt", {}, "Обмен"), h("dd", {}, state.last_sync ? time(state.last_sync) : "ещё не было"), h("dt", {}, "Канал"), h("dd", {}, state.channel === "ws" ? "WebSocket" : "HTTP, запасной"), h("dt", {}, "Версия"), h("dd", {}, state.version)),
     shop ? h("p", { class: "muted" }, "Фискальная касса не подключена, поэтому чеки печатаются с пометкой «нефискальный».") : null,
-    h("div", { class: "row" }, exit, change))));
+    h("div", { class: "row" }, exit, change),
+    // Хранится на этом компьютере. Выключенное — прежний плоский вид, всё появляется сразу.
+    h("h2", {}, "Экран"),
+    h("label", { class: "check" }, h("input", { type: "checkbox", role: "switch", checked: glass.enabled(), onchange: (e) => glass.enable(e.target.checked) }), "Стекло и анимации"),
+    h("p", { class: "muted" }, glass.calm()
+      ? "Система просит меньше движения, поэтому анимаций нет, а стекло остаётся."
+      : "Полупрозрачные панели и плавные движения. Если компьютер тормозит, выключите: экран станет плоским, всё будет появляться сразу."))));
   drawTarget(settings.kind);
 }
 
