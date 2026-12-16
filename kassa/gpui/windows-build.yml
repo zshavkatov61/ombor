@@ -1,0 +1,73 @@
+# Сборка GPUI-кассы для Windows на windows-latest.
+# Файл пока лежит в kassa/gpui; чтобы включить, перенесите его в .github/workflows/.
+#
+# Зачем Windows-раннер: gpui_renderer_d3d11 компилирует HLSL-шейдеры через fxc.exe,
+# а fxc есть только на Windows. Кроме exe workflow выкладывает готовые .cso: положите их
+# в kassa/gpui/shaders/d3d11 и задайте GPUI_SHADERS_DIR, тогда release собирается и на Mac
+# через cargo-xwin (см. kassa/gpui/NOTES.md).
+
+name: kassa-gpui-windows
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "kassa/gpui/**"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: kassa/gpui
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kassa/gpui -> target
+
+      - name: Build release
+        run: cargo build --release --locked
+
+      - name: Collect exe and compiled D3D11 shaders
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist, dist/shaders | Out-Null
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          Copy-Item target/release/ombor-kassa-gpui.exe "dist/Ombor Kassa GPUI_${version}_x64-portable.exe"
+          $out = Get-ChildItem target/release/build -Directory -Filter "gpui_renderer_d3d11-*" |
+            ForEach-Object { Join-Path $_.FullName out } |
+            Where-Object { Test-Path (Join-Path $_ quad_vs.cso) } |
+            Select-Object -First 1
+          Copy-Item (Join-Path $out *.cso) dist/shaders/
+          Get-ChildItem -Recurse dist | Format-Table Length, FullName
+
+      # Пробный запуск: у раннера нет GPU, DXGI отдаёт программный адаптер WARP
+      # (Microsoft Basic Render Driver). Если окно откроется, в логе будет first_frame_ms.
+      - name: Smoke test (WARP)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $env:KASSA_TIMING = "1"
+          $env:KASSA_EXIT_AFTER_FIRST_FRAME = "1"
+          $env:RUST_LOG = "info"
+          $p = Start-Process -FilePath target/release/ombor-kassa-gpui.exe -PassThru `
+            -RedirectStandardOutput smoke-out.txt -RedirectStandardError smoke-err.txt
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); Write-Host "timeout" }
+          Write-Host "exit code: $($p.ExitCode)"
+          Get-Content smoke-out.txt, smoke-err.txt -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ombor-kassa-gpui-windows
+          path: kassa/gpui/dist/*.exe
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpui-d3d11-shaders
+          path: kassa/gpui/dist/shaders/*.cso
+          if-no-files-found: error

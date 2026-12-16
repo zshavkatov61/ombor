@@ -1,0 +1,23 @@
+[package]
+name = "ombor-kassa-gpui"
+version = "0.0.1"
+edition = "2024"
+publish = false
+description = "Ombor Kassa on GPUI (spike)"
+
+[dependencies]
+# gpui-kit pins gpui =0.3.0 + gpui_platform =0.3.0 (with runtime_shaders) + gpui-component =1.0.0
+gpui-kit = { version = "=1.0.0" }
+# Логи GPUI (выбранный GPU, ошибки рендера): RUST_LOG=info
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+
+[features]
+driver = ["gpui-kit/driver"]
+profiler = ["gpui-kit/profiler"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
