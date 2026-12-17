@@ -270,6 +270,7 @@ fn plain_context(web: &Web, get: &Params, post: &Params, url_name: &str) -> Valu
         csrf_token => web.csrf_token.clone(),
         messages => Vec::<Value>::new(),
         request => request_value(web, get, post, url_name),
+        theme => super::theme::Theme::of(web).code(),
     }
 }
 
@@ -467,6 +468,7 @@ pub async fn render(web: &mut Web, cab: &Cab, template: &str, page: Value) -> Re
         request => request_value(web, &cab.get, &cab.post, cab.url_name),
         user => Value::from(Serde(&cab.user_view())),
         menu => Value::from(Serde(&cab.menu())),
+        theme => super::theme::Theme::of(web).code(),
     };
     html(web, StatusCode::OK, template, minijinja::context! { ..page, ..base })
 }

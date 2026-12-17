@@ -44,6 +44,7 @@ pub const URLS: &[(&str, &str)] = &[
     ("sessions_others", "/sessions/end-others/"),
     ("profile", "/profile/"),
     ("language", "/language/"),
+    ("theme", "/theme/"),
 ];
 
 /// Допустимые виды в адресе (re_path в Django).

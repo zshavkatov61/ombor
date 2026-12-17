@@ -716,5 +716,11 @@
   "Товаров с названием «{name}» несколько: укажите артикул или штрихкод.": "There are several products named “{name}”: add the SKU or barcode.",
   "Файл Excel со строками": "Excel file with rows",
   "Читаю файл…": "Reading the file…",
-  "Шаблон строк": "Rows template"
+  "Шаблон строк": "Rows template",
+  "Тема": "Theme",
+  "Светлая": "Light",
+  "Тёмная": "Dark",
+  "Как в системе": "System",
+  "Тема кабинета": "Dashboard theme",
+  "Запоминается в этом браузере. «Как в системе» — светлая или тёмная, как настроен компьютер или телефон.": "Saved in this browser. “System” follows the computer or phone: light or dark, whichever is set there."
 }

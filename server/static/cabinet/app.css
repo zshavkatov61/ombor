@@ -65,8 +65,24 @@ h1 { font-size: var(--text-display-s); }
 /* В меню слева — как «Сессии» и «Выйти»: тот же размер текста, содержимое по центру. */
 .who .lang-pick { justify-content: center; }
 .who .lang-now { flex: 0 1 auto; }
-.entry-lang { position: fixed; top: var(--space-md); right: var(--space-md); width: 240px; }
 .profile-lang { max-width: 300px; }
+/* Тема: три кнопки в одной «таблетке». В меню слева и на входе — только значки, название в подсказке. */
+.theme { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--color-rule-2); border-radius: 999px; background: var(--color-surface); }
+.theme button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 26px; padding: 0 10px; border: 0; border-radius: 999px;
+  background: none; color: var(--color-muted); font: inherit; font-size: var(--text-sm); white-space: nowrap; cursor: pointer; }
+.theme button:hover { color: var(--color-ink); }
+.theme button[aria-pressed=true] { color: var(--color-ink); background: var(--color-paper-3); box-shadow: inset 0 0 0 1px var(--color-rule-2); }
+.theme button:focus-visible { outline-offset: 0; }
+.theme svg { flex: none; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.theme svg .fill { fill: currentColor; stroke: none; }
+.who .theme-name, .entry-theme .theme-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.profile-theme { width: fit-content; max-width: 100%; }
+.profile-theme button { min-height: 30px; padding: 0 14px; }
+/* Вход и регистрация: тема и язык в правом верхнем углу; уезжают вместе со страницей. */
+.entry-tools { position: absolute; top: var(--space-md); right: var(--space-md); display: flex; align-items: flex-start; gap: var(--space-xs); }
+.entry-theme { flex: none; }
+.entry-theme button { padding: 0 8px; }
+.entry-lang { width: 220px; }
 .main { padding: var(--space-lg) var(--space-xl) var(--space-2xl); min-width: 0; }
 .main > * { max-width: 1440px; margin-inline: auto; }
 .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-sm); margin-bottom: var(--space-lg); }
@@ -203,6 +219,11 @@ details.danger summary { color: var(--color-error); }
 .entry { min-height: 100dvh; display: grid; place-content: center; padding: var(--space-lg); grid-template-columns: minmax(0, 360px); gap: var(--space-lg); }
 .entry .btn { min-height: 40px; }
 
+@media (max-width: 40rem) {
+  .entry-tools { left: var(--space-md); justify-content: flex-end; }
+  .entry-lang { flex: 0 1 220px; min-width: 0; width: auto; }
+  .entry { padding-top: calc(var(--space-md) * 2 + 32px); }
+}
 @media (max-width: 60rem) {
   .shell { grid-template-columns: minmax(0, 1fr); }
   .side { position: static; height: auto; border-inline-end: 0; border-bottom: 1px solid var(--color-rule); padding: var(--space-xs) var(--gutter); gap: var(--space-xs); }

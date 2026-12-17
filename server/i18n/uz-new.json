@@ -716,5 +716,11 @@
   "Товаров с названием «{name}» несколько: укажите артикул или штрихкод.": "«{name}» nomli mahsulotlar bir neçta: artikul yoki ştrixkodni körsating.",
   "Файл Excel со строками": "Qatorlar yozilgan Excel fayli",
   "Читаю файл…": "Fayl öqilmoqda…",
-  "Шаблон строк": "Qatorlar şabloni"
+  "Шаблон строк": "Qatorlar şabloni",
+  "Тема": "Mavzu",
+  "Светлая": "Yoruğ",
+  "Тёмная": "Qoronği",
+  "Как в системе": "Tizimdagidek",
+  "Тема кабинета": "Kabinet mavzusi",
+  "Запоминается в этом браузере. «Как в системе» — светлая или тёмная, как настроен компьютер или телефон.": "Şu brauzerda eslab qolinadi. «Tizimdagidek» — kompyuter yoki telefon qanday sozlangan bölsa, şunday: yoruğ yoki qoronği."
 }

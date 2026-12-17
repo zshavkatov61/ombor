@@ -21,6 +21,7 @@ mod sales;
 pub mod seed;
 mod sessions;
 mod sheets;
+mod theme;
 pub mod urls;
 
 use axum::Router;
@@ -73,6 +74,7 @@ pub fn router() -> Router<AppState> {
         .route("/sessions/{kind}/{pk}/end/", any(sessions::session_end))
         .route("/profile/", any(profile::profile))
         .route("/language/", any(language::language))
+        .route("/theme/", any(theme::theme))
         .route("/{*rest}", any(fallback))
         .layer(axum::middleware::from_fn(language::with_language))
 }

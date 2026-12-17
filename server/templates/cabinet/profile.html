@@ -12,6 +12,9 @@
 <h2 class="section" style="margin-bottom:var(--space-sm)">{{ _("Язык кабинета") }}</h2>
 <p class="muted" style="margin-bottom:var(--space-sm)">{{ _("Запоминается для вашего входа: в другом браузере кабинет откроется на том же языке.") }}</p>
 {% with lang_class="profile-lang" %}{% include "cabinet/_language.html" %}{% endwith %}
+<h2 class="section" style="margin-bottom:var(--space-sm)">{{ _("Тема кабинета") }}</h2>
+<p class="muted" style="margin-bottom:var(--space-sm)">{{ _("Запоминается в этом браузере. «Как в системе» — светлая или тёмная, как настроен компьютер или телефон.") }}</p>
+{% with theme_class="profile-theme" %}{% include "cabinet/_theme.html" %}{% endwith %}
 </section>
 <section>
 <h2 style="margin-bottom:var(--space-sm)">{{ _("Сменить пароль") }}</h2>

@@ -30,6 +30,24 @@ langs.forEach((box) => {
 });
 document.addEventListener("click", (e) => langs.forEach((box) => { if (box.open && !box.contains(e.target)) box.open = false; }));
 
+// Тема меняется сразу, без перезагрузки: тёмные цвета — это media у <link data-dark>.
+// Та же форма уходит на сервер в фоне, чтобы cookie запомнила выбор (без скрипта — обычный переход).
+const DARK_MEDIA = { dark: "screen", light: "not all", system: "screen and (prefers-color-scheme: dark)" };
+const SCHEME = { dark: "dark", light: "light", system: "light dark" };
+document.addEventListener("click", (e) => {
+  const button = e.target.closest("form[data-theme-form] button[name=theme]");
+  if (!button || !(button.value in DARK_MEDIA)) return;
+  e.preventDefault();
+  const theme = button.value;
+  const dark = document.querySelector("link[data-dark]");
+  if (dark) dark.media = DARK_MEDIA[theme];
+  document.querySelector("meta[name=color-scheme]")?.setAttribute("content", SCHEME[theme]);
+  document.querySelectorAll("form[data-theme-form] button[name=theme]").forEach((b) => b.setAttribute("aria-pressed", String(b.value === theme)));
+  const body = new URLSearchParams(new FormData(button.form));
+  body.set("theme", theme);
+  fetch(button.form.action, { method: "POST", body, credentials: "same-origin", redirect: "manual" }).catch(() => {});
+});
+
 // Фильтры применяются сразу, без кнопки
 document.querySelectorAll("form[data-auto] select, form[data-auto] input[type=date]").forEach((el) =>
   el.addEventListener("change", () => el.form.requestSubmit())

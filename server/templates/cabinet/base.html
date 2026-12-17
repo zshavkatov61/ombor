@@ -6,7 +6,10 @@
 <title>{% block title %}{{ _("Обзор") }}{% endblock %} | Ombor</title>
 <meta name="description" content="{{ _("Учёт товаров компании на складах и в магазинах.") }}">
 <link rel="icon" href="{{ static('cabinet/icon.svg')|safe }}" type="image/svg+xml">
+<meta name="color-scheme" content="{% if theme == 'dark' %}dark{% elif theme == 'light' %}light{% else %}light dark{% endif %}">
 <link rel="stylesheet" href="{{ static('cabinet/app.css')|safe }}">
+{# Тёмные цвета: всегда, никогда или по системе (theme.rs). Только на экране: печать всегда светлая. #}
+<link rel="stylesheet" href="{{ static('cabinet/dark.css')|safe }}" media="{% if theme == 'dark' %}screen{% elif theme == 'light' %}not all{% else %}screen and (prefers-color-scheme: dark){% endif %}" data-dark>
 <script src="{{ static('cabinet/app.js')|safe }}" defer></script>
 <script id="cabinet-i18n" type="application/json">{{ {"Количество": _("Количество"), "Цена": _("Цена"), "Убрать": _("Убрать"), "Ничего не нашлось": _("Ничего не нашлось"), "Нет связи с сервером, попробуйте ещё раз": _("Нет связи с сервером, попробуйте ещё раз"), "Читаю файл…": _("Читаю файл…"), "Из файла добавлено строк: {n}.": _("Из файла добавлено строк: {n}.", n="{n}"), "Строк без количества пропущено: {n}.": _("Строк без количества пропущено: {n}.", n="{n}"), "Не узнаны строки файла:": _("Не узнаны строки файла:"), "Строка {row}": _("Строка {row}", row="{row}"), "И ещё: {n}.": _("И ещё: {n}.", n="{n}"), "Проверьте строки и проведите документ.": _("Проверьте строки и проведите документ.")}|tojson }}</script>
 </head>
@@ -33,6 +36,7 @@
         <form method="post" action="{{ url('logout') }}"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}"><button class="who-btn logout" type="submit"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l5-5-5-5M15 12H4"/></svg>{{ _("Выйти") }}</button></form>
       </div>
       {% include "cabinet/_language.html" %}
+      {% include "cabinet/_theme.html" %}
     </div>
   </header>
   <main class="main">

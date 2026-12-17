@@ -34,6 +34,7 @@
 | заявка (на товар) | request | buyurtma | буюртма | buyurtma |
 | заявка (компании на регистрацию) | request | ariza | ариза | ariza |
 | одобрить | approve | maʼqullash | маъқуллаш | maʼqullaş |
+| тема (оформления): светлая, тёмная, как в системе | theme: light, dark, system | mavzu: yorugʻ, qorongʻi, tizimdagidek | мавзу: ёруғ, қоронғи, тизимдагидек | mavzu: yoruğ, qoronği, tizimdagidek |
 | приёмка / принять | receiving / receive | qabul qilish | қабул қилиш | qabul qiliş |
 | возврат | return | qaytarish | қайтариш | qaytariş |
 | списание / списать | write-off / write off | hisobdan chiqarish | ҳисобдан чиқариш | hisobdan çiqariş |

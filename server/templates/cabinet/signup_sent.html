@@ -5,4 +5,4 @@
   <p>{{ _("Когда заявку одобрят, войдите с логином и паролем, которые вы указали.") }}</p>
   <a class="btn primary" href="{{ url('login') }}">{{ _("Ко входу") }}</a>
 </main>
-{% with lang_class="entry-lang" %}{% include "cabinet/_language.html" %}{% endwith %}{% endblock %}
+{% include "cabinet/_entry_tools.html" %}{% endblock %}
