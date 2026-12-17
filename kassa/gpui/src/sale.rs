@@ -9,7 +9,7 @@ use crate::{shell, toast, ui};
 use gpui_kit::base::input::{Escape, MoveDown, MoveUp};
 use gpui_kit::component::{
     ActiveTheme as _, Colorize as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonCustomVariant, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
     v_flex,
@@ -625,6 +625,8 @@ impl SaleView {
         let theme = cx.theme();
         let (danger, muted) = (theme.danger, theme.muted_foreground);
         let (rule, flash) = (look::colors(cx).row_rule, look::colors(cx).row_flash);
+        // Короб: черты между строками чека пунктиром (.till tbody td в looks.css).
+        let dashed = look::colors(cx).skin == look::Skin::Box;
         range
             .filter_map(|ix| self.lines.get(ix).map(|line| (ix, line)))
             .map(|(_, line)| {
@@ -655,6 +657,7 @@ impl SaleView {
                     .items_center()
                     .border_b_1()
                     .border_color(rule)
+                    .when(dashed, |row| row.border_dashed())
                     .child(name)
                     .child(div().w(px(110.)).text_right().child(num::money(p.price)))
                     .child(
@@ -737,6 +740,7 @@ impl SaleView {
     fn render_hits(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (danger, muted, active_bg) = (theme.danger, theme.muted_foreground, look::colors(cx).hits_on);
+        let radius = look::colors(cx).radius_input;
         let items: Vec<AnyElement> = if self.hits.is_empty() {
             vec![div().p_3().text_color(muted).child(t!("Такого товара нет")).into_any_element()]
         } else {
@@ -749,7 +753,7 @@ impl SaleView {
                         .id(("hit", ix))
                         .gap_4()
                         .p_3()
-                        .rounded(px(10.))
+                        .rounded(radius)
                         .cursor_pointer()
                         .when(ix == self.active, |el| el.bg(active_bg))
                         .hover(|el| el.bg(active_bg))
@@ -791,7 +795,7 @@ impl SaleView {
         let enabled = !self.lines.is_empty();
         let face = div()
             .size_full()
-            .rounded(px(10.))
+            .rounded(p.radius_input)
             .flex()
             .items_center()
             .justify_center()
@@ -844,8 +848,8 @@ impl SaleView {
             .items_center()
             .justify_center()
             .child(
-                look::glass(v_flex().w(px(440.)).gap_5().p_8(), Glass::Thick, px(20.), cx)
-                    .child(div().text_size(px(28.)).line_height(px(34.)).font_semibold().child(t!("Смена закрыта")))
+                look::glass(v_flex().w(px(440.)).gap_5().p_8(), Glass::Thick, look::colors(cx).radius_panel, cx)
+                    .child(look::display(div().text_size(px(28.)).line_height(px(34.)), cx).child(t!("Смена закрыта")))
                     .child(ui::field(
                         t!("Наличных в кассе сейчас, сум"),
                         look::input(Input::new(&self.opening), cx).large().id("shift-cash"),
@@ -869,7 +873,6 @@ impl Render for SaleView {
         ui::placeholder(&self.scan, t!("Сканируйте товар или введите название"), window, cx);
         let gross = self.gross();
         let total = self.total();
-        let empty = self.lines.is_empty();
         let cart = self.render_cart(cx);
         let pay = self.pay_button(cx).into_any_element();
         let hits = self.hits_shown.then(|| self.render_hits(cx).into_any_element());
@@ -894,6 +897,7 @@ impl Render for SaleView {
             .children(hits);
 
         // Как .till в app.js: слева панель со сканером и чеком, справа итоги и оплата.
+        let p = *look::colors(cx);
         h_flex()
             .id("sale")
             .size_full()
@@ -901,57 +905,90 @@ impl Render for SaleView {
             .gap(px(12.))
             .items_start()
             .child(
-                look::glass(v_flex().flex_1().h_full().min_w_0().p_4().gap_3(), Glass::Thick, px(20.), cx)
+                look::glass(v_flex().flex_1().h_full().min_w_0().p_4().gap_3(), Glass::Thick, p.radius_panel, cx)
                     .child(finder)
                     .child(div().flex_1().min_h_0().child(cart)),
             )
+            .child(self.render_totals(shift.number, gross, total, pay, cx))
+            .into_any_element()
+    }
+}
+
+impl SaleView {
+    /// Итоги и оплата справа (#totals в app.js). У Риштана панель кобальтовая с полосой розеток
+    /// сверху, у Деловой сумма к оплате на голубой подложке (look::totals).
+    fn render_totals(&self, shift: i64, gross: i64, total: i64, pay: AnyElement, cx: &mut Context<Self>) -> Div {
+        let empty = self.lines.is_empty();
+        let look::Totals { palette: t, cobalt, due } = look::totals(look::colors(cx));
+        // Кнопка панели: на кобальте — полупрозрачная белая с белой рамкой и белой подписью.
+        let side = |button: Button, disabled: bool, cx: &App| {
+            if !cobalt {
+                return button;
+            }
+            button
+                .custom(
+                    ButtonCustomVariant::new(cx).color(t.btn_border).foreground(t.ink).hover(t.btn_hover).active(t.btn_active),
+                )
+                .bg(t.btn)
+                .border_1()
+                .border_color(t.btn_border)
+                .text_color(t.ink)
+                .when(disabled, |b| b.opacity(0.55))
+        };
+        let amount = ui::due_in(t!("К оплате, сум"), num::money(total), t.muted, cx);
+        let amount = match due {
+            Some((fill, ink)) => div().p_4().rounded(px(16.)).bg(fill).text_color(ink).child(amount),
+            None => amount,
+        };
+        look::glass_in(v_flex().relative().w(px(360.)).h_full().gap_4().p_6(), Glass::Thick, t.radius_panel, &t)
+            .text_color(t.ink)
+            .when(cobalt, |el| el.pt(px(46.)).child(look::rosettes()))
+            .child(ui::facts_in(
+                vec![
+                    (t!("Позиций"), self.lines.len().to_string()),
+                    (t!("Сумма"), num::money(gross)),
+                    (t!("Скидка"), if self.discount > 0 { format!("−{}", num::money(self.discount)) } else { "0".into() }),
+                ],
+                t.muted,
+            ))
             .child(
-                look::glass(v_flex().w(px(360.)).h_full().gap_4().p_6(), Glass::Thick, px(20.), cx)
-                    .child(ui::facts(
-                        vec![
-                            (t!("Позиций"), self.lines.len().to_string()),
-                            (t!("Сумма"), num::money(gross)),
-                            (
-                                t!("Скидка"),
-                                if self.discount > 0 { format!("−{}", num::money(self.discount)) } else { "0".into() },
-                            ),
-                        ],
-                        cx,
-                    ))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .flex_wrap()
-                            .child(
-                                Button::new("discount")
-                                    .h(px(40.))
-                                    .px_4()
-                                    .label(t!("Скидка"))
-                                    .disabled(empty)
-                                    .on_click(cx.listener(|this, _, window, cx| this.ask_discount(window, cx))),
-                            )
-                            .child(
-                                Button::new("clear")
-                                    .h(px(40.))
-                                    .px_4()
-                                    .label(t!("Очистить чек"))
-                                    .disabled(empty)
-                                    .on_click(cx.listener(|this, _, window, cx| this.clear_cart(window, cx))),
-                            ),
-                    )
-                    .child(div().flex_1())
-                    .child(ui::due(t!("К оплате, сум"), num::money(total), cx))
-                    .child(pay)
-                    .child(
-                        Button::new("shift-close")
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(side(
+                        Button::new("discount")
                             .h(px(40.))
                             .px_4()
-                            .label(t!("Закрыть смену №{number}", number = shift.number))
-                            .w_full()
-                            .on_click(cx.listener(|this, _, window, cx| this.ask_shift_close(window, cx))),
-                    ),
+                            .label(t!("Скидка"))
+                            .disabled(empty)
+                            .on_click(cx.listener(|this, _, window, cx| this.ask_discount(window, cx))),
+                        empty,
+                        cx,
+                    ))
+                    .child(side(
+                        Button::new("clear")
+                            .h(px(40.))
+                            .px_4()
+                            .label(t!("Очистить чек"))
+                            .disabled(empty)
+                            .on_click(cx.listener(|this, _, window, cx| this.clear_cart(window, cx))),
+                        empty,
+                        cx,
+                    )),
             )
-            .into_any_element()
+            .child(div().flex_1())
+            .child(amount)
+            .child(pay)
+            .child(side(
+                Button::new("shift-close")
+                    .h(px(40.))
+                    .px_4()
+                    .label(t!("Закрыть смену №{number}", number = shift))
+                    .w_full()
+                    .on_click(cx.listener(|this, _, window, cx| this.ask_shift_close(window, cx))),
+                false,
+                cx,
+            ))
     }
 }
 
@@ -998,7 +1035,7 @@ impl Render for DiscountForm {
         let pick = this.clone();
         v_flex()
             .gap_4()
-            .child(ui::title(t!("Скидка на чек")))
+            .child(ui::title(t!("Скидка на чек"), cx))
             .child(ui::choice(
                 "discount-kind",
                 vec![(true, t!("В процентах")), (false, t!("В сумах"))],
@@ -1234,7 +1271,7 @@ impl Render for DoneForm {
         let print_error = self.sold.print_error.clone();
         v_flex()
             .gap_4()
-            .child(ui::title(title))
+            .child(ui::title(title, cx))
             .child(ui::due(label, num::money(value), cx))
             .when_some(print_error, |el, problem| {
                 el.child(div().text_color(cx.theme().danger).child(t!("Чек сохранён, но не напечатан. {error}", error = problem)))
@@ -1341,7 +1378,7 @@ impl Render for ShiftClose {
         let s = &self.shift;
         v_flex()
             .gap_4()
-            .child(ui::title(t!("Смена №{number}", number = s.number)))
+            .child(ui::title(t!("Смена №{number}", number = s.number), cx))
             .child(ui::facts(
                 vec![
                     (t!("Чеков"), s.sales.to_string()),

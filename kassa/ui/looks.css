@@ -1,0 +1,219 @@
+/*
+ * Оформления кассы (Настройки → Экран → «Оформление»). theme.js ставит <html data-look> до первого кадра.
+ * «ombor» — обычное, здесь его нет: оно целиком в tokens.css и glass.css.
+ * Остальные девять — варианты с холста «Ombor Kassa: варианты оформления»:
+ *   paper    Бумага   (A) светлое: тёплая бумага, коралловая оплата;
+ *   graphite Графит   (B) тёмное: графит без оттенка, янтарная оплата;
+ *   dusk     Сумерки  (C) тёмное: индиго и коралл, как нынешнее стекло, но спокойнее;
+ *   midnight Полночь  (D, UI/UX Pro Max «Flat»): тёмно-синее, плоское, зелёная оплата, Nunito Sans и Rubik;
+ *   mint     Мята     (E, UI/UX Pro Max «Soft UI»): мятное, мягкие тени, янтарная оплата, Nunito Sans и Rubik;
+ *   rishtan  Риштан   (F, frontend-design): кобальт и бирюза риштанской глазури, Commissioner и Unbounded;
+ *   box      Короб    (G, frontend-design): крафт-картон и белая наклейка в чёрной рамке, Golos Text и Unbounded;
+ *   ice      Лёд      (H, liquid-glass-design): светлое стекло над пастельным фоном, капсулы;
+ *   business Деловая  (I, по мотивам bito.uz): белые карточки, синий #084ED9, Manrope.
+ * Тема (светлая или тёмная) у каждого своя (LOOKS в theme.js). «Стекло и анимации» работает у всех:
+ * со стеклом панели — стекло над фоном оформления (--glass-bg), без него — плотные панели (--plain-*).
+ * Селектор :root.glass[data-look] (0,3,0) сильнее .glass[data-theme] и .glass[data-glass="plain"]
+ * из glass.css, а равные по силе .glass[data-glass="plain"][data-theme="dark"] идут раньше: побеждает
+ * этот файл. В каждом наборе шрифтов вторым стоит Onest: у Manrope, Unbounded и Rubik нет части
+ * узбекских букв (Қ Ғ Ҳ ʻ), их браузер берёт из Onest.
+ */
+
+/* Крупная сумма к оплате — шрифтом цифр оформления. */
+:root[data-look] .due b { font-family: var(--font-total, var(--font-display)); }
+
+/* ---------- A · Бумага ---------- */
+:root.glass[data-look="paper"] {
+  --color-paper: #F6F2EE; --color-paper-2: #EFE9E3; --color-paper-3: #E9E1DA; --color-surface: #FFFFFF;
+  --color-ink: #221A16; --color-ink-2: #3E332D; --color-muted: #6E625B;
+  --color-rule: #E6DED7; --color-rule-2: #D6CBC2;
+  --color-accent: #EC8F7A; --color-accent-ink: #221A16; --color-accent-2: #A8432A; --color-focus: #A8432A;
+  --tint-accent: #FBE3DC;
+  --radius-panel: 18px; --radius-input: 12px;
+  --glass-base: #F6F2EE;
+  --glass-bg: radial-gradient(50% 60% at 0% 0%, #F7D9CC, transparent 70%), radial-gradient(50% 60% at 100% 100%, #EEDFCB, transparent 70%), linear-gradient(160deg, #F8F4F0, #F2ECE6);
+  --row-on: #FBE6DF; --row-flash: #F8D3C6; --hits-on: #FBE6DF;
+  --primary-shadow: inset 0 1px 0 rgb(255 255 255 / 0.45), 0 0 0 0.6px #D5735C, 0 4px 12px rgb(236 143 122 / 0.32);
+  --plain-panel: #FFFFFF; --plain-ring: #E6DED7; --plain-shadow: 0 1px 2px rgb(34 26 22 / 0.04);
+  --plain-btn: #FBF8F5; --plain-btn-border: #E6DED7; --plain-field: #FFFDFB; --plain-field-border: #D6CBC2;
+  --plain-tab-on: #221A16; --plain-tab-on-ink: #FFFFFF;
+}
+
+/* ---------- B · Графит ---------- */
+:root.glass[data-look="graphite"] {
+  --color-paper: #121316; --color-paper-2: #16181B; --color-paper-3: #23262B; --color-surface: #1B1D21;
+  --color-ink: #F1F0EC; --color-ink-2: #D7D8D4; --color-muted: #A3A7AE;
+  --color-rule: #2C3036; --color-rule-2: #3A3F46;
+  --color-accent: #F4B64C; --color-accent-ink: #1A1408; --color-accent-2: #F4B64C; --color-focus: #F4B64C;
+  --tint-accent: #3A3326;
+  --radius-panel: 20px; --radius-input: 12px;
+  --glass-base: #121316;
+  --glass-bg: radial-gradient(50% 60% at 100% 0%, rgb(244 182 76 / 0.12), transparent 70%), radial-gradient(60% 70% at 0% 100%, rgb(90 110 140 / 0.2), transparent 70%), linear-gradient(160deg, #16181B, #101114);
+  --glass-regular: rgb(27 29 33 / 0.6); --glass-thick: rgb(27 29 33 / 0.72); --glass-top-hover: rgb(50 54 60 / 0.78);
+  --btn-bg: rgb(42 45 51 / 0.92); --btn-hover: rgb(54 58 65 / 0.96); --btn-active: rgb(35 38 43 / 0.92);
+  --field-bg: rgb(12 13 15 / 0.55); --finder-bg: rgb(12 13 15 / 0.62); --choice-on: rgb(58 62 70 / 0.96);
+  --th-bg: #1E2024; --row-on: rgb(244 182 76 / 0.14); --row-flash: rgb(244 182 76 / 0.32); --hits-on: #2E2A22;
+  --dialog-solid: rgb(30 32 36 / 0.97); --ghost-fill: rgb(30 32 36 / 0.92); --place-icon-bg: rgb(255 255 255 / 0.07);
+  --primary-shadow: inset 0 1px 0 rgb(255 255 255 / 0.4), 0 0 0 0.6px #C98F2E, 0 4px 14px rgb(244 182 76 / 0.25);
+  --plain-panel: #1B1D21; --plain-ring: #2C3036; --plain-shadow: 0 2px 10px rgb(0 0 0 / 0.35);
+  --plain-btn: #23262B; --plain-btn-border: #3A3F46; --plain-field: #141518; --plain-field-border: #3A3F46;
+  --plain-tab-on: #F1F0EC; --plain-tab-on-ink: #121316;
+}
+
+/* ---------- C · Сумерки ---------- */
+:root.glass[data-look="dusk"] {
+  --color-paper: #0F0E1A; --color-paper-2: #16152A; --color-paper-3: #24223A; --color-surface: #1B1A2A;
+  --color-ink: #F4F1FA; --color-ink-2: #E3DEEE; --color-muted: #B9B3C9;
+  --color-rule: #2B2940; --color-rule-2: #3B3856;
+  --color-accent: #F29483; --color-accent-ink: #1C1118; --color-accent-2: #F6A595; --color-focus: #F6A595;
+  --tint-accent: #3D2633;
+  --radius-panel: 26px; --radius-input: 16px;
+  --glass-base: #0F0E1A;
+  --glass-bg: radial-gradient(45% 55% at 0% 0%, rgb(59 58 143 / 0.75), transparent 70%), radial-gradient(45% 55% at 100% 100%, rgb(242 148 131 / 0.32), transparent 70%), linear-gradient(160deg, #13122A, #0F0E1A 60%, #1A1222);
+  --glass-regular: rgb(40 38 64 / 0.5); --glass-thick: rgb(36 34 58 / 0.6);
+  --row-on: rgb(242 148 131 / 0.16); --row-flash: rgb(242 148 131 / 0.32); --hits-on: #3A2A3C;
+  --primary-shadow: inset 0 1px 0 rgb(255 255 255 / 0.35), 0 0 0 0.6px #D9705E, 0 4px 14px rgb(242 148 131 / 0.3);
+  --plain-panel: #1B1A2A; --plain-ring: #2B2940; --plain-shadow: 0 2px 12px rgb(0 0 0 / 0.4);
+  --plain-btn: #24223A; --plain-btn-border: #3B3856; --plain-field: #121122; --plain-field-border: #3B3856;
+  --plain-tab-on: #F4F1FA; --plain-tab-on-ink: #0F0E1A;
+}
+
+/* ---------- D · Полночь (Flat) ---------- */
+:root.glass[data-look="midnight"] {
+  --font-body: "Nunito Sans", "Onest", ui-sans-serif, system-ui, sans-serif; --font-display: "Rubik", "Onest", ui-sans-serif, system-ui, sans-serif; --font-total: var(--font-display);
+  --color-paper: #020617; --color-paper-2: #0E1223; --color-paper-3: #1E293B; --color-surface: #0E1223;
+  --color-ink: #F8FAFC; --color-ink-2: #CBD5E1; --color-muted: #94A3B8;
+  --color-rule: #1E293B; --color-rule-2: #334155;
+  --color-accent: #10B981; --color-accent-ink: #000000; --color-accent-2: #34D399; --color-focus: #F8FAFC;
+  --tint-accent: #052E1F; --tint-success: #052E1F; --tint-warn: #2A2210; --tint-error: #2A1215;
+  --radius-panel: 14px; --radius-input: 10px;
+  --glass-base: #020617;
+  --glass-bg: radial-gradient(50% 60% at 100% 0%, rgb(16 185 129 / 0.14), transparent 70%), radial-gradient(55% 65% at 0% 100%, rgb(59 130 246 / 0.16), transparent 70%), linear-gradient(#020617, #020617);
+  --glass-regular: rgb(14 18 35 / 0.6); --glass-thick: rgb(14 18 35 / 0.72); --glass-top-hover: rgb(30 41 59 / 0.8);
+  --btn-bg: rgb(30 41 59 / 0.94); --btn-hover: #273449; --btn-active: #1A2332;
+  --field-bg: rgb(30 41 59 / 0.7); --finder-bg: rgb(30 41 59 / 0.75); --choice-on: #334155;
+  --th-bg: #0E1223; --row-on: rgb(16 185 129 / 0.14); --row-flash: rgb(16 185 129 / 0.32); --hits-on: #12302A;
+  --dialog-solid: rgb(14 18 35 / 0.97); --ghost-fill: rgb(14 18 35 / 0.92); --place-icon-bg: #1E293B;
+  --primary-shadow: 0 0 0 0.6px #0C8F63;
+  /* Плоско: без теней, панели отличаются только цветом. */
+  --plain-panel: #0E1223; --plain-ring: #141B2E; --plain-shadow: 0 0 0 0 transparent;
+  --plain-btn: #1E293B; --plain-btn-border: #1E293B; --plain-field: #1E293B; --plain-field-border: #334155;
+  --plain-tab-on: #1E293B; --plain-tab-on-ink: #F8FAFC;
+}
+:root.glass[data-look="midnight"][data-glass="plain"] .btn { box-shadow: none; }
+
+/* ---------- E · Мята (Soft UI) ---------- */
+:root.glass[data-look="mint"] {
+  --font-body: "Nunito Sans", "Onest", ui-sans-serif, system-ui, sans-serif; --font-display: "Rubik", "Onest", ui-sans-serif, system-ui, sans-serif; --font-total: var(--font-display);
+  --color-paper: #ECFDF5; --color-paper-2: #F0F8F6; --color-paper-3: #E1F2ED; --color-surface: #FFFFFF;
+  --color-ink: #0F172A; --color-ink-2: #334155; --color-muted: #475569;
+  --color-rule: #E1F2ED; --color-rule-2: #C9E7DE;
+  --color-accent: #D97706; --color-accent-ink: #000000; --color-accent-2: #047857; --color-focus: #059669;
+  --tint-accent: #FEF3C7; --tint-success: #D1FAE5;
+  --radius-panel: 24px; --radius-input: 14px;
+  --glass-base: #ECFDF5;
+  --glass-bg: radial-gradient(50% 60% at 0% 0%, #CFF7E3, transparent 70%), radial-gradient(45% 55% at 100% 100%, #FDE7C4, transparent 70%), linear-gradient(160deg, #F0FDF7, #E8FBF2);
+  --row-on: #FEF3C7; --row-flash: #FDE7C4; --hits-on: #E6F7EF;
+  --primary-shadow: 0 10px 24px rgb(217 119 6 / 0.28);
+  --plain-panel: #FFFFFF; --plain-ring: #E6F4EF; --plain-shadow: 0 1px 2px rgb(15 23 42 / 0.05), 0 12px 32px rgb(5 150 105 / 0.1);
+  --plain-btn: #F0F8F6; --plain-btn-border: #F0F8F6; --plain-field: #FFFFFF; --plain-field-border: #C9E7DE;
+  --plain-tab-on: #D1FAE5; --plain-tab-on-ink: #065F46;
+}
+
+/* ---------- F · Риштан ---------- */
+:root.glass[data-look="rishtan"] {
+  --font-body: "Commissioner", "Onest", ui-sans-serif, system-ui, sans-serif; --font-display: var(--font-body); --font-total: "Unbounded", "Onest", ui-sans-serif, system-ui, sans-serif;
+  --color-paper: #F4F7F7; --color-paper-2: #EAF0F1; --color-paper-3: #DDE6EA; --color-surface: #FFFFFF;
+  --color-ink: #13233F; --color-ink-2: #2C3B55; --color-muted: #4A5B73;
+  --color-rule: #D5DEE5; --color-rule-2: #B9C6D3;
+  --color-accent: #49C6C0; --color-accent-ink: #0E2240; --color-accent-2: #1B3F8F; --color-focus: #1F9AA0;
+  --tint-accent: #DDF3F2;
+  --radius-panel: 20px; --radius-input: 14px;
+  --glass-base: #F4F7F7;
+  --glass-bg: radial-gradient(45% 55% at 100% 0%, rgb(73 198 192 / 0.3), transparent 70%), radial-gradient(50% 60% at 0% 100%, rgb(27 63 143 / 0.18), transparent 70%), linear-gradient(160deg, #F6F9F9, #EEF3F4);
+  --row-on: #E3F5F4; --row-flash: #C8EDEB; --hits-on: #E3F5F4;
+  --primary-shadow: inset 0 1px 0 rgb(255 255 255 / 0.45), 0 0 0 0.6px #2FA49F, 0 4px 12px rgb(73 198 192 / 0.3);
+  --plain-panel: #FFFFFF; --plain-ring: #D5DEE5; --plain-shadow: 0 1px 2px rgb(19 35 63 / 0.05);
+  --plain-btn: #FFFFFF; --plain-btn-border: #B9C6D3; --plain-field: #FFFFFF; --plain-field-border: #B9C6D3;
+  --plain-tab-on: #1B3F8F; --plain-tab-on-ink: #FFFFFF;
+}
+/* Итог продажи — кобальтовая панель с полосой узора-розеток сверху. Внутри только суммы и кнопки. */
+:root.glass[data-look="rishtan"] #totals {
+  --color-ink: #FFFFFF; --color-ink-2: #E8EEFA; --color-muted: #C9D6F2; --color-rule: rgb(255 255 255 / 0.22); --color-rule-2: rgb(255 255 255 / 0.45);
+  --panel-fill: rgb(27 63 143 / 0.9); --plain-panel: #1B3F8F; --plain-ring: #1B3F8F;
+  --btn-bg: rgb(255 255 255 / 0.1); --btn-hover: rgb(255 255 255 / 0.18); --btn-active: rgb(255 255 255 / 0.06);
+  --btn-shadow: inset 0 0 0 1.5px rgb(255 255 255 / 0.45); --btn-shadow-off: inset 0 0 0 1px rgb(255 255 255 / 0.25);
+  --plain-btn: rgb(255 255 255 / 0.1); --plain-btn-border: rgb(255 255 255 / 0.45);
+  color: #FFFFFF;
+  padding-top: 46px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='26'%3E%3Ccircle cx='13' cy='13' r='3' fill='%2349C6C0'/%3E%3Cpath d='M13 3c2.5 3 2.5 7 0 10c-2.5-3-2.5-7 0-10zM13 23c2.5-3 2.5-7 0-10c-2.5 3-2.5 7 0 10zM3 13c3-2.5 7-2.5 10 0c-3 2.5-7 2.5-10 0zM23 13c-3-2.5-7-2.5-10 0c3 2.5 7 2.5 10 0z' fill='none' stroke='%23FFFFFF' stroke-opacity='0.55' stroke-width='1.2'/%3E%3C/svg%3E");
+  background-repeat: repeat-x;
+  background-position: 0 0;
+}
+:root.glass[data-look="rishtan"] #totals .btn:not(.primary) { color: #FFFFFF; }
+
+/* ---------- G · Короб ---------- */
+:root.glass[data-look="box"] {
+  --font-body: "Golos Text", "Onest", ui-sans-serif, system-ui, sans-serif; --font-display: "Unbounded", "Onest", ui-sans-serif, system-ui, sans-serif; --font-total: var(--font-display);
+  --display-weight: 700; --tracking-display: -0.02em;
+  --color-paper: #FFFDF8; --color-paper-2: #F6EEDC; --color-paper-3: #EFE2C4; --color-surface: #FFFDF8;
+  --color-ink: #2A211A; --color-ink-2: #3F3328; --color-muted: #5A4A3C;
+  --color-rule: #E4D6BF; --color-rule-2: #2A211A;
+  --color-accent: #2A211A; --color-accent-ink: #FFFDF8; --color-accent-2: #A3271F; --color-focus: #2A211A;
+  --tint-accent: #EFE2C4;
+  --radius-panel: 10px; --radius-input: 6px;
+  --glass-base: #D3B88E;
+  --glass-bg: repeating-linear-gradient(90deg, rgb(60 40 20 / 0.05) 0 2px, transparent 2px 10px), linear-gradient(#D3B88E, #D3B88E);
+  --row-on: #F6EEDC; --row-flash: #EFE2C4; --hits-on: #F6EEDC;
+  --primary-shadow: 0 0 0 1px #2A211A;
+  --plain-panel: #FFFDF8; --plain-ring: #2A211A; --plain-shadow: 0 0 0 1px #2A211A, 4px 4px 0 rgb(42 33 26 / 0.2);
+  --plain-btn: #FFFFFF; --plain-btn-border: #2A211A; --plain-field: #FFFFFF; --plain-field-border: #2A211A;
+  --plain-tab-on: #2A211A; --plain-tab-on-ink: #FFFDF8;
+}
+:root.glass[data-look="box"] .till tbody td { border-bottom-style: dashed; }
+
+/* ---------- H · Лёд (Liquid Glass) ---------- */
+:root.glass[data-look="ice"] {
+  --color-paper: #EEF1F5; --color-paper-2: #F3F5F8; --color-paper-3: #E6EAF0; --color-surface: #FFFFFF;
+  --color-ink: #1C2330; --color-ink-2: #3A4354; --color-muted: #4A5366;
+  --color-rule: #DDE2EA; --color-rule-2: #C9D0DB;
+  --color-accent: #FF9476; --color-accent-ink: #1C1210; --color-accent-2: #2F6BFF; --color-focus: #2F6BFF;
+  --tint-accent: #FFE4DA;
+  --radius-panel: 32px; --radius-input: 999px;
+  --glass-base: #EEF1F5;
+  --glass-bg: radial-gradient(40% 45% at 85% 25%, rgb(255 148 118 / 0.45), transparent 70%), radial-gradient(45% 40% at 40% 105%, rgb(156 192 255 / 0.5), transparent 70%), radial-gradient(40% 40% at 0% 0%, rgb(185 235 214 / 0.65), transparent 70%), linear-gradient(#EEF1F5, #EEF1F5);
+  --glass-regular: rgb(255 255 255 / 0.55); --glass-thick: rgb(255 255 255 / 0.5);
+  --row-on: #FFE9E1; --row-flash: #FFD9CC; --hits-on: #FFEDE6;
+  --primary-shadow: inset 0 1px 0 rgb(255 255 255 / 0.7), 0 12px 30px rgb(255 120 90 / 0.35);
+  --plain-panel: #FFFFFF; --plain-ring: #E3E7EE; --plain-shadow: 0 8px 30px rgb(28 35 48 / 0.08);
+  --plain-btn: #FFFFFF; --plain-btn-border: #DDE2EA; --plain-field: #FFFFFF; --plain-field-border: #C9D0DB;
+  --plain-tab-on: #1C2330; --plain-tab-on-ink: #FFFFFF;
+}
+:root.glass[data-look="ice"] .finder input { border-radius: 999px; }
+
+/* ---------- I · Деловая (по мотивам bito.uz) ---------- */
+:root.glass[data-look="business"] {
+  --font-body: "Manrope", "Onest", ui-sans-serif, system-ui, sans-serif; --font-display: var(--font-body);
+  --display-weight: 800; --tracking-display: -0.03em;
+  --color-paper: #F8F9FB; --color-paper-2: #F3F4F6; --color-paper-3: #E5E7EB; --color-surface: #FFFFFF;
+  --color-ink: #111827; --color-ink-2: #1F2937; --color-muted: #4B5563;
+  --color-rule: #E5E7EB; --color-rule-2: #D1D5DB;
+  --color-accent: #084ED9; --color-accent-ink: #FFFFFF; --color-accent-2: #084ED9; --color-focus: #084ED9;
+  --tint-accent: #E5EEFF;
+  --radius-panel: 20px; --radius-input: 12px;
+  --glass-base: #F8F9FB;
+  --glass-bg: radial-gradient(50% 60% at 100% 0%, rgb(8 78 217 / 0.12), transparent 70%), radial-gradient(50% 60% at 0% 100%, rgb(91 46 232 / 0.08), transparent 70%), linear-gradient(#F8F9FB, #F8F9FB);
+  --row-on: #EEF4FF; --row-flash: #DCE7FF; --hits-on: #EEF4FF;
+  --primary-shadow: 0 10px 24px rgb(8 78 217 / 0.28);
+  --plain-panel: #FFFFFF; --plain-ring: #E5E7EB; --plain-shadow: 0 6px 24px rgb(17 24 39 / 0.05);
+  --plain-btn: #FFFFFF; --plain-btn-border: #E5E7EB; --plain-field: #F8F9FB; --plain-field-border: #D1D5DB;
+  --plain-tab-on: #F3F4F6; --plain-tab-on-ink: #111827;
+}
+/* Сумма к оплате на светло-голубой подложке. */
+:root.glass[data-look="business"] #totals .due { padding: var(--space-md); border-radius: 16px; background: #E5EEFF; color: #0B2A6B; }
+
+/* Программная отрисовка (стекло без размытия): заливки почти плотные, цвета панелей оформления. */
+:root.glass[data-glass="lite"][data-look]:not([data-look="ombor"]) {
+  --glass-regular: color-mix(in srgb, var(--plain-panel) 84%, transparent);
+  --glass-thick: color-mix(in srgb, var(--plain-panel) 90%, transparent);
+}

@@ -626,7 +626,7 @@ impl SupplyView {
                     .gap_2()
                     .items_center()
                     .flex_wrap()
-                    .child(ui::title(t!("№{number}", number = t.number)))
+                    .child(ui::title(t!("№{number}", number = t.number), cx))
                     .child(ui::tag(t.status_label.clone(), ui::Tint::of_status(&t.status), cx))
                     .when(t.unsettled > 0, |el| el.child(ui::tag(t!("Есть расхождения"), ui::Tint::Bad, cx))),
             )
@@ -1371,7 +1371,7 @@ impl Render for CheckView {
                             .label(t!("← Все поставки"))
                             .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
                     )
-                    .child(ui::title(t!("Проверка поставки №{number}", number = t.number))),
+                    .child(ui::title(t!("Проверка поставки №{number}", number = t.number), cx)),
             )
             .child(
                 div().child(look::field(

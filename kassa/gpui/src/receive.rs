@@ -589,6 +589,8 @@ impl ReceiveView {
         let theme = cx.theme();
         let (muted, danger) = (theme.muted_foreground, theme.danger);
         let (rule, flash) = (look::colors(cx).row_rule, look::colors(cx).row_flash);
+        // Короб: черты между строками пунктиром, как в чеке (.till tbody td в looks.css).
+        let dashed = look::colors(cx).skin == look::Skin::Box;
         range
             .filter_map(|ix| self.rows.get(ix).map(|row| (ix, row)))
             .map(|(_, row)| {
@@ -602,6 +604,7 @@ impl ReceiveView {
                     .items_center()
                     .border_b_1()
                     .border_color(rule)
+                    .when(dashed, |line| line.border_dashed())
                     .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
                     .child(
                         div()
@@ -743,7 +746,7 @@ impl ReceiveView {
                 })
             },
         ));
-        look::glass(v_flex().w(px(380.)).h_full().gap_4().p_6(), Glass::Thick, px(20.), cx)
+        look::glass(v_flex().w(px(380.)).h_full().gap_4().p_6(), Glass::Thick, look::colors(cx).radius_panel, cx)
             .child(ui::facts(vec![(t!("Строк в приходе"), self.rows.len().to_string())], cx))
             .child(ui::field(
                 t!("Поставщик"),
@@ -813,7 +816,7 @@ impl Render for ReceiveView {
             .gap(px(12.))
             .items_start()
             .child(
-                look::glass(v_flex().flex_1().h_full().min_w_0().p_4().gap_3(), Glass::Thick, px(20.), cx)
+                look::glass(v_flex().flex_1().h_full().min_w_0().p_4().gap_3(), Glass::Thick, look::colors(cx).radius_panel, cx)
                     .child(finder)
                     .child(div().flex_1().min_h_0().child(lines)),
             )
@@ -885,7 +888,7 @@ impl Render for AmountForm {
         let p = &self.product;
         v_flex()
             .gap_3()
-            .child(ui::title(p.name.clone()))
+            .child(ui::title(p.name.clone(), cx))
             .child(ui::muted(t!("Сейчас на складе: {qty}", qty = num::with_unit(p.stock, &p.unit)), cx))
             .child(ui::field(
                 t!("Пришло, {unit}", unit = kassa::i18n::unit(&p.unit)),
@@ -1007,7 +1010,7 @@ impl Render for NewProductForm {
         let busy = self.busy;
         v_flex()
             .gap_3()
-            .child(ui::title(t!("Такого товара ещё нет")))
+            .child(ui::title(t!("Такого товара ещё нет"), cx))
             .child(ui::muted(t!("Заведите его, остальное можно дополнить в кабинете. Нужна связь с сервером."), cx))
             .child(ui::field(t!("Название"), look::input(Input::new(&self.name), cx).id("new-name"), None, cx))
             .child(ui::field(

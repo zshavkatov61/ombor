@@ -8,7 +8,7 @@ use crate::bridge::{self, Offer, Progress, Status};
 use crate::look::{self, Glass, Look};
 use crate::{shell, toast, ui};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, StyledExt as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex, v_flex,
 };
@@ -96,7 +96,7 @@ impl Render for AskForm {
         let busy = self.busy;
         v_flex()
             .gap_3()
-            .child(ui::title(t!("Вышла новая версия кассы")))
+            .child(ui::title(t!("Вышла новая версия кассы"), cx))
             .child(div().child(t!(
                 "Версия {version}. Обновление займёт пару минут, чеки и смена сохранятся.",
                 version = self.offer.version
@@ -209,8 +209,8 @@ pub fn screen(status: &Status, focus: &FocusHandle, installing: bool, window: &W
             version = offer.version
         ),
     };
-    let card = look::glass(v_flex().w(px(560.)).gap_4().p_8(), Glass::Thick, px(20.), cx)
-        .child(div().text_size(px(28.)).line_height(px(34.)).font_semibold().child(if progress.is_some() {
+    let card = look::glass(v_flex().w(px(560.)).gap_4().p_8(), Glass::Thick, look::colors(cx).radius_panel, cx)
+        .child(look::display(div().text_size(px(28.)).line_height(px(34.)), cx).child(if progress.is_some() {
             t!("Обновление кассы")
         } else {
             t!("Обновите кассу")

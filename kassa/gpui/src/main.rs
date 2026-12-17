@@ -13,6 +13,7 @@
 //!   KASSA_DATA_DIR=путь      папка с базой вместо «Ombor Kassa GPUI» в папке данных пользователя
 //!   KASSA_GLASS=0 / KASSA_MOTION=0 / KASSA_WINDOW_BLUR=1  вид (сильнее сохранённого в настройках)
 //!   KASSA_THEME=light|dark|system  тема (сильнее сохранённой в настройках)
+//!   KASSA_LOOK=ombor|paper|graphite|dusk|midnight|mint|rishtan|box|ice|business  оформление (так же)
 //!   KASSA_TIMING=1           печатать время до первого кадра (мс от старта процесса)
 //!   KASSA_EXIT_AFTER_FIRST_FRAME=1  выйти сразу после первого кадра (замер холодного старта)
 //!   KASSA_LOG_TOASTS=1 / KASSA_LOG_EVENTS=1  печатать в stderr тосты и события кассы (проверки)
@@ -50,7 +51,8 @@ use gpui_kit::*;
 use look::Look;
 use std::{borrow::Cow, rc::Rc, time::Instant};
 
-/// Шрифт Onest (SIL OFL 1.1), тот же, что в kassa/ui. Статические TTF из релиза 2.001.
+/// Шрифт Onest (SIL OFL 1.1), тот же, что в kassa/ui. Статические TTF из релиза 2.001. Шрифты
+/// оформлений — в look.rs, грузятся, когда оформление выбрано.
 const FONTS: [&[u8]; 4] = [
     include_bytes!("../assets/fonts/Onest-Regular.ttf"),
     include_bytes!("../assets/fonts/Onest-Medium.ttf"),
@@ -174,10 +176,11 @@ impl Render for AlreadyOpen {
         let muted = cx.theme().muted_foreground;
         let tr = |msgid: &str| kassa::i18n::translate(self.locale, msgid, None, &[]);
         let text = kassa::msg!("Она работает в другом окне на этом компьютере. Вторую копию открыть нельзя: у них одна база.");
-        div().size_full().relative().text_color(cx.theme().foreground).child(look::backdrop(window, cx)).child(
+        let root = look::with_fallback(div().size_full().relative().text_color(cx.theme().foreground), cx);
+        root.child(look::backdrop(window, cx)).child(
             div().size_full().flex().items_center().justify_center().child(
-                look::glass(v_flex().w(px(420.)).gap_3().p_6(), look::Glass::Thick, px(20.), cx)
-                    .child(ui::title(tr(kassa::msg!("Касса уже открыта"))))
+                look::glass(v_flex().w(px(420.)).gap_3().p_6(), look::Glass::Thick, look::colors(cx).radius_panel, cx)
+                    .child(ui::title(tr(kassa::msg!("Касса уже открыта")), cx))
                     .child(div().text_color(muted).child(tr(text)))
                     .child(
                         h_flex().child(

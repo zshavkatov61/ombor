@@ -1559,12 +1559,50 @@ function themeField() {
     h("small", {}, t("«Как в системе» — как настроен компьютер.")));
 }
 
-/** «Экран»: язык, тема, стекло. Хранится на этом компьютере и меняется сразу. */
+/**
+ * «Оформление»: обычное Ombor и девять вариантов (looks.css). Образец — фон, панель и цвет оплаты.
+ * Название — функция: перевод берётся при отрисовке, на языке, выбранном к этому моменту.
+ * Тема (светлая или тёмная) у вариантов своя, поэтому поле «Тема» видно только у Ombor.
+ */
+const LOOKS = [
+  ["ombor", () => "Ombor", ["#EFE6F3", "#FFFFFF", "#EC8F7A"]],
+  ["paper", () => t("Бумага"), ["#F6F2EE", "#FFFFFF", "#EC8F7A"]],
+  ["graphite", () => t("Графит"), ["#121316", "#1B1D21", "#F4B64C"]],
+  ["dusk", () => t("Сумерки"), ["#1E1B3F", "#2A2840", "#F29483"]],
+  ["midnight", () => t("Полночь"), ["#020617", "#1E293B", "#10B981"]],
+  ["mint", () => t("Мята"), ["#ECFDF5", "#FFFFFF", "#D97706"]],
+  ["rishtan", () => t("Риштан"), ["#F4F7F7", "#1B3F8F", "#49C6C0"]],
+  ["box", () => t("Короб"), ["#D3B88E", "#FFFDF8", "#2A211A"]],
+  ["ice", () => t("Лёд"), ["#DCE6F5", "#FFFFFF", "#FF9476"]],
+  ["business", () => t("Деловая"), ["#F8F9FB", "#FFFFFF", "#084ED9"]],
+];
+
+function lookField(themeRow) {
+  const current = window.omborTheme?.look() ?? "ombor";
+  themeRow.hidden = current !== "ombor";
+  const pick = (id) => (e) => {
+    window.omborTheme?.setLook(id);
+    for (const b of e.currentTarget.parentNode.children) b.setAttribute("aria-pressed", String(b === e.currentTarget));
+    themeRow.hidden = id !== "ombor";
+  };
+  const swatch = ([ground, panel, accent]) => h("span", { class: "look-swatch", "aria-hidden": "true", style: `background:${ground}` },
+    h("span", { style: `background:${panel}` }), h("span", { style: `background:${accent}` }));
+  return h("div", { class: "field" },
+    h("span", { id: "look-label" }, t("Оформление")),
+    h("div", { class: "looks", role: "group", "aria-labelledby": "look-label" },
+      ...LOOKS.map(([id, name, colors]) => h("button", { type: "button", class: "look", "aria-pressed": String(current === id), onclick: pick(id) },
+        swatch(colors), h("span", {}, name())))),
+    h("small", {}, t("Цвета и шрифт меняются сразу. Тему, светлую или тёмную, выбирают только для Ombor: у остальных она своя.")));
+}
+
+/** «Экран»: язык, оформление, тема, стекло. Хранится на этом компьютере и меняется сразу. */
 function screenCard() {
+  const theme = themeField();
   return h("section", { class: "form" },
     h("h2", {}, t("Экран")),
     languageField(),
-    themeField(),
+    lookField(theme),
+    theme,
     // Выключенное стекло — простой вид, всё появляется сразу.
     switchRow(t("Стекло и анимации"),
       glass.calm() ? t("Система просит меньше движения: стекло без анимаций.") : t("Если компьютер тормозит, выключите."),

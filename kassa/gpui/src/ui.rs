@@ -15,9 +15,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::{cell::Cell, rc::Rc};
 
-/// Заголовок формы или окна.
-pub fn title(text: impl Into<SharedString>) -> Div {
-    div().text_xl().font_semibold().child(text.into())
+/// Заголовок формы или окна (h2): шрифт и насыщенность заголовков оформления.
+pub fn title(text: impl Into<SharedString>, cx: &App) -> Div {
+    look::display(div().text_xl(), cx).child(text.into())
 }
 
 /// Поле с подписью сверху и подсказкой снизу (label.field в app.js).
@@ -49,16 +49,26 @@ pub fn placeholder(input: &Entity<InputState>, text: impl Into<SharedString>, wi
     }
 }
 
-/// «К оплате, сум» и большая сумма (div.due).
+/// «К оплате, сум» и большая сумма (div.due): сумма шрифтом цифр оформления (--font-total).
 pub fn due(label: impl Into<SharedString>, value: impl Into<SharedString>, cx: &App) -> Div {
+    due_in(label, value, cx.theme().muted_foreground, cx)
+}
+
+/// То же с подписью своего цвета (панель итогов Риштана, подложка суммы Деловой).
+pub fn due_in(label: impl Into<SharedString>, value: impl Into<SharedString>, muted: Hsla, cx: &App) -> Div {
+    let total = look::colors(cx).fonts.total;
     v_flex()
-        .child(div().text_color(cx.theme().muted_foreground).child(label.into()))
-        .child(div().text_size(px(44.)).line_height(px(50.)).font_semibold().child(value.into()))
+        .child(div().text_color(muted).child(label.into()))
+        .child(div().text_size(px(44.)).line_height(px(50.)).font_family(total).font_semibold().child(value.into()))
 }
 
 /// Список «название — значение» (dl.facts и dl.sum).
 pub fn facts(rows: Vec<(String, String)>, cx: &App) -> Div {
-    let muted = cx.theme().muted_foreground;
+    facts_in(rows, cx.theme().muted_foreground)
+}
+
+/// То же с названиями своего цвета (панель итогов Риштана).
+pub fn facts_in(rows: Vec<(String, String)>, muted: Hsla) -> Div {
     v_flex().gap_1().children(rows.into_iter().map(move |(name, value)| {
         h_flex()
             .line_height(relative(1.4))
@@ -224,6 +234,8 @@ pub fn huge(id: &'static str, label: impl Into<SharedString>, busy: bool, off: b
         .label(label.into())
         .loading(busy)
         .disabled(disabled)
+        // У Льда большая кнопка — капсула (--radius-input), у остальных скругление как у полей.
+        .rounded(p.radius_input)
         .when(!disabled, |b| b.shadow(look::primary_shadow(p)))
         .when(disabled, |b| b.bg(p.accent.opacity(0.55)).text_color(p.accent_ink.opacity(0.55)))
 }
@@ -285,9 +297,9 @@ pub fn dl(rows: Vec<(SharedString, AnyElement)>, label_w: f32, cx: &App) -> Div 
     }))
 }
 
-/// Стеклянная панель экрана (список, подробности).
+/// Стеклянная панель экрана (список, подробности): скругление панелей оформления.
 pub fn panel(el: Div, cx: &App) -> Div {
-    look::glass(el, Glass::Thick, px(20.), cx)
+    look::glass(el, Glass::Thick, look::colors(cx).radius_panel, cx)
 }
 
 /// Красный текст (span.minus) и оранжевый (span.more).
@@ -434,7 +446,7 @@ impl Render for ConfirmForm {
         let on_close = self.on_close.clone();
         v_flex()
             .gap_3()
-            .child(title(c.title.clone()))
+            .child(title(c.title.clone(), cx))
             .children(c.text.iter().map(|text| div().child(text.clone())))
             .when(!c.list.is_empty(), |el| {
                 el.child(
@@ -540,7 +552,8 @@ pub fn open<F: Render>(
         let busy = locked(cx);
         let (on_ok, on_close) = (on_ok.clone(), on_close.clone());
         // Окно: почти непрозрачная панель темы с ободком стекла (или рамкой простого вида).
-        dialog
+        // Окна рисует корень gpui-kit, не окно кассы: запасной шрифт ставится им самим.
+        look::with_fallback(dialog, cx)
             .w(px(width))
             .entrance(DialogEntrance::FadeSlide)
             // Посередине окна, как <dialog> в окне на Tauri.
@@ -551,7 +564,7 @@ pub fn open<F: Render>(
             .bg(look::glass_fill(Glass::Overlay, p))
             .text_color(p.ink)
             .border_color(hsla(0., 0., 0., 0.))
-            .rounded(px(20.))
+            .rounded(p.radius_panel)
             .shadow(look::glass_shadows(Glass::Overlay, p))
             .child(div().p_2().child(form.clone()))
             .on_ok(move |_, window, cx| on_ok(window, cx))

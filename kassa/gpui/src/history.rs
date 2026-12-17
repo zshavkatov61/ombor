@@ -381,11 +381,14 @@ impl HistoryView {
         Some(
             v_flex()
                 .gap_3()
-                .child(ui::title(if r.kind == "sale" {
-                    t!("Чек №{number}", number = r.number)
-                } else {
-                    t!("Возврат №{number}", number = r.number)
-                }))
+                .child(ui::title(
+                    if r.kind == "sale" {
+                        t!("Чек №{number}", number = r.number)
+                    } else {
+                        t!("Возврат №{number}", number = r.number)
+                    },
+                    cx,
+                ))
                 .child(facts)
                 .child(v_flex().child(head).children(rows).child(total))
                 .child(buttons)

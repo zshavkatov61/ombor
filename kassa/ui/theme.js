@@ -5,9 +5,14 @@
  * «Как в системе» следит за prefers-color-scheme и меняет тему на ходу.
  * Здесь же ранний простой вид: если «Стекло и анимации» выключено, белые (или тёмные) панели
  * видны с первого кадра, а не после glass.js.
+ * Оформление (looks.css): localStorage["ombor.look"], на <html data-look>. У каждого, кроме «Ombor»,
+ * своя тема: светлая или тёмная задана им самим (LOOKS), выбор «Тема» действует только на «Ombor».
  */
 (function () {
   var KEY = "ombor.theme";
+  var LOOK_KEY = "ombor.look";
+  /** Оформления и их тема. Порядок — порядок в настройках; «ombor» — обычное, по выбору «Тема». */
+  var LOOKS = { ombor: null, paper: "light", graphite: "dark", dusk: "dark", midnight: "dark", mint: "light", rishtan: "light", box: "light", ice: "light", business: "light" };
   var root = document.documentElement;
   var media = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
   var listeners = [];
@@ -26,8 +31,16 @@
     return value === "light" || value === "dark" ? value : "system";
   }
 
+  /** Оформление: одно из LOOKS, по умолчанию «ombor». */
+  function look() {
+    var value = read(LOOK_KEY);
+    return value && Object.prototype.hasOwnProperty.call(LOOKS, value) ? value : "ombor";
+  }
+
   /** Тема, которая сейчас на экране: light или dark. */
   function resolved() {
+    var own = LOOKS[look()];
+    if (own) return own;
     var value = choice();
     if (value !== "system") return value;
     return media && media.matches ? "dark" : "light";
@@ -35,8 +48,10 @@
 
   function apply() {
     var theme = resolved();
-    if (root.dataset.theme === theme) return;
+    var current = look();
+    if (root.dataset.theme === theme && root.dataset.look === current) return;
     root.dataset.theme = theme;
+    root.dataset.look = current;
     for (var i = 0; i < listeners.length; i++) {
       try {
         listeners[i](theme);
@@ -56,7 +71,18 @@
     apply();
   }
 
+  function setLook(value) {
+    try {
+      if (value && value !== "ombor" && Object.prototype.hasOwnProperty.call(LOOKS, value)) localStorage.setItem(LOOK_KEY, value);
+      else localStorage.removeItem(LOOK_KEY);
+    } catch (e) {
+      // Без localStorage оформление держится до перезапуска.
+    }
+    apply();
+  }
+
   root.dataset.theme = resolved();
+  root.dataset.look = look();
   root.classList.add("glass");
   if (read("ombor.glass") === "off") root.dataset.glass = "plain";
 
@@ -72,6 +98,14 @@
     choice: choice,
     resolved: resolved,
     set: set,
+    look: look,
+    setLook: setLook,
+    /** Оформления по порядку и их тема (null — по выбору «Тема»). */
+    looks: function () {
+      return Object.keys(LOOKS).map(function (id) {
+        return { id: id, theme: LOOKS[id] };
+      });
+    },
     /** fn(theme) после каждой смены темы на экране. */
     onChange: function (fn) {
       listeners.push(fn);

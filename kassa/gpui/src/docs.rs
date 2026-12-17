@@ -154,7 +154,7 @@ impl Render for DocsView {
             .p(px(12.))
             .child(
                 ui::panel(v_flex().size_full().p_4().gap_1(), cx)
-                    .child(ui::title(t!("Приходы")).pb_2())
+                    .child(ui::title(t!("Приходы"), cx).pb_2())
                     .child(head)
                     .child(div().id("docs-list").flex_1().min_h_0().overflow_y_scroll().child(v_flex().children(rows))),
             )

@@ -446,7 +446,7 @@ impl GoodsView {
         };
         v_flex()
             .gap_3()
-            .child(ui::title(p.name.clone()))
+            .child(ui::title(p.name.clone(), cx))
             .child(
                 h_flex()
                     .gap_1()
@@ -698,7 +698,7 @@ impl Render for AdjustForm {
         let busy = self.busy;
         v_flex()
             .gap_3()
-            .child(ui::title(title))
+            .child(ui::title(title, cx))
             .child(div().child(p.name.clone()))
             .child(ui::muted(t!("Сейчас: {qty}", qty = num::with_unit(p.stock, &p.unit)), cx))
             .child(ui::field(

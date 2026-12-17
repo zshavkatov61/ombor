@@ -265,14 +265,14 @@ impl OrderView {
         if self.items.is_empty() {
             return v_flex()
                 .gap_3()
-                .child(ui::title(t!("Заявка")))
+                .child(ui::title(t!("Заявка"), cx))
                 .child(ui::muted(t!("Нажмите на товар слева, чтобы добавить его в заявку."), cx))
                 .into_any_element();
         }
         let border = ui::row_rule(cx);
         v_flex()
             .gap_3()
-            .child(ui::title(t!("Заявка")))
+            .child(ui::title(t!("Заявка"), cx))
             .child(v_flex().children(self.items.iter().map(|item| {
                 let id = item.good.id;
                 h_flex()

@@ -519,5 +519,16 @@
   "Компьютер перенесли в «{new}», но в «{old}» на нём остались открытая смена или неотправленные чеки и приходы. Верните его в «{old}», войдите, закройте смену и дождитесь отправки": "Kompyuter «{new}»ga koʻchirildi, lekin unda «{old}»ning ochiq smenasi yoki yuborilmagan cheklar va kirimlar qoldi. Uni «{old}»ga qaytaring, kiring, smenani yoping va yuborilishini kuting",
   "Номер компьютера": "Kompyuter raqami",
   "скопировать": "nusxalash",
-  "Номер скопирован": "Raqam nusxalandi"
+  "Номер скопирован": "Raqam nusxalandi",
+  "Оформление": "Koʻrinish",
+  "Бумага": "Qogʻoz",
+  "Графит": "Grafit",
+  "Сумерки": "Shom",
+  "Полночь": "Yarim tun",
+  "Мята": "Yalpiz",
+  "Риштан": "Rishton",
+  "Короб": "Quti",
+  "Лёд": "Muz",
+  "Деловая": "Biznes",
+  "Цвета и шрифт меняются сразу. Тему, светлую или тёмную, выбирают только для Ombor: у остальных она своя.": "Ranglar va shrift darhol oʻzgaradi. Yorugʻ yoki qorongʻi mavzu faqat Ombor uchun tanlanadi: boshqalarida u oʻziniki."
 }

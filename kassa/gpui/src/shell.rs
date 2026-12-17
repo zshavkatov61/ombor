@@ -193,9 +193,9 @@ pub struct GlassTabs {
     warehouse: bool,
     selected: usize,
     /// Ширина каждой вкладки по её тексту (считается при отрисовке) и для какого языка и ширины
-    /// окна она посчитана: другой язык или узкое окно — ширины заново.
+    /// окна (и шрифта оформления) она посчитана: другой язык, узкое окно или шрифт — ширины заново.
     widths: Vec<f32>,
-    measured: Option<(Locale, bool)>,
+    measured: Option<(Locale, bool, look::Skin)>,
     center: Spring1D,
     width: Spring1D,
     placed: bool,
@@ -260,7 +260,8 @@ impl Render for GlassTabs {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs = tabs_of(self.warehouse);
         let narrow = f32::from(window.viewport_size().width) < NARROW;
-        let measure = (i18n::locale(), narrow);
+        // Ширина зависит и от шрифта оформления.
+        let measure = (i18n::locale(), narrow, Look::get(cx).skin);
         if self.widths.len() != tabs.len() || self.measured != Some(measure) {
             // Ширина вкладки = ширина её текста шрифтом окна + поля. Язык сменили или окно стало
             // уже: капля встаёт под новую ширину сразу, без пружины.
@@ -1058,6 +1059,7 @@ impl Render for KassaApp {
             .relative()
             .size_full()
             .text_color(cx.theme().foreground)
+            .map(|el| look::with_fallback(el, cx))
             .child(look::backdrop(window, cx))
             .child(v_flex().size_full().children(top).child(div().flex_1().min_h_0().child(body)))
             .children(update)

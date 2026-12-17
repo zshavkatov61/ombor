@@ -161,7 +161,7 @@ impl Render for ProfileForm {
         // Тот же кружок, что вверху, крупнее; рядом заголовок и логин (.who-head).
         let name = if p.name.is_empty() { bridge::Status::get(cx).cashier.clone() } else { p.name.clone() };
         let head = h_flex().gap_3().items_center().child(ui::avatar(&name, 44.)).child(
-            v_flex().min_w_0().child(ui::title(t!("Профиль"))).when(!p.username.is_empty(), |el| {
+            v_flex().min_w_0().child(ui::title(t!("Профиль"), cx)).when(!p.username.is_empty(), |el| {
                 el.child(div().text_sm().text_color(cx.theme().muted_foreground).truncate().child(p.username.clone()))
             }),
         );
@@ -310,7 +310,7 @@ impl Render for PasswordForm {
         let busy = self.busy;
         v_flex()
             .gap_3()
-            .child(ui::title(t!("Сменить пароль")))
+            .child(ui::title(t!("Сменить пароль"), cx))
             .child(ui::field(
                 t!("Старый пароль"),
                 look::input(Input::new(&self.old), cx).large().id("password-old").aria_label(t!("Старый пароль")),

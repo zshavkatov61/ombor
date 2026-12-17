@@ -1,6 +1,6 @@
-//! Вид кассы: тема (светлая, тёмная, как в системе), «Liquid Glass» в пределах того, что умеет
-//! GPUI 0.3, простой вид и пружины. Цвета — те же, что у окна на Tauri (kassa/ui/tokens.css и
-//! glass.css), переведённые из OKLCH в sRGB.
+//! Вид кассы: оформление (Ombor и девять вариантов), тема (светлая, тёмная, как в системе),
+//! «Liquid Glass» в пределах того, что умеет GPUI 0.3, простой вид и пружины. Цвета — те же, что у
+//! окна на Tauri (kassa/ui/tokens.css, glass.css и looks.css), переведённые из OKLCH в sRGB.
 //!
 //! В GPUI 0.3 нет backdrop-filter и нет пользовательских шейдеров: сцена состоит из
 //! quad (заливка цветом или градиентом из 2 точек, скругления, рамка), shadow (внешние и
@@ -15,6 +15,8 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::{Colorize as _, Theme, ThemeMode};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kassa::t;
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 // ---------------------------------------------------------------- выбор темы и вида
@@ -63,16 +65,281 @@ impl ThemeChoice {
     }
 }
 
-/// Настройки внешнего вида. В «Настройках» «Тема» и один переключатель «Стекло и анимации», как в
-/// окне на Tauri; они хранятся в папке программы (screen.json). Переменные окружения KASSA_GLASS=0,
-/// KASSA_MOTION=0, KASSA_WINDOW_BLUR=1, KASSA_THEME=light|dark|system сильнее сохранённого.
+/// «Оформление» в настройках (looks.css и LOOKS в app.js у Tauri): обычное Ombor и девять вариантов.
+/// У каждого, кроме Ombor, своя тема, светлая или тёмная; «Тема» в настройках действует только на Ombor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Skin {
+    #[default]
+    Ombor,
+    Paper,
+    Graphite,
+    Dusk,
+    Midnight,
+    Mint,
+    Rishtan,
+    Box,
+    Ice,
+    Business,
+}
+
+impl Skin {
+    /// Порядок — порядок в настройках.
+    pub const ALL: [Skin; 10] = [
+        Skin::Ombor,
+        Skin::Paper,
+        Skin::Graphite,
+        Skin::Dusk,
+        Skin::Midnight,
+        Skin::Mint,
+        Skin::Rishtan,
+        Skin::Box,
+        Skin::Ice,
+        Skin::Business,
+    ];
+
+    /// Как в screen.json и в localStorage["ombor.look"] у Tauri; незнакомое — Ombor.
+    pub fn parse(text: &str) -> Self {
+        Self::ALL.into_iter().find(|skin| skin.as_str() == text).unwrap_or_default()
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Skin::Ombor => "ombor",
+            Skin::Paper => "paper",
+            Skin::Graphite => "graphite",
+            Skin::Dusk => "dusk",
+            Skin::Midnight => "midnight",
+            Skin::Mint => "mint",
+            Skin::Rishtan => "rishtan",
+            Skin::Box => "box",
+            Skin::Ice => "ice",
+            Skin::Business => "business",
+        }
+    }
+
+    /// Название в настройках на языке кассы. Ombor — имя, не переводится.
+    pub fn name(self) -> String {
+        match self {
+            Skin::Ombor => "Ombor".into(),
+            Skin::Paper => t!("Бумага"),
+            Skin::Graphite => t!("Графит"),
+            Skin::Dusk => t!("Сумерки"),
+            Skin::Midnight => t!("Полночь"),
+            Skin::Mint => t!("Мята"),
+            Skin::Rishtan => t!("Риштан"),
+            Skin::Box => t!("Короб"),
+            Skin::Ice => t!("Лёд"),
+            Skin::Business => t!("Деловая"),
+        }
+    }
+
+    /// Своя тема оформления: тёмная (true) или светлая (false). У Ombor своей нет — по выбору «Тема».
+    pub fn dark(self) -> Option<bool> {
+        match self {
+            Skin::Ombor => None,
+            Skin::Graphite | Skin::Dusk | Skin::Midnight => Some(true),
+            _ => Some(false),
+        }
+    }
+
+    /// Образец в настройках: фон, панель и цвет оплаты (LOOKS в app.js).
+    pub fn swatch(self) -> [Hsla; 3] {
+        let [ground, panel, accent] = match self {
+            Skin::Ombor => [0xEFE6F3, 0xFFFFFF, 0xEC8F7A],
+            Skin::Paper => [0xF6F2EE, 0xFFFFFF, 0xEC8F7A],
+            Skin::Graphite => [0x121316, 0x1B1D21, 0xF4B64C],
+            Skin::Dusk => [0x1E1B3F, 0x2A2840, 0xF29483],
+            Skin::Midnight => [0x020617, 0x1E293B, 0x10B981],
+            Skin::Mint => [0xECFDF5, 0xFFFFFF, 0xD97706],
+            Skin::Rishtan => [0xF4F7F7, 0x1B3F8F, 0x49C6C0],
+            Skin::Box => [0xD3B88E, 0xFFFDF8, 0x2A211A],
+            Skin::Ice => [0xDCE6F5, 0xFFFFFF, 0xFF9476],
+            Skin::Business => [0xF8F9FB, 0xFFFFFF, 0x084ED9],
+        };
+        [hex(ground), hex(panel), hex(accent)]
+    }
+
+    /// Шрифты оформления (--font-body, --font-display, --font-total и --display-weight в looks.css).
+    pub fn fonts(self) -> Fonts {
+        match self {
+            Skin::Midnight | Skin::Mint => Fonts { body: "Nunito Sans", display: "Rubik", total: "Rubik", ..ONEST },
+            Skin::Rishtan => Fonts { body: "Commissioner", display: "Commissioner", total: "Unbounded", ..ONEST },
+            Skin::Box => Fonts { body: "Golos Text", display: "Unbounded", total: "Unbounded", weight: FontWeight::BOLD },
+            Skin::Business => Fonts { body: "Manrope", display: "Manrope", total: "Manrope", weight: FontWeight::EXTRA_BOLD },
+            _ => ONEST,
+        }
+    }
+
+    fn families(self) -> &'static [Family] {
+        match self {
+            Skin::Midnight | Skin::Mint => &[Family::NunitoSans, Family::Rubik],
+            Skin::Rishtan => &[Family::Commissioner, Family::Unbounded],
+            Skin::Box => &[Family::Golos, Family::Unbounded],
+            Skin::Business => &[Family::Manrope],
+            _ => &[],
+        }
+    }
+}
+
+/// Шрифты экрана: текст, заголовки (h1–h3) и крупная сумма к оплате (.due b), насыщенность заголовков.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fonts {
+    pub body: &'static str,
+    pub display: &'static str,
+    pub total: &'static str,
+    pub weight: FontWeight,
+}
+
+/// Onest (main.rs): у Ombor и у оформлений без своих шрифтов.
+pub const ONEST: Fonts = Fonts { body: "Onest", display: "Onest", total: "Onest", weight: FontWeight::SEMIBOLD };
+
+/// Шрифты оформлений: Google Fonts, SIL Open Font License 1.1 (тексты в assets/fonts/licenses).
+/// Статические TTF только тех начертаний, что на экране: текст 400/500/600 (у Nunito Sans нет 500,
+/// берётся 400), заголовки и сумма 600, заголовки Короба 700 и Деловой 800.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Family {
+    NunitoSans,
+    Rubik,
+    Commissioner,
+    Unbounded,
+    Golos,
+    Manrope,
+}
+
+const NUNITO_SANS: [&[u8]; 2] =
+    [include_bytes!("../assets/fonts/NunitoSans-Regular.ttf"), include_bytes!("../assets/fonts/NunitoSans-SemiBold.ttf")];
+const RUBIK: [&[u8]; 1] = [include_bytes!("../assets/fonts/Rubik-SemiBold.ttf")];
+const COMMISSIONER: [&[u8]; 3] = [
+    include_bytes!("../assets/fonts/Commissioner-Regular.ttf"),
+    include_bytes!("../assets/fonts/Commissioner-Medium.ttf"),
+    include_bytes!("../assets/fonts/Commissioner-SemiBold.ttf"),
+];
+const UNBOUNDED: [&[u8]; 2] =
+    [include_bytes!("../assets/fonts/Unbounded-SemiBold.ttf"), include_bytes!("../assets/fonts/Unbounded-Bold.ttf")];
+const GOLOS: [&[u8]; 3] = [
+    include_bytes!("../assets/fonts/GolosText-Regular.ttf"),
+    include_bytes!("../assets/fonts/GolosText-Medium.ttf"),
+    include_bytes!("../assets/fonts/GolosText-SemiBold.ttf"),
+];
+const MANROPE: [&[u8]; 4] = [
+    include_bytes!("../assets/fonts/Manrope-Regular.ttf"),
+    include_bytes!("../assets/fonts/Manrope-Medium.ttf"),
+    include_bytes!("../assets/fonts/Manrope-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/Manrope-ExtraBold.ttf"),
+];
+
+impl Family {
+    fn files(self) -> &'static [&'static [u8]] {
+        match self {
+            Family::NunitoSans => &NUNITO_SANS,
+            Family::Rubik => &RUBIK,
+            Family::Commissioner => &COMMISSIONER,
+            Family::Unbounded => &UNBOUNDED,
+            Family::Golos => &GOLOS,
+            Family::Manrope => &MANROPE,
+        }
+    }
+}
+
+/// Какие семейства уже отданы GPUI: по биту на Family.
+struct LoadedFonts(u8);
+
+impl Global for LoadedFonts {}
+
+/// Шрифты оформления грузятся, когда его выбрали впервые: у Ombor запуск такой же, как раньше.
+fn load_fonts(skin: Skin, cx: &mut App) {
+    let loaded = cx.try_global::<LoadedFonts>().map_or(0, |fonts| fonts.0);
+    let missing: Vec<Family> = skin.families().iter().copied().filter(|family| loaded & (1 << *family as u8) == 0).collect();
+    if missing.is_empty() {
+        return;
+    }
+    let files = missing.iter().flat_map(|family| family.files().iter().map(|file| Cow::Borrowed(*file))).collect();
+    if let Err(problem) = cx.text_system().add_fonts(files) {
+        eprintln!("Шрифты оформления «{}» не загрузились: {problem}", skin.as_str());
+        return;
+    }
+    if loaded == 0 {
+        // Первые шрифты оформлений: запасной Onest нужен с этого момента.
+        #[cfg(target_os = "macos")]
+        register_onest_in_core_text();
+    }
+    let loaded = missing.iter().fold(loaded, |bits, family| bits | (1 << *family as u8));
+    cx.set_global(LoadedFonts(loaded));
+}
+
+/// macOS: Onest ещё и в CoreText, на время работы программы. Запасной шрифт текста (Font::fallbacks)
+/// CoreText ищет по имени семейства среди своих шрифтов, а шрифтов из памяти GPUI он не видит: без
+/// этого буквы, которых нет в шрифте оформления, брались бы из Helvetica. На Windows так нельзя:
+/// DirectWrite (gpui 0.3) ищет запасной шрифт только среди установленных в систему, там эти буквы —
+/// из системного запасного (Segoe UI).
+#[cfg(target_os = "macos")]
+fn register_onest_in_core_text() {
+    use std::ffi::c_void;
+    use std::ptr::null_mut;
+    type Release = unsafe extern "C" fn(*mut c_void, *const c_void, usize);
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGDataProviderCreateWithData(
+            info: *mut c_void,
+            data: *const c_void,
+            size: usize,
+            release: Option<Release>,
+        ) -> *mut c_void;
+        fn CGDataProviderRelease(provider: *mut c_void);
+        fn CGFontCreateWithDataProvider(provider: *mut c_void) -> *mut c_void;
+        fn CGFontRelease(font: *mut c_void);
+    }
+    #[link(name = "CoreText", kind = "framework")]
+    unsafe extern "C" {
+        fn CTFontManagerRegisterGraphicsFont(font: *mut c_void, error: *mut *mut c_void) -> bool;
+    }
+    for bytes in crate::FONTS {
+        // SAFETY: данные шрифта 'static, освобождать их не нужно (release = None); созданные провайдер
+        // и шрифт отпускаются, CoreText держит свою ссылку. Ошибка регистрации (например, Onest уже
+        // установлен в систему) не мешает: тогда CoreText и так его видит.
+        unsafe {
+            let provider = CGDataProviderCreateWithData(null_mut(), bytes.as_ptr().cast(), bytes.len(), None);
+            if provider.is_null() {
+                continue;
+            }
+            let font = CGFontCreateWithDataProvider(provider);
+            CGDataProviderRelease(provider);
+            if !font.is_null() {
+                CTFontManagerRegisterGraphicsFont(font, null_mut());
+                CGFontRelease(font);
+            }
+        }
+    }
+}
+
+/// Запасной шрифт для букв, которых нет в шрифте оформления: у Manrope и Unbounded нет Қ Ғ Ҳ, у Rubik
+/// нет Ҳ и ʻ, у Golos Text — ʻ. В looks.css Onest второй в каждом наборе шрифтов; здесь — запасной
+/// шрифт текста (Font::fallbacks). У Ombor не ставится: там весь текст и так Onest.
+pub fn with_fallback<E: Styled>(mut el: E, cx: &App) -> E {
+    if colors(cx).fonts != ONEST {
+        el.text_style().font_fallbacks = Some(FontFallbacks::from_fonts(vec!["Onest".into()]));
+    }
+    el
+}
+
+/// Шрифт заголовков оформления (h1–h3 у Tauri): --font-display и --display-weight.
+pub fn display<E: Styled>(el: E, cx: &App) -> E {
+    let fonts = colors(cx).fonts;
+    el.font_family(fonts.display).font_weight(fonts.weight)
+}
+
+/// Настройки внешнего вида. В «Настройках» «Оформление», «Тема» и один переключатель «Стекло и
+/// анимации», как в окне на Tauri; они хранятся в папке программы (screen.json). Переменные окружения
+/// KASSA_GLASS=0, KASSA_MOTION=0, KASSA_WINDOW_BLUR=1, KASSA_THEME=light|dark|system и
+/// KASSA_LOOK=ombor|paper|graphite|dusk|midnight|mint|rishtan|box|ice|business сильнее сохранённого.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
     pub glass: bool,
     pub motion: bool,
     pub window_blur: bool,
     pub theme: ThemeChoice,
-    /// Тема на экране сейчас (выбор + вид системы), считается в apply.
+    pub skin: Skin,
+    /// Тема на экране сейчас (своя у оформления или выбор + вид системы), считается в apply.
     pub dark: bool,
 }
 
@@ -93,19 +360,25 @@ impl Look {
             .unwrap_or_default();
         let glass = saved["glass"].as_bool().unwrap_or(true);
         let theme = std::env::var("KASSA_THEME").ok().or_else(|| saved["theme"].as_str().map(str::to_string));
+        let skin = std::env::var("KASSA_LOOK").ok().or_else(|| saved["look"].as_str().map(str::to_string));
         Self {
             glass: flag("KASSA_GLASS").unwrap_or(glass),
             motion: flag("KASSA_MOTION").unwrap_or(glass),
             window_blur: flag("KASSA_WINDOW_BLUR").unwrap_or(false),
             theme: theme.as_deref().map(ThemeChoice::parse).unwrap_or_default(),
+            skin: skin.as_deref().map(Skin::parse).unwrap_or_default(),
             dark: false,
         }
     }
 
-    /// Запоминает «Тему» и переключатель «Стекло и анимации».
+    /// Запоминает «Оформление», «Тему» и переключатель «Стекло и анимации».
     pub fn save(self, dir: &std::path::Path) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
-        let saved = serde_json::json!({"glass": self.glass && self.motion, "theme": self.theme.as_str()});
+        let saved = serde_json::json!({
+            "glass": self.glass && self.motion,
+            "theme": self.theme.as_str(),
+            "look": self.skin.as_str(),
+        });
         std::fs::write(dir.join(FILE), saved.to_string())
     }
 
@@ -113,12 +386,14 @@ impl Look {
         *cx.global::<Look>()
     }
 
-    /// Применяет вид к теме gpui-component, анимациям и окну. Тема «как в системе» берёт вид окна
-    /// (или системы, пока окна нет); окно кассы следит за ним и зовёт apply снова.
+    /// Применяет вид к теме gpui-component, анимациям и окну. Тема — своя у оформления, у Ombor —
+    /// по выбору; «как в системе» берёт вид окна (или системы, пока окна нет), окно кассы следит за
+    /// ним и зовёт apply снова.
     pub fn apply(mut self, window: Option<&mut Window>, cx: &mut App) {
         let system = window.as_ref().map(|window| window.appearance()).unwrap_or_else(|| cx.window_appearance());
-        self.dark = self.theme.is_dark(system);
-        let palette = Palette::new(self.dark, self.glass);
+        self.dark = self.skin.dark().unwrap_or_else(|| self.theme.is_dark(system));
+        load_fonts(self.skin, cx);
+        let palette = Palette::new(self.skin, self.dark, self.glass);
         cx.set_global(self);
         cx.set_global(palette);
         // gpui сам останавливает with_animation / with_spring и анимации gpui-component.
@@ -144,7 +419,8 @@ impl Look {
     /// Окно сменило вид (система переключила тему): «как в системе» идёт следом.
     pub fn follow_system(window: &mut Window, cx: &mut App) {
         let look = Look::get(cx);
-        if look.theme == ThemeChoice::System && look.theme.is_dark(window.appearance()) != look.dark {
+        if look.skin.dark().is_none() && look.theme == ThemeChoice::System && look.theme.is_dark(window.appearance()) != look.dark
+        {
             look.apply(Some(window), cx);
         }
     }
@@ -169,7 +445,7 @@ fn black(alpha: f32) -> Hsla {
 }
 
 /// Радиальное пятно фона: radial-gradient(rx ry at x y, color, transparent ..%). Всё в долях окна.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Glow {
     pub color: Hsla,
     pub x: f32,
@@ -178,12 +454,48 @@ pub struct Glow {
     pub ry: f32,
 }
 
-/// Цвета экрана для темы и вида (стекло или простой вид), уже выбранные: экраны берут готовое.
-/// Имена — как переменные kassa/ui (--color-*, --tint-*, --glass-*, --plain-*).
+fn glow(color: Hsla, x: f32, y: f32, rx: f32, ry: f32) -> Glow {
+    Glow { color, x, y, rx, ry }
+}
+
+/// Одна тень, как в box-shadow: цвет, смещение, размытие (радиус CSS), разлёт, внутрь или наружу.
+#[derive(Clone, Copy, Debug)]
+pub struct Shade {
+    color: Hsla,
+    x: f32,
+    y: f32,
+    blur: f32,
+    spread: f32,
+    inset: bool,
+}
+
+impl Shade {
+    fn shadow(self) -> BoxShadow {
+        shadow(self.color, self.x, self.y, self.blur, self.spread, self.inset)
+    }
+}
+
+/// Тень наружу: x y размытие разлёт цвет.
+fn drop(color: Hsla, x: f32, y: f32, blur: f32, spread: f32) -> Option<Shade> {
+    Some(Shade { color, x, y, blur, spread, inset: false })
+}
+
+/// Тень внутрь (inset): x y размытие цвет.
+fn inner(color: Hsla, x: f32, y: f32, blur: f32) -> Option<Shade> {
+    Some(Shade { color, x, y, blur, spread: 0., inset: true })
+}
+
+/// Цвета экрана для оформления, темы и вида (стекло или простой вид), уже выбранные: экраны берут
+/// готовое. Имена — как переменные kassa/ui (--color-*, --tint-*, --glass-*, --plain-*).
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
+    pub skin: Skin,
     pub dark: bool,
     pub glass: bool,
+    /// --radius-panel (панели и окна) и --radius-input (поля и кнопки).
+    pub radius_panel: Pixels,
+    pub radius_input: Pixels,
+    pub fonts: Fonts,
     // tokens.css
     pub paper: Hsla,
     pub paper_3: Hsla,
@@ -226,6 +538,10 @@ pub struct Palette {
     pub btn: Hsla,
     pub btn_hover: Hsla,
     pub btn_active: Hsla,
+    /// Рамка обычной кнопки (в простом виде оформлений — --plain-btn-border).
+    pub btn_border: Hsla,
+    /// Тень основной кнопки (--primary-shadow).
+    pub primary: [Option<Shade>; 4],
     pub field: Hsla,
     pub field_border: Hsla,
     pub finder: Hsla,
@@ -253,23 +569,34 @@ pub struct Palette {
     pub shadow_thick: Hsla,
     // простой вид
     pub plain_ring: Hsla,
-    pub plain_shadow: Hsla,
+    /// Тень панели простого вида (--plain-shadow), поверх рамки plain_ring.
+    pub plain_shadows: [Option<Shade>; 2],
     pub tab_on: Hsla,
     pub tab_on_ink: Hsla,
     // фон
     pub base: Hsla,
+    /// Пятна фона; прозрачные не рисуются.
     pub glows: [Glow; 4],
     pub linear: [Hsla; 3],
+    /// Полосы гофрокартона поверх фона (Короб): цвет полосы 2 px через каждые 10 px.
+    pub stripes: Option<Hsla>,
 }
 
 impl Global for Palette {}
 
 impl Palette {
-    pub fn new(dark: bool, glass: bool) -> Self {
+    pub fn new(skin: Skin, dark: bool, glass: bool) -> Self {
         let mut p = if dark { Self::dark() } else { Self::light() };
         p.glass = glass;
+        let spec = Spec::of(skin);
+        if let Some(spec) = &spec {
+            p.dress(spec);
+        }
         if !glass {
             p.plain(dark);
+            if let Some(spec) = &spec {
+                p.dress_plain(spec);
+            }
         }
         p
     }
@@ -281,9 +608,14 @@ impl Palette {
     fn light() -> Self {
         let brown = |a: f32| hsla(20. / 360., 0.5, 0.16, a); // rgb(60 35 20 / a)
         let tint_accent = hex(0xffe4df);
+        let edge = hex(0xbb3d31);
         Self {
+            skin: Skin::Ombor,
             dark: false,
             glass: true,
+            radius_panel: px(20.),
+            radius_input: px(10.),
+            fonts: ONEST,
             paper: hex(0xf8f4f1),
             paper_3: hex(0xe8e1dd),
             surface: hex(0xfefcfa),
@@ -320,6 +652,14 @@ impl Palette {
             btn: white(0.92),
             btn_hover: white(1.),
             btn_active: white(0.78),
+            btn_border: brown(0.2),
+            // Светлая грань сверху, тёмная снизу, тонкий край и мягкое коралловое свечение под кнопкой.
+            primary: [
+                inner(white(0.45), 0., 1., 0.),
+                inner(edge.opacity(0.25), 0., -1., 0.),
+                drop(edge.opacity(0.45), 0., 0., 0., 0.6),
+                drop(hexa(0xc95a4d, 0.3), 0., 4., 12., 0.),
+            ],
             field: white(0.94),
             field_border: brown(0.2),
             finder: white(1.),
@@ -345,26 +685,32 @@ impl Palette {
             shadow_regular: hexa(0x36241e, 0.16),
             shadow_thick: hexa(0x36241e, 0.26),
             plain_ring: hex(0xdddde6),
-            plain_shadow: hexa(0x2c2c3c, 0.08),
+            plain_shadows: [drop(hexa(0x2c2c3c, 0.08), 0., 2., 10., 0.), None],
             tab_on: hex(0x1d1614),
             tab_on_ink: white(1.),
             base: hex(0xf9ece1),
             glows: [
-                Glow { color: hexa(0xc6c8fe, 0.9), x: 0.04, y: 0., rx: 0.56, ry: 0.64 },
-                Glow { color: hexa(0xffc39a, 0.95), x: 1., y: 1., rx: 0.48, ry: 0.6 },
-                Glow { color: hexa(0xffd2cf, 0.85), x: 0.66, y: 0.14, rx: 0.36, ry: 0.46 },
-                Glow { color: hexa(0xcbecf0, 0.6), x: 0.24, y: 0.96, rx: 0.4, ry: 0.52 },
+                glow(hexa(0xc6c8fe, 0.9), 0.04, 0., 0.56, 0.64),
+                glow(hexa(0xffc39a, 0.95), 1., 1., 0.48, 0.6),
+                glow(hexa(0xffd2cf, 0.85), 0.66, 0.14, 0.36, 0.46),
+                glow(hexa(0xcbecf0, 0.6), 0.24, 0.96, 0.4, 0.52),
             ],
             linear: [hex(0xeae8ff), hex(0xfbede3), hex(0xffe5d7)],
+            stripes: None,
         }
     }
 
     /// Тёмная тема: холодный графит с оттенком индиго под ночным фоном, текст тёплый белый,
     /// коралловый акцент тот же («Оплата» видна сразу). Контраст AA, как в tokens.css.
     fn dark() -> Self {
+        let edge = hex(0xbb3d31);
         Self {
+            skin: Skin::Ombor,
             dark: true,
             glass: true,
+            radius_panel: px(20.),
+            radius_input: px(10.),
+            fonts: ONEST,
             paper: hex(0x121219),
             paper_3: hex(0x262530),
             surface: hex(0x201f29),
@@ -401,6 +747,13 @@ impl Palette {
             btn: hexa(0x3a364a, 0.88),
             btn_hover: hexa(0x464258, 0.95),
             btn_active: hexa(0x2e2b3c, 0.9),
+            btn_border: white(0.16),
+            primary: [
+                inner(white(0.35), 0., 1., 0.),
+                inner(edge.opacity(0.3), 0., -1., 0.),
+                drop(edge.opacity(0.6), 0., 0., 0., 0.6),
+                drop(hexa(0xc95a4d, 0.32), 0., 4., 14., 0.),
+            ],
             field: hexa(0x0e0c16, 0.5),
             field_border: white(0.16),
             finder: hexa(0x0e0c16, 0.62),
@@ -426,17 +779,111 @@ impl Palette {
             shadow_regular: hexa(0x000002, 0.4),
             shadow_thick: hexa(0x000002, 0.55),
             plain_ring: hex(0x32313e),
-            plain_shadow: hexa(0x000002, 0.45),
+            plain_shadows: [drop(hexa(0x000002, 0.45), 0., 2., 12., 0.), None],
             tab_on: hex(0xe5e0dc),
             tab_on_ink: hex(0x14131b),
             base: hex(0x130d21),
             glows: [
-                Glow { color: hexa(0x373274, 0.9), x: 0.04, y: 0., rx: 0.56, ry: 0.64 },
-                Glow { color: hexa(0x551c45, 0.9), x: 1., y: 1., rx: 0.48, ry: 0.6 },
-                Glow { color: hexa(0x4f1e24, 0.65), x: 0.66, y: 0.14, rx: 0.36, ry: 0.46 },
-                Glow { color: hexa(0x043247, 0.55), x: 0.24, y: 0.96, rx: 0.4, ry: 0.52 },
+                glow(hexa(0x373274, 0.9), 0.04, 0., 0.56, 0.64),
+                glow(hexa(0x551c45, 0.9), 1., 1., 0.48, 0.6),
+                glow(hexa(0x4f1e24, 0.65), 0.66, 0.14, 0.36, 0.46),
+                glow(hexa(0x043247, 0.55), 0.24, 0.96, 0.4, 0.52),
             ],
             linear: [hex(0x141431), hex(0x120b1e), hex(0x200a1e)],
+            stripes: None,
+        }
+    }
+
+    /// Оформление поверх Ombor той же темы (looks.css): свои цвета, скругления, шрифты, фон и
+    /// стекло. Чего у оформления нет, остаётся как у Ombor — как переменные, которые looks.css не
+    /// переопределяет. Простой вид — dress_plain после plain().
+    fn dress(&mut self, s: &Spec) {
+        self.skin = s.skin;
+        self.radius_panel = px(s.radius.0);
+        self.radius_input = px(s.radius.1);
+        self.fonts = s.skin.fonts();
+        self.paper = s.paper;
+        self.paper_3 = s.paper_3;
+        self.surface = s.surface;
+        self.ink = s.ink;
+        self.ink_2 = s.ink_2;
+        self.muted = s.muted;
+        self.rule = s.rule;
+        self.rule_2 = s.rule_2;
+        self.accent = s.accent;
+        self.accent_ink = s.accent_ink;
+        self.accent_2 = s.accent_2;
+        self.focus = s.focus;
+        self.tint_accent = s.tint_accent;
+        let [success, warn, error] = s.tints;
+        self.tint_success = success.unwrap_or(self.tint_success);
+        self.tint_warn = warn.unwrap_or(self.tint_warn);
+        self.tint_error = error.unwrap_or(self.tint_error);
+        if !self.dark {
+            // В светлой теме tokens.css берёт их из цветов: --toast-bg: var(--color-ink) и т. д.
+            self.toast_bg = s.ink;
+            self.toast_ink = s.paper;
+            self.switch_knob = s.surface;
+        }
+        self.base = s.base;
+        self.glows = [Glow::default(); 4];
+        for (to, from) in self.glows.iter_mut().zip(&s.glows) {
+            *to = *from;
+        }
+        self.linear = s.linear;
+        self.stripes = s.stripes;
+        let [row_on, row_flash, hits_on] = s.rows;
+        self.row_on = row_on;
+        self.row_flash = row_flash;
+        self.hits_on = hits_on;
+        self.primary = s.primary;
+        // Стекло тёмных оформлений (и у Льда): своё, иначе как у Ombor.
+        let set = |to: &mut Hsla, from: Option<Hsla>| *to = from.unwrap_or(*to);
+        set(&mut self.regular, s.regular);
+        set(&mut self.thick, s.thick);
+        set(&mut self.top_hover, s.top_hover);
+        set(&mut self.field, s.field);
+        set(&mut self.finder, s.finder);
+        set(&mut self.choice_on, s.choice_on);
+        set(&mut self.th, s.th);
+        set(&mut self.dialog, s.dialog);
+        set(&mut self.place_icon, s.place_icon);
+        if let Some([btn, hover, active]) = s.btn {
+            self.btn = btn;
+            self.btn_hover = hover;
+            self.btn_active = active;
+        }
+    }
+
+    /// Простой вид оформления (--plain-* в looks.css). Свои цвета тёмных оформлений сильнее простого
+    /// вида тёмной темы из glass.css: looks.css подключён после него.
+    fn dress_plain(&mut self, s: &Spec) {
+        self.regular = s.plain_panel;
+        self.thick = s.plain_panel;
+        self.dialog = s.plain_panel;
+        self.plain_ring = s.plain_ring;
+        self.plain_shadows = s.plain_shadows;
+        self.btn = s.plain_btn;
+        self.btn_border = s.plain_btn_border;
+        self.field = s.plain_field;
+        self.finder = s.plain_field;
+        self.field_border = s.plain_field_border;
+        (self.tab_on, self.tab_on_ink) = s.plain_tab;
+        if self.dark {
+            // --th-bg: var(--plain-panel) у простого вида тёмной темы.
+            self.th = s.th.unwrap_or(s.plain_panel);
+            if let Some([_, hover, active]) = s.btn {
+                self.btn_hover = hover;
+                self.btn_active = active;
+            }
+            self.choice_on = s.choice_on.unwrap_or(self.choice_on);
+            self.place_icon = s.place_icon.unwrap_or(self.place_icon);
+            self.top_hover = self.btn_hover;
+            self.glass_hover = self.btn_hover;
+        }
+        if s.skin == Skin::Midnight {
+            // Полночь в простом виде плоская: у кнопок нет теней, и у основной тоже.
+            self.primary = [None; 4];
         }
     }
 
@@ -480,7 +927,7 @@ impl Palette {
 
     /// Цвета gpui-component (кнопки, поля, списки, переключатели, окна) из этой палитры.
     fn paint(&self, theme: &mut Theme, look: Look) {
-        theme.font_family = "Onest".into();
+        theme.font_family = self.fonts.body.into();
         theme.font_size = px(16.);
         // Каретка мигает 10 с после последнего ввода, потом стоит: в простое кадров нет вообще.
         theme.cursor_blink = gpui_kit::component::input::CursorBlink::blinking(Duration::from_millis(500))
@@ -492,7 +939,8 @@ impl Palette {
         theme.muted = self.paper_3;
         theme.muted_foreground = self.muted;
         theme.border = self.hairline;
-        theme.input = self.field_border;
+        // Рамка обычной кнопки; у полей и списков своя (look::input, look::field).
+        theme.input = self.btn_border;
         theme.ring = self.focus;
         theme.selection = self.accent.opacity(if self.dark { 0.45 } else { 0.4 });
         // primary — цвет отметок (галочка, переключатель), как accent-color: --color-accent-2.
@@ -541,8 +989,11 @@ impl Palette {
         theme.table_row_border = self.row_rule;
         theme.table_hover = self.row_hover;
         theme.table_active = self.row_on;
-        theme.radius = px(10.);
-        theme.radius_lg = px(20.);
+        // Кнопки, поля и списки — --radius-input. У Льда там капсулы (999), но то же скругление у
+        // gpui-component и у выпадающего списка: 20 делает капсулой кнопку и поле в 40 px, а список
+        // остаётся прямоугольником со скруглёнными углами. Поля и большие кнопки Льда — капсулы сами.
+        theme.radius = if self.skin == Skin::Ice { px(20.) } else { self.radius_input };
+        theme.radius_lg = self.radius_panel;
         if look.motion {
             theme.motion.easing_enter = spring_easing_stops(SMOOTH);
             theme.motion.duration_normal = settle(SMOOTH);
@@ -553,6 +1004,439 @@ impl Palette {
 
 pub fn colors(cx: &App) -> &Palette {
     Palette::get(cx)
+}
+
+// ---------------------------------------------------------------- оформления
+
+/// Значения оформления из looks.css. None — переменную оформление не задаёт, она как у Ombor.
+#[derive(Default)]
+struct Spec {
+    skin: Skin,
+    // --color-*: бумага, панель, текст, черты, акцент (цвет оплаты и текст на нём), отметки и фокус.
+    paper: Hsla,
+    paper_3: Hsla,
+    surface: Hsla,
+    ink: Hsla,
+    ink_2: Hsla,
+    muted: Hsla,
+    rule: Hsla,
+    rule_2: Hsla,
+    accent: Hsla,
+    accent_ink: Hsla,
+    accent_2: Hsla,
+    focus: Hsla,
+    tint_accent: Hsla,
+    /// --tint-success, --tint-warn, --tint-error.
+    tints: [Option<Hsla>; 3],
+    /// --radius-panel, --radius-input.
+    radius: (f32, f32),
+    /// --glass-base и --glass-bg: пятна, линейный градиент, полосы.
+    base: Hsla,
+    glows: Vec<Glow>,
+    linear: [Hsla; 3],
+    stripes: Option<Hsla>,
+    // Стекло (--glass-regular, --glass-thick, --glass-top-hover, --btn-bg/hover/active, --field-bg,
+    // --finder-bg, --choice-on, --th-bg, --dialog-solid, --place-icon-bg).
+    regular: Option<Hsla>,
+    thick: Option<Hsla>,
+    top_hover: Option<Hsla>,
+    btn: Option<[Hsla; 3]>,
+    field: Option<Hsla>,
+    finder: Option<Hsla>,
+    choice_on: Option<Hsla>,
+    th: Option<Hsla>,
+    dialog: Option<Hsla>,
+    place_icon: Option<Hsla>,
+    /// --row-on, --row-flash, --hits-on.
+    rows: [Hsla; 3],
+    primary: [Option<Shade>; 4],
+    // Простой вид: --plain-panel, --plain-ring, --plain-shadow, --plain-btn, --plain-btn-border,
+    // --plain-field, --plain-field-border, --plain-tab-on и --plain-tab-on-ink.
+    plain_panel: Hsla,
+    plain_ring: Hsla,
+    plain_shadows: [Option<Shade>; 2],
+    plain_btn: Hsla,
+    plain_btn_border: Hsla,
+    plain_field: Hsla,
+    plain_field_border: Hsla,
+    plain_tab: (Hsla, Hsla),
+}
+
+/// linear-gradient(160deg, from, to): середина фона — смесь на 55 %, как точка middle у Ombor.
+fn two(from: Hsla, to: Hsla) -> [Hsla; 3] {
+    [from, from.mix_oklab(to, 0.45), to]
+}
+
+impl Spec {
+    /// Оформление по looks.css (у Ombor своего нет).
+    fn of(skin: Skin) -> Option<Spec> {
+        let spec = match skin {
+            Skin::Ombor => return None,
+            // A · Бумага: тёплая бумага, коралловая оплата.
+            Skin::Paper => Spec {
+                paper: hex(0xF6F2EE),
+                paper_3: hex(0xE9E1DA),
+                surface: hex(0xFFFFFF),
+                ink: hex(0x221A16),
+                ink_2: hex(0x3E332D),
+                muted: hex(0x6E625B),
+                rule: hex(0xE6DED7),
+                rule_2: hex(0xD6CBC2),
+                accent: hex(0xEC8F7A),
+                accent_ink: hex(0x221A16),
+                accent_2: hex(0xA8432A),
+                focus: hex(0xA8432A),
+                tint_accent: hex(0xFBE3DC),
+                radius: (18., 12.),
+                base: hex(0xF6F2EE),
+                glows: vec![glow(hex(0xF7D9CC), 0., 0., 0.5, 0.6), glow(hex(0xEEDFCB), 1., 1., 0.5, 0.6)],
+                linear: two(hex(0xF8F4F0), hex(0xF2ECE6)),
+                rows: [hex(0xFBE6DF), hex(0xF8D3C6), hex(0xFBE6DF)],
+                primary: [
+                    inner(white(0.45), 0., 1., 0.),
+                    drop(hex(0xD5735C), 0., 0., 0., 0.6),
+                    drop(hexa(0xEC8F7A, 0.32), 0., 4., 12., 0.),
+                    None,
+                ],
+                plain_panel: hex(0xFFFFFF),
+                plain_ring: hex(0xE6DED7),
+                plain_shadows: [drop(hexa(0x221A16, 0.04), 0., 1., 2., 0.), None],
+                plain_btn: hex(0xFBF8F5),
+                plain_btn_border: hex(0xE6DED7),
+                plain_field: hex(0xFFFDFB),
+                plain_field_border: hex(0xD6CBC2),
+                plain_tab: (hex(0x221A16), hex(0xFFFFFF)),
+                ..Spec::default()
+            },
+            // B · Графит: графит без оттенка, янтарная оплата.
+            Skin::Graphite => Spec {
+                paper: hex(0x121316),
+                paper_3: hex(0x23262B),
+                surface: hex(0x1B1D21),
+                ink: hex(0xF1F0EC),
+                ink_2: hex(0xD7D8D4),
+                muted: hex(0xA3A7AE),
+                rule: hex(0x2C3036),
+                rule_2: hex(0x3A3F46),
+                accent: hex(0xF4B64C),
+                accent_ink: hex(0x1A1408),
+                accent_2: hex(0xF4B64C),
+                focus: hex(0xF4B64C),
+                tint_accent: hex(0x3A3326),
+                radius: (20., 12.),
+                base: hex(0x121316),
+                glows: vec![glow(hexa(0xF4B64C, 0.12), 1., 0., 0.5, 0.6), glow(hexa(0x5A6E8C, 0.2), 0., 1., 0.6, 0.7)],
+                linear: two(hex(0x16181B), hex(0x101114)),
+                regular: Some(hexa(0x1B1D21, 0.6)),
+                thick: Some(hexa(0x1B1D21, 0.72)),
+                top_hover: Some(hexa(0x32363C, 0.78)),
+                btn: Some([hexa(0x2A2D33, 0.92), hexa(0x363A41, 0.96), hexa(0x23262B, 0.92)]),
+                field: Some(hexa(0x0C0D0F, 0.55)),
+                finder: Some(hexa(0x0C0D0F, 0.62)),
+                choice_on: Some(hexa(0x3A3E46, 0.96)),
+                th: Some(hex(0x1E2024)),
+                dialog: Some(hexa(0x1E2024, 0.97)),
+                place_icon: Some(white(0.07)),
+                rows: [hexa(0xF4B64C, 0.14), hexa(0xF4B64C, 0.32), hex(0x2E2A22)],
+                primary: [
+                    inner(white(0.4), 0., 1., 0.),
+                    drop(hex(0xC98F2E), 0., 0., 0., 0.6),
+                    drop(hexa(0xF4B64C, 0.25), 0., 4., 14., 0.),
+                    None,
+                ],
+                plain_panel: hex(0x1B1D21),
+                plain_ring: hex(0x2C3036),
+                plain_shadows: [drop(black(0.35), 0., 2., 10., 0.), None],
+                plain_btn: hex(0x23262B),
+                plain_btn_border: hex(0x3A3F46),
+                plain_field: hex(0x141518),
+                plain_field_border: hex(0x3A3F46),
+                plain_tab: (hex(0xF1F0EC), hex(0x121316)),
+                ..Spec::default()
+            },
+            // C · Сумерки: индиго и коралл, как стекло Ombor, но спокойнее.
+            Skin::Dusk => Spec {
+                paper: hex(0x0F0E1A),
+                paper_3: hex(0x24223A),
+                surface: hex(0x1B1A2A),
+                ink: hex(0xF4F1FA),
+                ink_2: hex(0xE3DEEE),
+                muted: hex(0xB9B3C9),
+                rule: hex(0x2B2940),
+                rule_2: hex(0x3B3856),
+                accent: hex(0xF29483),
+                accent_ink: hex(0x1C1118),
+                accent_2: hex(0xF6A595),
+                focus: hex(0xF6A595),
+                tint_accent: hex(0x3D2633),
+                radius: (26., 16.),
+                base: hex(0x0F0E1A),
+                glows: vec![glow(hexa(0x3B3A8F, 0.75), 0., 0., 0.45, 0.55), glow(hexa(0xF29483, 0.32), 1., 1., 0.45, 0.55)],
+                linear: [hex(0x13122A), hex(0x0F0E1A), hex(0x1A1222)],
+                regular: Some(hexa(0x282640, 0.5)),
+                thick: Some(hexa(0x24223A, 0.6)),
+                rows: [hexa(0xF29483, 0.16), hexa(0xF29483, 0.32), hex(0x3A2A3C)],
+                primary: [
+                    inner(white(0.35), 0., 1., 0.),
+                    drop(hex(0xD9705E), 0., 0., 0., 0.6),
+                    drop(hexa(0xF29483, 0.3), 0., 4., 14., 0.),
+                    None,
+                ],
+                plain_panel: hex(0x1B1A2A),
+                plain_ring: hex(0x2B2940),
+                plain_shadows: [drop(black(0.4), 0., 2., 12., 0.), None],
+                plain_btn: hex(0x24223A),
+                plain_btn_border: hex(0x3B3856),
+                plain_field: hex(0x121122),
+                plain_field_border: hex(0x3B3856),
+                plain_tab: (hex(0xF4F1FA), hex(0x0F0E1A)),
+                ..Spec::default()
+            },
+            // D · Полночь (Flat): тёмно-синее, плоское, зелёная оплата.
+            Skin::Midnight => Spec {
+                paper: hex(0x020617),
+                paper_3: hex(0x1E293B),
+                surface: hex(0x0E1223),
+                ink: hex(0xF8FAFC),
+                ink_2: hex(0xCBD5E1),
+                muted: hex(0x94A3B8),
+                rule: hex(0x1E293B),
+                rule_2: hex(0x334155),
+                accent: hex(0x10B981),
+                accent_ink: hex(0x000000),
+                accent_2: hex(0x34D399),
+                focus: hex(0xF8FAFC),
+                tint_accent: hex(0x052E1F),
+                tints: [Some(hex(0x052E1F)), Some(hex(0x2A2210)), Some(hex(0x2A1215))],
+                radius: (14., 10.),
+                base: hex(0x020617),
+                glows: vec![glow(hexa(0x10B981, 0.14), 1., 0., 0.5, 0.6), glow(hexa(0x3B82F6, 0.16), 0., 1., 0.55, 0.65)],
+                linear: [hex(0x020617); 3],
+                regular: Some(hexa(0x0E1223, 0.6)),
+                thick: Some(hexa(0x0E1223, 0.72)),
+                top_hover: Some(hexa(0x1E293B, 0.8)),
+                btn: Some([hexa(0x1E293B, 0.94), hex(0x273449), hex(0x1A2332)]),
+                field: Some(hexa(0x1E293B, 0.7)),
+                finder: Some(hexa(0x1E293B, 0.75)),
+                choice_on: Some(hex(0x334155)),
+                th: Some(hex(0x0E1223)),
+                dialog: Some(hexa(0x0E1223, 0.97)),
+                place_icon: Some(hex(0x1E293B)),
+                rows: [hexa(0x10B981, 0.14), hexa(0x10B981, 0.32), hex(0x12302A)],
+                primary: [drop(hex(0x0C8F63), 0., 0., 0., 0.6), None, None, None],
+                // Плоско: без теней, панели отличаются только цветом.
+                plain_panel: hex(0x0E1223),
+                plain_ring: hex(0x141B2E),
+                plain_btn: hex(0x1E293B),
+                plain_btn_border: hex(0x1E293B),
+                plain_field: hex(0x1E293B),
+                plain_field_border: hex(0x334155),
+                plain_tab: (hex(0x1E293B), hex(0xF8FAFC)),
+                ..Spec::default()
+            },
+            // E · Мята (Soft UI): мятное, мягкие тени, янтарная оплата.
+            Skin::Mint => Spec {
+                paper: hex(0xECFDF5),
+                paper_3: hex(0xE1F2ED),
+                surface: hex(0xFFFFFF),
+                ink: hex(0x0F172A),
+                ink_2: hex(0x334155),
+                muted: hex(0x475569),
+                rule: hex(0xE1F2ED),
+                rule_2: hex(0xC9E7DE),
+                accent: hex(0xD97706),
+                accent_ink: hex(0x000000),
+                accent_2: hex(0x047857),
+                focus: hex(0x059669),
+                tint_accent: hex(0xFEF3C7),
+                tints: [Some(hex(0xD1FAE5)), None, None],
+                radius: (24., 14.),
+                base: hex(0xECFDF5),
+                glows: vec![glow(hex(0xCFF7E3), 0., 0., 0.5, 0.6), glow(hex(0xFDE7C4), 1., 1., 0.45, 0.55)],
+                linear: two(hex(0xF0FDF7), hex(0xE8FBF2)),
+                rows: [hex(0xFEF3C7), hex(0xFDE7C4), hex(0xE6F7EF)],
+                primary: [drop(hexa(0xD97706, 0.28), 0., 10., 24., 0.), None, None, None],
+                plain_panel: hex(0xFFFFFF),
+                plain_ring: hex(0xE6F4EF),
+                plain_shadows: [drop(hexa(0x0F172A, 0.05), 0., 1., 2., 0.), drop(hexa(0x059669, 0.1), 0., 12., 32., 0.)],
+                plain_btn: hex(0xF0F8F6),
+                plain_btn_border: hex(0xF0F8F6),
+                plain_field: hex(0xFFFFFF),
+                plain_field_border: hex(0xC9E7DE),
+                plain_tab: (hex(0xD1FAE5), hex(0x065F46)),
+                ..Spec::default()
+            },
+            // F · Риштан: кобальт и бирюза риштанской глазури (итог продажи — look::totals).
+            Skin::Rishtan => Spec {
+                paper: hex(0xF4F7F7),
+                paper_3: hex(0xDDE6EA),
+                surface: hex(0xFFFFFF),
+                ink: hex(0x13233F),
+                ink_2: hex(0x2C3B55),
+                muted: hex(0x4A5B73),
+                rule: hex(0xD5DEE5),
+                rule_2: hex(0xB9C6D3),
+                accent: hex(0x49C6C0),
+                accent_ink: hex(0x0E2240),
+                accent_2: hex(0x1B3F8F),
+                focus: hex(0x1F9AA0),
+                tint_accent: hex(0xDDF3F2),
+                radius: (20., 14.),
+                base: hex(0xF4F7F7),
+                glows: vec![glow(hexa(0x49C6C0, 0.3), 1., 0., 0.45, 0.55), glow(hexa(0x1B3F8F, 0.18), 0., 1., 0.5, 0.6)],
+                linear: two(hex(0xF6F9F9), hex(0xEEF3F4)),
+                rows: [hex(0xE3F5F4), hex(0xC8EDEB), hex(0xE3F5F4)],
+                primary: [
+                    inner(white(0.45), 0., 1., 0.),
+                    drop(hex(0x2FA49F), 0., 0., 0., 0.6),
+                    drop(hexa(0x49C6C0, 0.3), 0., 4., 12., 0.),
+                    None,
+                ],
+                plain_panel: hex(0xFFFFFF),
+                plain_ring: hex(0xD5DEE5),
+                plain_shadows: [drop(hexa(0x13233F, 0.05), 0., 1., 2., 0.), None],
+                plain_btn: hex(0xFFFFFF),
+                plain_btn_border: hex(0xB9C6D3),
+                plain_field: hex(0xFFFFFF),
+                plain_field_border: hex(0xB9C6D3),
+                plain_tab: (hex(0x1B3F8F), hex(0xFFFFFF)),
+                ..Spec::default()
+            },
+            // G · Короб: крафт-картон и белая наклейка в чёрной рамке.
+            Skin::Box => Spec {
+                paper: hex(0xFFFDF8),
+                paper_3: hex(0xEFE2C4),
+                surface: hex(0xFFFDF8),
+                ink: hex(0x2A211A),
+                ink_2: hex(0x3F3328),
+                muted: hex(0x5A4A3C),
+                rule: hex(0xE4D6BF),
+                rule_2: hex(0x2A211A),
+                accent: hex(0x2A211A),
+                accent_ink: hex(0xFFFDF8),
+                accent_2: hex(0xA3271F),
+                focus: hex(0x2A211A),
+                tint_accent: hex(0xEFE2C4),
+                radius: (10., 6.),
+                base: hex(0xD3B88E),
+                linear: [hex(0xD3B88E); 3],
+                stripes: Some(hexa(0x3C2814, 0.05)),
+                rows: [hex(0xF6EEDC), hex(0xEFE2C4), hex(0xF6EEDC)],
+                primary: [drop(hex(0x2A211A), 0., 0., 0., 1.), None, None, None],
+                plain_panel: hex(0xFFFDF8),
+                plain_ring: hex(0x2A211A),
+                plain_shadows: [drop(hex(0x2A211A), 0., 0., 0., 1.), drop(hexa(0x2A211A, 0.2), 4., 4., 0., 0.)],
+                plain_btn: hex(0xFFFFFF),
+                plain_btn_border: hex(0x2A211A),
+                plain_field: hex(0xFFFFFF),
+                plain_field_border: hex(0x2A211A),
+                plain_tab: (hex(0x2A211A), hex(0xFFFDF8)),
+                ..Spec::default()
+            },
+            // H · Лёд (Liquid Glass): светлое стекло над пастельным фоном, капсулы.
+            Skin::Ice => Spec {
+                paper: hex(0xEEF1F5),
+                paper_3: hex(0xE6EAF0),
+                surface: hex(0xFFFFFF),
+                ink: hex(0x1C2330),
+                ink_2: hex(0x3A4354),
+                muted: hex(0x4A5366),
+                rule: hex(0xDDE2EA),
+                rule_2: hex(0xC9D0DB),
+                accent: hex(0xFF9476),
+                accent_ink: hex(0x1C1210),
+                accent_2: hex(0x2F6BFF),
+                focus: hex(0x2F6BFF),
+                tint_accent: hex(0xFFE4DA),
+                radius: (32., 999.),
+                base: hex(0xEEF1F5),
+                glows: vec![
+                    glow(hexa(0xFF9476, 0.45), 0.85, 0.25, 0.4, 0.45),
+                    glow(hexa(0x9CC0FF, 0.5), 0.4, 1.05, 0.45, 0.4),
+                    glow(hexa(0xB9EBD6, 0.65), 0., 0., 0.4, 0.4),
+                ],
+                linear: [hex(0xEEF1F5); 3],
+                regular: Some(white(0.55)),
+                thick: Some(white(0.5)),
+                rows: [hex(0xFFE9E1), hex(0xFFD9CC), hex(0xFFEDE6)],
+                primary: [inner(white(0.7), 0., 1., 0.), drop(hexa(0xFF785A, 0.35), 0., 12., 30., 0.), None, None],
+                plain_panel: hex(0xFFFFFF),
+                plain_ring: hex(0xE3E7EE),
+                plain_shadows: [drop(hexa(0x1C2330, 0.08), 0., 8., 30., 0.), None],
+                plain_btn: hex(0xFFFFFF),
+                plain_btn_border: hex(0xDDE2EA),
+                plain_field: hex(0xFFFFFF),
+                plain_field_border: hex(0xC9D0DB),
+                plain_tab: (hex(0x1C2330), hex(0xFFFFFF)),
+                ..Spec::default()
+            },
+            // I · Деловая (по мотивам bito.uz): белые карточки, синий #084ED9 (сумма — look::totals).
+            Skin::Business => Spec {
+                paper: hex(0xF8F9FB),
+                paper_3: hex(0xE5E7EB),
+                surface: hex(0xFFFFFF),
+                ink: hex(0x111827),
+                ink_2: hex(0x1F2937),
+                muted: hex(0x4B5563),
+                rule: hex(0xE5E7EB),
+                rule_2: hex(0xD1D5DB),
+                accent: hex(0x084ED9),
+                accent_ink: hex(0xFFFFFF),
+                accent_2: hex(0x084ED9),
+                focus: hex(0x084ED9),
+                tint_accent: hex(0xE5EEFF),
+                radius: (20., 12.),
+                base: hex(0xF8F9FB),
+                glows: vec![glow(hexa(0x084ED9, 0.12), 1., 0., 0.5, 0.6), glow(hexa(0x5B2EE8, 0.08), 0., 1., 0.5, 0.6)],
+                linear: [hex(0xF8F9FB); 3],
+                rows: [hex(0xEEF4FF), hex(0xDCE7FF), hex(0xEEF4FF)],
+                primary: [drop(hexa(0x084ED9, 0.28), 0., 10., 24., 0.), None, None, None],
+                plain_panel: hex(0xFFFFFF),
+                plain_ring: hex(0xE5E7EB),
+                plain_shadows: [drop(hexa(0x111827, 0.05), 0., 6., 24., 0.), None],
+                plain_btn: hex(0xFFFFFF),
+                plain_btn_border: hex(0xE5E7EB),
+                plain_field: hex(0xF8F9FB),
+                plain_field_border: hex(0xD1D5DB),
+                plain_tab: (hex(0xF3F4F6), hex(0x111827)),
+                ..Spec::default()
+            },
+        };
+        Some(Spec { skin, ..spec })
+    }
+}
+
+/// Панель итогов продажи (#totals в looks.css): цвета панели, кобальтовая ли она (Риштан: белый
+/// текст, кнопки с белой рамкой, полоса розеток сверху) и подложка суммы к оплате (Деловая).
+pub struct Totals {
+    pub palette: Palette,
+    pub cobalt: bool,
+    /// Подложка и цвет суммы к оплате.
+    pub due: Option<(Hsla, Hsla)>,
+}
+
+pub fn totals(p: &Palette) -> Totals {
+    match p.skin {
+        Skin::Rishtan => {
+            let mut t = *p;
+            let cobalt = hex(0x1B3F8F);
+            t.ink = white(1.);
+            t.ink_2 = hex(0xE8EEFA);
+            t.muted = hex(0xC9D6F2);
+            t.rule = white(0.22);
+            t.rule_2 = white(0.45);
+            // --panel-fill со стеклом, --plain-panel и --plain-ring без него.
+            t.thick = if p.glass { cobalt.opacity(0.9) } else { cobalt };
+            t.plain_ring = cobalt;
+            t.btn = white(0.1);
+            t.btn_hover = white(0.18);
+            t.btn_active = white(0.06);
+            t.btn_border = white(0.45);
+            Totals { palette: t, cobalt: true, due: None }
+        }
+        Skin::Business => Totals { palette: *p, cobalt: false, due: Some((hex(0xE5EEFF), hex(0x0B2A6B))) },
+        _ => Totals { palette: *p, cobalt: false, due: None },
+    }
 }
 
 // ---------------------------------------------------------------- пружины
@@ -663,8 +1547,8 @@ pub fn shadow(color: Hsla, x: f32, y: f32, blur: f32, spread: f32, inset: bool) 
 /// 1 px и одна мягкая тень.
 pub fn glass_shadows(kind: Glass, p: &Palette) -> Vec<BoxShadow> {
     if !p.glass {
-        let blur = if p.dark { 12. } else { 10. };
-        return vec![shadow(p.plain_ring, 0., 0., 0., 1., false), shadow(p.plain_shadow, 0., 2., blur, 0., false)];
+        let ring = shadow(p.plain_ring, 0., 0., 0., 1., false);
+        return std::iter::once(ring).chain(p.plain_shadows.iter().flatten().map(|s| s.shadow())).collect();
     }
     let drop = match kind {
         Glass::Regular => shadow(p.shadow_regular, 0., 6., 16., 0., false),
@@ -680,17 +1564,11 @@ pub fn glass_shadows(kind: Glass, p: &Palette) -> Vec<BoxShadow> {
     ]
 }
 
-/// Тень основной кнопки (--primary-shadow): светлая грань сверху, тёмная снизу, тонкий край и
-/// мягкое коралловое свечение под кнопкой. Одна и та же со стеклом и без.
+/// Тень основной кнопки (--primary-shadow): у Ombor светлая грань сверху, тёмная снизу, тонкий
+/// край и мягкое коралловое свечение под кнопкой, у оформлений своя. Одна и та же со стеклом и без
+/// (кроме плоской Полночи).
 pub fn primary_shadow(p: &Palette) -> Vec<BoxShadow> {
-    let edge = hex(0xbb3d31);
-    let (top, bottom, ring, glow, blur) = if p.dark { (0.35, 0.3, 0.6, 0.32, 14.) } else { (0.45, 0.25, 0.45, 0.3, 12.) };
-    vec![
-        shadow(white(top), 0., 1., 0., 0., true),
-        shadow(edge.opacity(bottom), 0., -1., 0., 0., true),
-        shadow(edge.opacity(ring), 0., 0., 0., 0.6, false),
-        shadow(hexa(0xc95a4d, glow), 0., 4., blur, 0., false),
-    ]
+    p.primary.iter().flatten().map(|s| s.shadow()).collect()
 }
 
 pub fn glass_fill(kind: Glass, p: &Palette) -> Hsla {
@@ -705,7 +1583,11 @@ pub fn glass_fill(kind: Glass, p: &Palette) -> Hsla {
 /// вида с рамкой 1 px и мягкой тенью: рисуется так же дёшево, как плоская). Стекло рисует себя само
 /// (glass_layer, первым ребёнком), дети элемента — поверх него.
 pub fn glass<E: Styled + ParentElement>(el: E, kind: Glass, radius: Pixels, cx: &App) -> E {
-    let p = colors(cx);
+    glass_in(el, kind, radius, colors(cx))
+}
+
+/// То же в своих цветах (панель итогов Риштана).
+pub fn glass_in<E: Styled + ParentElement>(el: E, kind: Glass, radius: Pixels, p: &Palette) -> E {
     if !p.glass {
         return el.bg(glass_fill(kind, p)).rounded(radius).shadow(glass_shadows(kind, p));
     }
@@ -779,27 +1661,32 @@ fn paint_glass(bounds: Bounds<Pixels>, fill: Hsla, shadows: &[BoxShadow], radius
 
 /// Обычное поле ввода на панели: заливка и рамка поля темы (--field-bg, --field-border, простой
 /// вид — --plain-field). Фон полей gpui-component берёт из темы иначе (в тёмной — 30 % рамки),
-/// поэтому цвет ставится полю сам.
+/// поэтому цвет ставится полю сам. У Льда поля — капсулы (--radius-input: 999px).
 pub fn input(input: Input, cx: &App) -> Input {
     let p = colors(cx);
-    input.bg(p.field).border_color(p.field_border)
+    input.bg(p.field).border_color(p.field_border).when(p.skin == Skin::Ice, |input| input.rounded_full())
 }
 
 /// Большое поле ввода (сканер, поиск), .finder input: со стеклом — светлое (в тёмной теме тёмное)
 /// поле с тонкой рамкой и мягкой тенью, текст не прилипает к краю. Без стекла — как обычное поле.
+/// У Льда — капсула и со стеклом, и без.
 pub fn field(input: Input, cx: &App) -> Input {
     let p = colors(cx);
     let input = input.bg(p.finder).border_color(p.field_border).px(px(16.));
+    let input = if p.skin == Skin::Ice { input.rounded_full() } else { input };
     if !p.glass {
         return input;
     }
     let inner = if p.dark { black(0.35) } else { hsla(20. / 360., 0.6, 0.1, 0.06) };
-    input.rounded(px(14.)).shadow(vec![shadow(inner, 0., 1., 2., 0., true), shadow(inner, 0., 1., 4., 0., false)])
+    input
+        .when(p.skin != Skin::Ice, |input| input.rounded(px(14.)))
+        .shadow(vec![shadow(inner, 0., 1., 2., 0., true), shadow(inner, 0., 1., 4., 0., false)])
 }
 
-/// Фон окна за стеклом (--glass-bg): четыре радиальных пятна поверх диагонального градиента из
-/// трёх цветов. Радиальных градиентов в GPUI нет: пятно — размытая тень эллипса, третий цвет
-/// линейного градиента — второй слой. В простом виде то же без размытых пятен (дешевле).
+/// Фон окна за стеклом (--glass-bg): радиальные пятна поверх диагонального градиента из трёх
+/// цветов, у Короба ещё полосы гофрокартона. Радиальных градиентов в GPUI нет: пятно — размытая
+/// тень эллипса, третий цвет линейного градиента — второй слой. В простом виде то же без размытых
+/// пятен (дешевле).
 pub fn backdrop(window: &Window, cx: &App) -> Div {
     let p = colors(cx);
     let look = Look::get(cx);
@@ -821,25 +1708,40 @@ pub fn backdrop(window: &Window, cx: &App) -> Div {
             160.,
             linear_color_stop(last.opacity(0.), 0.55),
             linear_color_stop(last.opacity(alpha), 1.),
-        )));
+        )))
+        .when_some(p.stripes, |el, color| el.child(stripes(color.opacity(alpha))));
     let size = window.viewport_size();
     let (w, h) = (f32::from(size.width), f32::from(size.height));
+    // У Ombor прозрачность пятен в квадрате (opacity умножает): так фон сверяли со снимками окна на
+    // Tauri в части 4, он остаётся прежним. У оформлений — как в looks.css.
+    let strength = |glow: &Glow| if p.skin == Skin::Ombor { glow.color.a * alpha } else { alpha };
     if !p.glass {
         // Простой вид: углы подкрашены линейными градиентами вместо размытых пятен.
-        let [top_left, bottom_right, ..] = p.glows;
-        return base
-            .child(layer().bg(linear_gradient(
-                135.,
-                linear_color_stop(top_left.color.opacity(top_left.color.a * 0.75 * alpha), 0.),
-                linear_color_stop(top_left.color.opacity(0.), 0.45),
-            )))
-            .child(layer().bg(linear_gradient(
-                135.,
-                linear_color_stop(bottom_right.color.opacity(0.), 0.55),
-                linear_color_stop(bottom_right.color.opacity(bottom_right.color.a * 0.75 * alpha), 1.),
-            )));
+        if p.skin == Skin::Ombor {
+            let [top_left, bottom_right, ..] = p.glows;
+            return base
+                .child(layer().bg(linear_gradient(
+                    135.,
+                    linear_color_stop(top_left.color.opacity(top_left.color.a * 0.75 * alpha), 0.),
+                    linear_color_stop(top_left.color.opacity(0.), 0.45),
+                )))
+                .child(layer().bg(linear_gradient(
+                    135.,
+                    linear_color_stop(bottom_right.color.opacity(0.), 0.55),
+                    linear_color_stop(bottom_right.color.opacity(bottom_right.color.a * 0.75 * alpha), 1.),
+                )));
+        }
+        // Каждое пятно — градиент от его места к середине окна (0° — вверх, 90° — вправо, как в CSS).
+        return base.children(p.glows.iter().filter(|glow| glow.color.a > 0.).map(|glow| {
+            let angle = (0.5 - glow.x).atan2(glow.y - 0.5).to_degrees().rem_euclid(360.);
+            layer().bg(linear_gradient(
+                angle,
+                linear_color_stop(glow.color.opacity(0.75 * strength(glow)), 0.),
+                linear_color_stop(glow.color.opacity(0.), 0.45),
+            ))
+        }));
     }
-    base.children(p.glows.iter().map(|glow| {
+    base.children(p.glows.iter().filter(|glow| glow.color.a > 0.).map(|glow| {
         // radial-gradient(..., color, transparent 72%) сходит на нет линейно к 72 % радиуса. Эллипс
         // в 0,42 радиуса, размытый с сигмой 0,19 радиуса, даёт почти тот же спад: середина ~0,9
         // цвета, треть на половине радиуса, ~0,06 на 0,72.
@@ -853,11 +1755,126 @@ pub fn backdrop(window: &Window, cx: &App) -> Div {
             .h(px(0.84 * ry))
             .rounded_full()
             .shadow(vec![BoxShadow {
-                color: glow.color.opacity(glow.color.a * alpha),
+                color: glow.color.opacity(strength(glow)),
                 offset: point(px(0.), px(0.)),
                 blur_radius: px(sigma),
                 spread_radius: px(0.),
                 inset: false,
             }])
     }))
+}
+
+/// Полосы гофрокартона (Короб): repeating-linear-gradient(90deg, цвет 0 2px, transparent 2px 10px).
+fn stripes(color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let mut x = bounds.left();
+            while x < bounds.right() {
+                window.paint_quad(gpui_kit::fill(Bounds::new(point(x, bounds.top()), size(px(2.), bounds.size.height)), color));
+                x += px(10.);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// Полоса узора-розеток вдоль верха панели итогов Риштана (#totals в looks.css): через каждые 26 px
+/// бирюзовая точка и четыре лепестка белой линией, как в SVG из looks.css.
+pub fn rosettes() -> impl IntoElement {
+    // Лепесток: начало, кривая к середине (две опорные точки), кривая обратно (две опорные точки).
+    type Petal = [(f32, f32); 5];
+    const PETALS: [Petal; 4] = [
+        [(13., 3.), (15.5, 6.), (15.5, 10.), (10.5, 10.), (10.5, 6.)],
+        [(13., 23.), (15.5, 20.), (15.5, 16.), (10.5, 16.), (10.5, 20.)],
+        [(3., 13.), (6., 10.5), (10., 10.5), (10., 15.5), (6., 15.5)],
+        [(23., 13.), (20., 10.5), (16., 10.5), (16., 15.5), (20., 15.5)],
+    ];
+    const TILE: f32 = 26.;
+    canvas(
+        |_, _, _| {},
+        |bounds, _, window, _| {
+            let dot = hex(0x49c6c0);
+            let line = white(0.55);
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                let mut left = bounds.left();
+                while left < bounds.right() {
+                    let at = |(x, y): (f32, f32)| point(left + px(x), bounds.top() + px(y));
+                    window
+                        .paint_quad(gpui_kit::fill(Bounds::new(at((10., 10.)), size(px(6.), px(6.))), dot).corner_radii(px(3.)));
+                    let mut path = PathBuilder::stroke(px(1.2));
+                    for [start, a, b, c, d] in PETALS {
+                        path.move_to(at(start));
+                        path.cubic_bezier_to(at((13., 13.)), at(a), at(b));
+                        path.cubic_bezier_to(at(start), at(c), at(d));
+                        path.close();
+                    }
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, line);
+                    }
+                    left += px(TILE);
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .w_full()
+    .h(px(TILE))
+}
+
+#[cfg(test)]
+mod tests {
+    // Не `use super::*`: вместе с gpui_kit::* пришёл бы его макрос `test` вместо обычного #[test].
+    use super::{ONEST, Palette, Skin, Spec, hex, hexa, white};
+
+    #[test]
+    fn looks_are_saved_under_the_same_ids_as_in_tauri() {
+        let ids = Skin::ALL.map(Skin::as_str);
+        assert_eq!(ids, ["ombor", "paper", "graphite", "dusk", "midnight", "mint", "rishtan", "box", "ice", "business"]);
+        for skin in Skin::ALL {
+            assert_eq!(Skin::parse(skin.as_str()), skin);
+        }
+        // Незнакомое (или из будущей версии) — обычное Ombor.
+        assert_eq!(Skin::parse("neon"), Skin::Ombor);
+        assert_eq!(Skin::parse(""), Skin::Ombor);
+        assert_eq!(Skin::Ombor.name(), "Ombor");
+    }
+
+    #[test]
+    fn every_look_but_ombor_has_its_own_theme() {
+        assert_eq!(Skin::Ombor.dark(), None);
+        let dark: Vec<Skin> = Skin::ALL.into_iter().filter(|skin| skin.dark() == Some(true)).collect();
+        assert_eq!(dark, [Skin::Graphite, Skin::Dusk, Skin::Midnight]);
+    }
+
+    #[test]
+    fn ombor_palette_is_unchanged_and_looks_take_their_colours() {
+        let ombor = Palette::new(Skin::Ombor, false, true);
+        assert_eq!((ombor.radius_panel, ombor.radius_input, ombor.fonts), (gpui_kit::px(20.), gpui_kit::px(10.), ONEST));
+        assert_eq!(ombor.accent, hex(0xef8b7b));
+        let rishtan = Palette::new(Skin::Rishtan, false, true);
+        assert_eq!((rishtan.accent, rishtan.accent_2, rishtan.fonts.total), (hex(0x49C6C0), hex(0x1B3F8F), "Unbounded"));
+        // Светлая тема берёт тост и ручку переключателя из цветов оформления (var(--color-ink) и т. д.).
+        assert_eq!((rishtan.toast_bg, rishtan.toast_ink), (hex(0x13233F), hex(0xF4F7F7)));
+        for skin in Skin::ALL {
+            assert!(Spec::of(skin).is_none_or(|spec| spec.glows.len() <= 4), "{skin:?}: пятен фона больше четырёх");
+        }
+    }
+
+    #[test]
+    fn plain_view_uses_plain_panels_and_dark_looks_keep_their_own_buttons() {
+        let paper = Palette::new(Skin::Paper, false, false);
+        assert_eq!((paper.thick, paper.btn, paper.btn_border), (hex(0xFFFFFF), hex(0xFBF8F5), hex(0xE6DED7)));
+        assert_eq!((paper.tab_on, paper.tab_on_ink), (hex(0x221A16), white(1.)));
+        // У Графита свои --btn-hover и --th-bg сильнее простого вида тёмной темы, у Сумерек --th-bg — панель.
+        let graphite = Palette::new(Skin::Graphite, true, false);
+        assert_eq!((graphite.btn_hover, graphite.th), (hexa(0x363A41, 0.96), hex(0x1E2024)));
+        assert_eq!(Palette::new(Skin::Dusk, true, false).th, hex(0x1B1A2A));
+        // Полночь без стекла плоская: у основной кнопки тени нет, со стеклом — тонкий край.
+        assert!(Palette::new(Skin::Midnight, true, false).primary.iter().all(Option::is_none));
+        assert!(Palette::new(Skin::Midnight, true, true).primary[0].is_some());
+    }
 }

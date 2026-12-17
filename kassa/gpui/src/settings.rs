@@ -1,4 +1,4 @@
-//! Настройки (drawSettings в app.js): три панели — «Экран» (язык, тема, стекло), «Чековый принтер»
+//! Настройки (drawSettings в app.js): три панели — «Экран» (язык, оформление, тема, стекло), «Чековый принтер»
 //! (у кассы магазина) и «Касса» (кто и где работает, сведения для поддержки, смена сервера, выход).
 //! В широком окне три колонки, уже 1180 — две: «Экран» и «Касса» одна под другой, принтер рядом.
 //! У склада две колонки без принтера. Принтер сохраняется сам после каждого изменения, адрес и свой
@@ -6,11 +6,11 @@
 
 use crate::bridge::{self, Queue, Status};
 use crate::language::{LanguagePick, Place};
-use crate::look::{self, Glass, Look, ThemeChoice};
+use crate::look::{self, Glass, Look, Skin, ThemeChoice};
 use crate::{server, shell, toast, ui};
 use gpui_kit::component::{
-    Disableable as _, IndexPath, StyledExt as _,
-    button::Button,
+    Disableable as _, IndexPath, Selectable as _, StyledExt as _,
+    button::{Button, ButtonCustomVariant, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
     select::{Select, SelectEvent, SelectItem, SelectState},
@@ -571,13 +571,13 @@ impl SettingsView {
                 cx,
             )
         };
-        look::glass(v_flex().gap_4().p_6(), Glass::Thick, px(20.), cx)
+        look::glass(v_flex().gap_4().p_6(), Glass::Thick, look::colors(cx).radius_panel, cx)
             .child(
                 h_flex()
                     .gap_3()
                     .items_center()
                     .justify_between()
-                    .child(ui::title(t!("Чековый принтер")))
+                    .child(ui::title(t!("Чековый принтер"), cx))
                     .when(self.saved_shown, |el| {
                         el.child(div().flex_none().text_sm().text_color(p.success).child(t!("Сохранено")))
                     }),
@@ -635,8 +635,8 @@ impl SettingsView {
             // Версия этой программы (её сравнивает обновление) и ядра kassa/core.
             (t!("Версия"), t!("{version} (ядро {core})", version = crate::updater::VERSION, core = status.version)),
         ];
-        look::glass(v_flex().gap_4().p_6(), Glass::Thick, px(20.), cx)
-            .child(ui::title(if shop { t!("Касса") } else { t!("Программа склада") }))
+        look::glass(v_flex().gap_4().p_6(), Glass::Thick, look::colors(cx).radius_panel, cx)
+            .child(ui::title(if shop { t!("Касса") } else { t!("Программа склада") }, cx))
             .child(
                 v_flex()
                     .gap_3()
@@ -692,14 +692,15 @@ impl SettingsView {
             )
     }
 
-    /// «Экран»: язык, тема и стекло. Хранится на этом компьютере (screen.json, язык — в кассе) и
-    /// меняется сразу.
+    /// «Экран»: язык, оформление, тема и стекло. Хранится на этом компьютере (screen.json, язык —
+    /// в кассе) и меняется сразу. «Тема» видна только у Ombor: у остальных оформлений она своя.
     fn screen_card(&self, cx: &mut Context<Self>) -> Div {
         let look = Look::get(cx);
-        look::glass(v_flex().gap_4().p_6(), Glass::Thick, px(20.), cx)
-            .child(ui::title(t!("Экран")))
+        look::glass(v_flex().gap_4().p_6(), Glass::Thick, look::colors(cx).radius_panel, cx)
+            .child(ui::title(t!("Экран"), cx))
             .child(self.language.clone())
-            .child(theme_field(cx))
+            .child(skin_field(cx))
+            .when(look.skin == Skin::Ombor, |el| el.child(theme_field(cx)))
             // Выключенное стекло — простой вид, всё появляется сразу.
             .child(ui::switch_row(
                 "look",
@@ -716,6 +717,71 @@ impl SettingsView {
                 cx,
             ))
     }
+}
+
+/// «Оформление»: Ombor и девять вариантов (lookField в app.js), по два в ряд. Образец — фон
+/// оформления, на нём панель и пятно цвета оплаты; у выбранного рамка цвета отметок. Выбор хранится
+/// в screen.json и меняет цвета и шрифт сразу.
+fn skin_field(cx: &App) -> Div {
+    let p = *look::colors(cx);
+    let current = Look::get(cx).skin;
+    let option = |ix: usize, skin: Skin| {
+        let chosen = skin == current;
+        let name = skin.name();
+        let [ground, panel, accent] = skin.swatch();
+        let swatch = div()
+            .flex_none()
+            .relative()
+            .size(px(36.))
+            .rounded(px(9.))
+            .bg(ground)
+            .shadow(vec![look::shadow(hsla(0., 0., 0., 0.12), 0., 0., 0., 1., true)])
+            .child(div().absolute().left(px(9.)).top(px(9.)).size(px(22.)).rounded(px(4.)).bg(panel))
+            .child(div().absolute().left(px(20.)).top(px(20.)).size(px(12.)).rounded_full().bg(accent));
+        Button::new(("look", ix))
+            .custom(ButtonCustomVariant::new(cx).color(p.rule_2).foreground(p.ink).hover(p.paper_3).active(p.rule))
+            .accessibility_label(name.clone())
+            .flex_1()
+            .min_w_0()
+            .h(px(48.))
+            .pl(px(6.))
+            .pr(px(8.))
+            .rounded(px(12.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(if chosen { p.accent_2 } else { p.rule_2 })
+            .selected(chosen)
+            .toggled(chosen)
+            .when(chosen, |b| b.shadow(vec![look::shadow(p.accent_2, 0., 0., 0., 1., true)]))
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .items_center()
+                    .text_size(px(16.))
+                    .when(chosen, |el| el.font_semibold())
+                    .child(swatch)
+                    .child(div().min_w_0().truncate().child(name)),
+            )
+            .on_click(move |_, window, cx| {
+                let look = Look { skin, ..Look::get(cx) };
+                look.apply(Some(window), cx);
+                if let Err(problem) = look.save(&bridge::data_dir()) {
+                    toast::fail(t!("Не удалось запомнить вид: {error}", error = problem), cx);
+                }
+            })
+    };
+    let rows = Skin::ALL
+        .chunks(2)
+        .enumerate()
+        .map(|(row, pair)| h_flex().gap_1().children(pair.iter().enumerate().map(|(i, skin)| option(row * 2 + i, *skin))));
+    ui::field(
+        t!("Оформление"),
+        v_flex().gap_1().children(rows),
+        Some(t!("Цвета и шрифт меняются сразу. Тему, светлую или тёмную, выбирают только для Ombor: у остальных она своя.")),
+        cx,
+    )
 }
 
 /// «Тема»: светлая, тёмная или как в системе (themeField в app.js). Выбор хранится в screen.json.

@@ -6,7 +6,7 @@ use crate::language::{LanguagePick, Place};
 use crate::look::{self, Glass};
 use crate::{server, toast, ui};
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, StyledExt as _,
+    ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -198,11 +198,11 @@ impl Render for LoginView {
                     .child(
                         title_lines(&title, name)
                             .into_iter()
-                            .fold(v_flex().px_6().text_size(px(23.)).line_height(px(25.)).font_semibold(), |el, line| {
+                            .fold(look::display(v_flex().px_6().text_size(px(23.)).line_height(px(25.)), cx), |el, line| {
                                 el.child(line)
                             }),
                     )
-                    .child(look::glass(v_flex().p_6(), Glass::Thick, px(20.), cx).child(form)),
+                    .child(look::glass(v_flex().p_6(), Glass::Thick, look::colors(cx).radius_panel, cx).child(form)),
             )
             .child(div().absolute().top(px(16.)).right(px(16.)).child(self.language.clone()))
     }

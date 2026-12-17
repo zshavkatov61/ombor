@@ -519,5 +519,16 @@
   "Компьютер перенесли в «{new}», но в «{old}» на нём остались открытая смена или неотправленные чеки и приходы. Верните его в «{old}», войдите, закройте смену и дождитесь отправки": "This computer was moved to “{new}”, but it still has an open shift or unsent receipts and goods receipts of “{old}”. Move it back to “{old}”, log in, close the shift and wait until everything is sent",
   "Номер компьютера": "Computer number",
   "скопировать": "copy",
-  "Номер скопирован": "Number copied"
+  "Номер скопирован": "Number copied",
+  "Оформление": "Style",
+  "Бумага": "Paper",
+  "Графит": "Graphite",
+  "Сумерки": "Dusk",
+  "Полночь": "Midnight",
+  "Мята": "Mint",
+  "Риштан": "Rishtan",
+  "Короб": "Box",
+  "Лёд": "Ice",
+  "Деловая": "Business",
+  "Цвета и шрифт меняются сразу. Тему, светлую или тёмную, выбирают только для Ombor: у остальных она своя.": "Colours and font change at once. Light or dark is chosen only for Ombor: the other styles have their own."
 }
