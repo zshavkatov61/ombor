@@ -1,18 +1,19 @@
-//! Настройки (drawSettings в app.js): чековый принтер и проверка печати, сведения о кассе,
-//! выход и смена сервера, «Экран»: тема и переключатель «Стекло и анимации».
+//! Настройки (drawSettings в app.js): три панели — «Экран» (язык, тема, стекло), «Чековый принтер»
+//! (у кассы магазина) и «Касса» (кто и где работает, сведения для поддержки, смена сервера, выход).
+//! В широком окне три колонки, уже 1180 — две: «Экран» и «Касса» одна под другой, принтер рядом.
+//! У склада две колонки без принтера. Принтер сохраняется сам после каждого изменения, адрес и свой
+//! номер кодовой страницы — когда из поля ушли или нажали Enter; кнопки «Сохранить» нет.
 
-use crate::bridge::{self, Status};
+use crate::bridge::{self, Queue, Status};
 use crate::language::{LanguagePick, Place};
 use crate::look::{self, Glass, Look, ThemeChoice};
 use crate::{server, shell, toast, ui};
 use gpui_kit::component::{
     Disableable as _, IndexPath, StyledExt as _,
-    button::{Button, ButtonVariants as _},
-    checkbox::Checkbox,
+    button::Button,
     h_flex,
     input::{Input, InputEvent, InputState},
     select::{Select, SelectEvent, SelectItem, SelectState},
-    switch::Switch,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -20,6 +21,7 @@ use gpui_kit::*;
 use kassa::i18n::{self, Locale};
 use kassa::printer::Settings;
 use kassa::{msg, t};
+use std::time::Duration;
 
 // Подписи вариантов — ключи перевода: в списках они на языке кассы (i18n::t).
 const KINDS: [(&str, &str); 4] = [
@@ -45,7 +47,12 @@ const CODEPAGES: [(Option<u8>, &str); 4] = [
 /// Ключ перевода: на экран — i18n::t(CODEPAGE_PROBLEM).
 const CODEPAGE_PROBLEM: &str = msg!("Номер кодовой страницы: целое число от 0 до 255");
 
-/// Готовый номер из списка; None — «Другой номер…»: незнакомый номер открывается в поле рядом.
+/// Окно уже этого — две колонки вместо трёх (как @media в style.css).
+const NARROW: f32 = 1180.;
+/// Сколько видно «Сохранено» после сохранения.
+const SAVED_FOR: Duration = Duration::from_millis(2500);
+
+/// Готовый номер из списка; None — «Другой номер…»: незнакомый номер открывается в поле под списком.
 pub fn codepage_preset(codepage: u8) -> Option<u8> {
     CODEPAGES.iter().any(|(n, _)| *n == Some(codepage)).then_some(codepage)
 }
@@ -97,10 +104,20 @@ fn select<T: Clone + PartialEq + 'static>(
     Select::new(state).id(id).accessibility_label(label).h(px(40.)).bg(p.field).border_color(p.field_border)
 }
 
+/// Настройки как строка: так проще сравнить, сохранены ли они уже (в core у Settings нет PartialEq).
+fn same(a: &Settings, b: &Settings) -> bool {
+    serde_json::to_value(a).ok() == serde_json::to_value(b).ok()
+}
+
 pub struct SettingsView {
     /// Принтер ещё не прочитан из кассы.
     loaded: bool,
+    /// Что сейчас в форме (вид подключения, принтер или порт, скорость, ширина, галочки); адрес и
+    /// кодовая страница — в своих полях, read() собирает всё вместе.
     settings: Settings,
+    /// Что уже сохранено в кассе: то же самое второй раз не сохраняется (Enter и уход из поля).
+    /// None — неизвестно (сохранение не удалось), следующее изменение сохранится.
+    saved: Option<Settings>,
     windows: Vec<String>,
     serial: Vec<String>,
     address: Entity<InputState>,
@@ -112,11 +129,16 @@ pub struct SettingsView {
     codepage: Choice<Option<u8>>,
     /// Свой номер кодовой страницы («Другой номер…»).
     number: Entity<InputState>,
-    number_bad: bool,
-    saving: bool,
+    /// Свой номер не от 0 до 255: ключ ошибки под полями, поле красное, ничего не сохраняется.
+    number_problem: Option<&'static str>,
+    /// Сохранения принтера строго по очереди.
+    queue: Queue,
+    /// «Сохранено» в заголовке принтера; номер сохранения гасит надпись только у последнего.
+    saved_shown: bool,
+    saves: u64,
     testing: bool,
     leaving: bool,
-    /// «Язык» в разделе «Экран».
+    /// «Язык» в панели «Экран».
     language: Entity<LanguagePick>,
     /// На каком языке подписи вариантов в списках: язык сменили — подписи заново.
     labels: Locale,
@@ -131,59 +153,74 @@ impl SettingsView {
         let width = cx.new(|cx| SelectState::new(items(&WIDTHS), Some(IndexPath::new(0)), window, cx));
         let codepage = cx.new(|cx| SelectState::new(items(&CODEPAGES), Some(IndexPath::new(0)), window, cx));
         let number = cx.new(|cx| InputState::new(window, cx).validate(|text, _| text.chars().count() <= 3));
+        let address = cx.new(|cx| InputState::new(window, cx).placeholder("192.168.1.50"));
         let subs = vec![
             cx.subscribe_in(&kind, window, |this, _, event: &SelectEvent<Vec<Item<&'static str>>>, window, cx| {
                 if let SelectEvent::Confirm(Some(kind)) = event {
                     this.set_kind(kind, window, cx);
                 }
             }),
-            cx.subscribe_in(&target, window, |this, _, event: &SelectEvent<Vec<Item<String>>>, _, cx| {
+            cx.subscribe_in(&target, window, |this, _, event: &SelectEvent<Vec<Item<String>>>, window, cx| {
                 if let SelectEvent::Confirm(Some(target)) = event {
                     this.settings.target = target.clone();
-                    cx.notify();
+                    this.commit(window, cx);
                 }
             }),
-            cx.subscribe_in(&baud, window, |this, _, event: &SelectEvent<Vec<Item<u32>>>, _, cx| {
+            cx.subscribe_in(&baud, window, |this, _, event: &SelectEvent<Vec<Item<u32>>>, window, cx| {
                 if let SelectEvent::Confirm(Some(baud)) = event {
                     this.settings.baud = *baud;
-                    cx.notify();
+                    this.commit(window, cx);
                 }
             }),
-            cx.subscribe_in(&width, window, |this, _, event: &SelectEvent<Vec<Item<usize>>>, _, cx| {
+            cx.subscribe_in(&width, window, |this, _, event: &SelectEvent<Vec<Item<usize>>>, window, cx| {
                 if let SelectEvent::Confirm(Some(width)) = event {
                     this.settings.width = *width;
-                    cx.notify();
+                    this.commit(window, cx);
                 }
             }),
             cx.subscribe_in(&codepage, window, |this, _, event: &SelectEvent<Vec<Item<Option<u8>>>>, window, cx| {
-                this.number_bad = false;
-                if let SelectEvent::Confirm(Some(None)) = event {
-                    // «Другой номер…»: поле рядом, курсор в нём (как number.focus() в app.js).
-                    this.number.update(cx, |field, cx| field.focus(window, cx));
+                match event {
+                    // «Другой номер…»: поле под списком, курсор в нём; сохранится, когда номер введут.
+                    SelectEvent::Confirm(Some(None)) => {
+                        this.number_problem = None;
+                        this.number.update(cx, |field, cx| field.focus(window, cx));
+                        cx.notify();
+                    }
+                    SelectEvent::Confirm(Some(Some(_))) => this.commit(window, cx),
+                    _ => {}
                 }
-                cx.notify();
             }),
-            cx.subscribe_in(&number, window, |this, _, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) && this.number_bad {
-                    this.number_bad = false;
+            cx.subscribe_in(&number, window, |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change if this.number_problem.is_some() => {
+                    this.number_problem = None;
                     cx.notify();
+                }
+                InputEvent::Blur | InputEvent::PressEnter { .. } => this.commit(window, cx),
+                _ => {}
+            }),
+            cx.subscribe_in(&address, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    this.commit(window, cx);
                 }
             }),
         ];
         Self {
             loaded: false,
             settings: Settings::default(),
+            saved: None,
             windows: Vec::new(),
             serial: Vec::new(),
-            address: cx.new(|cx| InputState::new(window, cx).placeholder("192.168.1.50")),
+            address,
             kind,
             target,
             baud,
             width,
             codepage,
             number,
-            number_bad: false,
-            saving: false,
+            number_problem: None,
+            queue: Queue::new("printer", cx),
+            saved_shown: false,
+            saves: 0,
             testing: false,
             leaving: false,
             language: cx.new(|cx| LanguagePick::new(Place::Field, window, cx)),
@@ -214,12 +251,13 @@ impl SettingsView {
         again(&self.codepage, &CODEPAGES, window, cx);
     }
 
-    /// Вкладка открыта: настройки принтера читаются заново.
+    /// Вкладка открыта: настройки принтера читаются заново (в той же очереди, что сохранения: адрес,
+    /// сохранённый уходом с вкладки, уже записан).
     pub fn shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if Status::get(cx).warehouse() {
             return;
         }
-        bridge::run(
+        self.queue.clone().run(
             window,
             cx,
             |kassa| kassa.printer_settings(),
@@ -239,7 +277,8 @@ impl SettingsView {
                 this.windows = names("windows");
                 this.serial = names("serial");
                 this.settings = serde_json::from_value(answer["settings"].clone()).unwrap_or_default();
-                this.number_bad = false;
+                this.saved = Some(this.settings.clone());
+                this.number_problem = None;
                 this.show_settings(window, cx);
                 this.loaded = true;
                 cx.notify();
@@ -263,7 +302,8 @@ impl SettingsView {
     }
 
     /// Принтеры Windows или COM-порты для выбранного вида подключения; сохранённый, если его сейчас
-    /// не видно, остаётся в списке (names() в app.js).
+    /// не видно, остаётся в списке (names() в app.js). Список в app.js (select) всегда что-то
+    /// выбирает, поэтому без выбранного берётся первый.
     fn fill_targets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let s = &self.settings;
         let mut names: Vec<String> = match s.kind.as_str() {
@@ -274,7 +314,12 @@ impl SettingsView {
         if !s.target.is_empty() && !names.contains(&s.target) && matches!(s.kind.as_str(), "windows" | "serial") {
             names.push(s.target.clone());
         }
-        let target = s.target.clone();
+        if s.target.is_empty()
+            && let Some(first) = names.first()
+        {
+            self.settings.target = first.clone();
+        }
+        let target = self.settings.target.clone();
         let list: Vec<Item<String>> = names.into_iter().map(|name| Item { title: name.clone().into(), value: name }).collect();
         self.target.update(cx, |select, cx| {
             select.set_items(list, window, cx);
@@ -297,38 +342,22 @@ impl SettingsView {
         list.len() + usize::from(!s.target.is_empty() && !list.contains(&s.target))
     }
 
-    /// Что сейчас в форме (read() в app.js). None: свой номер кодовой страницы не от 0 до 255 —
-    /// поле подсвечено, курсор в нём, причина тостом.
-    fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Settings> {
+    /// Что сейчас в форме (read() в app.js). Ошибка: свой номер кодовой страницы не от 0 до 255.
+    fn read(&self, cx: &App) -> Result<Settings, &'static str> {
         let mut settings = self.settings.clone();
-        // Список в app.js (select) всегда что-то выбирает: без выбора берётся первый.
-        let first = |list: &[String]| list.first().cloned().unwrap_or_default();
         match settings.kind.as_str() {
             "network" => settings.target = self.address.read(cx).value().trim().to_string(),
-            "windows" if settings.target.is_empty() => settings.target = first(&self.windows),
-            "serial" if settings.target.is_empty() => settings.target = first(&self.serial),
             "windows" | "serial" => {}
             _ => settings.target.clear(),
         }
         if settings.kind != "serial" {
             settings.baud = 9600;
         }
-        let preset = self.codepage.read(cx).selected_value().copied().flatten();
-        settings.codepage = match preset {
+        settings.codepage = match self.codepage.read(cx).selected_value().copied().flatten() {
             Some(number) => number,
-            None => match parse_codepage(&self.number.read(cx).value()) {
-                Ok(number) => number,
-                Err(problem) => {
-                    self.number_bad = true;
-                    self.number.update(cx, |f, cx| f.focus(window, cx));
-                    cx.notify();
-                    toast::fail(i18n::t(problem), cx);
-                    return None;
-                }
-            },
+            None => parse_codepage(&self.number.read(cx).value())?,
         };
-        self.number_bad = false;
-        Some(settings)
+        Ok(settings)
     }
 
     fn set_kind(&mut self, kind: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -339,39 +368,74 @@ impl SettingsView {
             self.address.update(cx, |f, cx| f.set_value("", window, cx));
             self.fill_targets(window, cx);
         }
-        cx.notify();
+        self.commit(window, cx);
     }
 
-    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving {
+    /// Сохраняет то, что в форме, если оно изменилось. Свой номер не от 0 до 255 не сохраняется:
+    /// поле красное, причина под полями.
+    fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = match self.read(cx) {
+            Ok(settings) => settings,
+            Err(problem) => {
+                self.number_problem = Some(problem);
+                self.saved_shown = false;
+                return cx.notify();
+            }
+        };
+        self.number_problem = None;
+        cx.notify();
+        if self.saved.as_ref().is_some_and(|saved| same(saved, &settings)) {
             return;
         }
-        let Some(settings) = self.read(window, cx) else { return };
-        self.saving = true;
-        cx.notify();
-        bridge::run(
+        self.saved = Some(settings.clone());
+        self.queue.run(
             window,
             cx,
-            move |kassa| kassa.save_printer(&settings).map(|_| settings),
-            |this, result, _, cx| {
-                this.saving = false;
+            move |kassa| kassa.save_printer(&settings),
+            move |this, result, window, cx| {
                 match result {
-                    Ok(settings) => {
-                        this.settings = settings;
-                        toast::show(t!("Сохранено"), cx);
+                    Ok(()) => this.show_saved(window, cx),
+                    Err(problem) => {
+                        // Не сохранилось: следующее изменение сохранит всё заново.
+                        this.saved = None;
+                        toast::fail(problem, cx);
                     }
-                    Err(problem) => toast::fail(problem, cx),
                 }
                 cx.notify();
             },
         );
     }
 
+    /// «Сохранено» справа от заголовка принтера на 2,5 с.
+    fn show_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.saves += 1;
+        self.saved_shown = true;
+        let save = self.saves;
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(SAVED_FOR).await;
+            this.update(cx, |this, cx| {
+                if this.saves == save {
+                    this.saved_shown = false;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.testing {
             return;
         }
-        let Some(settings) = self.read(window, cx) else { return };
+        let settings = match self.read(cx) {
+            Ok(settings) => settings,
+            Err(problem) => {
+                self.number_problem = Some(problem);
+                self.number.update(cx, |f, cx| f.focus(window, cx));
+                return cx.notify();
+            }
+        };
         self.testing = true;
         cx.notify();
         bridge::run(
@@ -411,7 +475,8 @@ impl SettingsView {
         );
     }
 
-    fn printer_form(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// «Чековый принтер» (form.printer в app.js).
+    fn printer_card(&self, cx: &mut Context<Self>) -> Div {
         let this = cx.entity().downgrade();
         let p = *look::colors(cx);
         let s = &self.settings;
@@ -435,88 +500,221 @@ impl SettingsView {
                 .into_any_element(),
             ),
             "windows" => Some(ui::field(t!("Принтер"), target_select(t!("Принтер"), cx), None, cx).into_any_element()),
+            // Порт и скорость в одну строку: порт шире, скорость по подписи.
             "serial" => Some(
-                v_flex()
-                    .gap_4()
-                    .child(ui::field(t!("Порт"), target_select(t!("Порт"), cx), None, cx))
-                    .child(ui::field(t!("Скорость"), select(&self.baud, "printer-baud", t!("Скорость"), &p), None, cx))
+                h_flex()
+                    .gap_3()
+                    .items_start()
+                    .child(ui::field(t!("Порт"), target_select(t!("Порт"), cx), None, cx).flex_1().min_w_0())
+                    .child(
+                        ui::field(t!("Скорость"), select(&self.baud, "printer-baud", t!("Скорость"), &p), None, cx)
+                            .flex_none()
+                            .min_w(px(120.)),
+                    )
                     .into_any_element(),
             ),
             _ => None,
         };
+        let bad = self.number_problem.is_some();
         let number = look::input(Input::new(&self.number), cx)
             .id("printer-codepage-number")
             .aria_label(t!("Номер кодовой страницы"))
             .h(px(40.))
-            .when(self.number_bad, |field| field.border_color(p.error).bg(p.tint_error));
-        // Кодовая страница: готовые номера с названиями принтеров и «Другой номер…» с полем рядом.
-        let codepage = v_flex()
+            .when(bad, |field| field.border_color(p.error).bg(p.tint_error));
+        // Ширина ленты и кодовая страница в одну строку: ширина по подписи, кодовая страница — остальное;
+        // «Другой номер…» — поле под списком. Под строкой одна подсказка (или ошибка своего номера).
+        let paper = v_flex()
             .gap_1()
-            .child(div().font_medium().child(t!("Кодовая страница")))
             .child(
                 h_flex()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().child(select(&self.codepage, "printer-codepage", t!("Кодовая страница"), &p)))
-                    .when(other, |row| row.child(div().w(px(112.)).flex_none().child(number))),
+                    .gap_3()
+                    .items_start()
+                    .child(
+                        ui::field(t!("Ширина ленты"), select(&self.width, "printer-width", t!("Ширина ленты"), &p), None, cx)
+                            .flex_none()
+                            .min_w(px(104.)),
+                    )
+                    .child(
+                        ui::field(
+                            t!("Кодовая страница"),
+                            select(&self.codepage, "printer-codepage", t!("Кодовая страница"), &p).menu_width(px(320.)),
+                            None,
+                            cx,
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .when(other, |el| el.child(number)),
+                    ),
             )
-            .child(div().text_xs().text_color(p.muted).child(t!(
-                "Номер русской кодировки CP866 в принтере: если вместо букв печатаются знаки, выберите другой вариант и нажмите «Проверить печать»."
-            )))
-            .child(div().text_xs().text_color(p.muted).child(t!("Ў печатается, а Қ, Ғ, Ҳ в CP866 нет: на чеке они будут К, Г, Х.")));
-        let (auto, drawer) = (this.clone(), this);
-        look::glass(v_flex().w(px(468.)).gap_4().p_6(), Glass::Thick, px(20.), cx)
-            .child(ui::title(t!("Чековый принтер")))
-            .child(ui::field(t!("Подключение"), select(&self.kind, "printer-kind", t!("Подключение"), &p), None, cx))
-            .children(target)
-            .child(ui::field(t!("Ширина ленты"), select(&self.width, "printer-width", t!("Ширина ленты"), &p), None, cx))
-            .child(codepage)
-            .child(Checkbox::new("printer-auto").label(t!("Печатать чек сразу после продажи")).checked(s.auto).on_click(
-                move |checked: &bool, _, cx| {
-                    let checked = *checked;
-                    auto.update(cx, |view, cx| {
-                        view.settings.auto = checked;
-                        cx.notify();
+            .child(match self.number_problem {
+                Some(problem) => div().text_xs().text_color(p.error).child(i18n::t(problem)),
+                None => div()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(t!("Если вместо букв печатаются знаки, выберите другой номер и нажмите «Проверить печать».")),
+            })
+            .child(div().text_xs().text_color(p.muted).child(t!("Қ, Ғ, Ҳ печатаются как К, Г, Х.")));
+        let switch = |id: &'static str, label: String, on: bool, set: fn(&mut Settings, bool)| {
+            let this = this.clone();
+            ui::switch_row(
+                id,
+                label,
+                None,
+                on,
+                move |on, window, cx| {
+                    this.update(cx, |view, cx| {
+                        set(&mut view.settings, on);
+                        view.commit(window, cx);
                     })
                     .ok();
                 },
-            ))
-            .child(
-                Checkbox::new("printer-drawer")
-                    .label(t!("Открывать денежный ящик при оплате наличными"))
-                    .checked(s.drawer)
-                    .on_click(move |checked: &bool, _, cx| {
-                        let checked = *checked;
-                        drawer
-                            .update(cx, |view, cx| {
-                                view.settings.drawer = checked;
-                                cx.notify();
-                            })
-                            .ok();
-                    }),
+                cx,
             )
+        };
+        look::glass(v_flex().gap_4().p_6(), Glass::Thick, px(20.), cx)
             .child(
                 h_flex()
+                    .gap_3()
+                    .items_center()
+                    .justify_between()
+                    .child(ui::title(t!("Чековый принтер")))
+                    .when(self.saved_shown, |el| {
+                        el.child(div().flex_none().text_sm().text_color(p.success).child(t!("Сохранено")))
+                    }),
+            )
+            .child(ui::field(t!("Подключение"), select(&self.kind, "printer-kind", t!("Подключение"), &p), None, cx))
+            .children(target)
+            .child(paper)
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(switch("printer-auto", t!("Печатать чек сразу после продажи"), s.auto, |s, on| s.auto = on))
+                    .child(switch(
+                        "printer-drawer",
+                        t!("Открывать денежный ящик при оплате наличными"),
+                        s.drawer,
+                        |s, on| s.drawer = on,
+                    )),
+            )
+            .child(
+                h_flex().child(
+                    Button::new("printer-test")
+                        .h(px(40.))
+                        .px_4()
+                        .label(t!("Проверить печать"))
+                        .loading(self.testing)
+                        .disabled(self.testing)
+                        .on_click(cx.listener(|this, _, window, cx| this.test(window, cx))),
+                ),
+            )
+    }
+
+    /// «Касса» (у склада «Программа склада»): крупно — кто и где работает, мелко под чертой —
+    /// сведения для поддержки, справка о фискальной кассе, «Сменить сервер» и «Выйти».
+    fn kassa_card(&self, status: &Status, shop: bool, cx: &mut Context<Self>) -> Div {
+        let p = *look::colors(cx);
+        let who = |label: String, value: String, chip: Option<Div>| {
+            v_flex().child(div().text_sm().text_color(p.muted).child(label)).child(
+                h_flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x_2()
+                    .gap_y_1()
+                    .child(div().min_w_0().text_size(px(17.)).line_height(relative(1.35)).font_semibold().child(value))
+                    .children(chip),
+            )
+        };
+        let manager = status.manager.then(|| ui::tag(t!("Менеджер"), ui::Tint::Accent, cx).font_medium());
+        let facts = vec![
+            (t!("Сервер"), status.server.clone()),
+            (
+                t!("Последний обмен"),
+                if status.last_sync.is_empty() { t!("ещё не было") } else { crate::num::time(&status.last_sync) },
+            ),
+            (t!("Связь"), if status.channel == "ws" { "WebSocket".to_string() } else { t!("HTTP, запасной") }),
+            // Версия этой программы (её сравнивает обновление) и ядра kassa/core.
+            (t!("Версия"), t!("{version} (ядро {core})", version = crate::updater::VERSION, core = status.version)),
+        ];
+        look::glass(v_flex().gap_4().p_6(), Glass::Thick, px(20.), cx)
+            .child(ui::title(if shop { t!("Касса") } else { t!("Программа склада") }))
+            .child(
+                v_flex()
+                    .gap_3()
+                    .child(who(if shop { t!("Магазин") } else { t!("Склад") }, status.store.clone(), None))
+                    .child(who(if shop { t!("Касса") } else { t!("Компьютер") }, status.device.clone(), None))
+                    .child(who(if shop { t!("Кассир") } else { t!("Сотрудник") }, status.cashier.clone(), manager)),
+            )
+            .child(v_flex().pt_3().gap(px(2.)).border_t_1().border_color(p.hairline).text_sm().children(facts.into_iter().map(
+                |(name, value)| {
+                    h_flex()
+                        .gap_4()
+                        .items_start()
+                        .line_height(relative(1.4))
+                        .child(div().w(px(136.)).flex_none().text_color(p.muted).child(name))
+                        .child(div().flex_1().min_w_0().text_color(p.ink_2).child(value))
+                },
+            )))
+            .when(shop, |el| {
+                el.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .rounded(px(12.))
+                        .bg(p.tag)
+                        .text_sm()
+                        .text_color(p.muted)
+                        .child(t!("Фискальная касса не подключена, поэтому чеки печатаются с пометкой «нефискальный».")),
+                )
+            })
+            .child(
+                h_flex()
+                    .flex_wrap()
                     .gap_2()
+                    .justify_between()
                     .child(
-                        Button::new("printer-save")
+                        Button::new("change-server")
                             .h(px(40.))
                             .px_4()
-                            .primary()
-                            .label(t!("Сохранить"))
-                            .loading(self.saving)
-                            .disabled(self.saving)
-                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                            .label(t!("Сменить сервер"))
+                            .on_click(|_, window, cx| server::ask(String::new(), window, cx)),
                     )
+                    // «Выйти» — тихая кнопка с красной подписью.
                     .child(
-                        Button::new("printer-test")
+                        Button::new("logout")
                             .h(px(40.))
                             .px_4()
-                            .label(t!("Проверить печать"))
-                            .loading(self.testing)
-                            .disabled(self.testing)
-                            .on_click(cx.listener(|this, _, window, cx| this.test(window, cx))),
+                            .text_color(p.error)
+                            .label(t!("Выйти"))
+                            .loading(self.leaving)
+                            .disabled(self.leaving)
+                            .on_click(cx.listener(|this, _, window, cx| this.log_out(window, cx))),
                     ),
             )
+    }
+
+    /// «Экран»: язык, тема и стекло. Хранится на этом компьютере (screen.json, язык — в кассе) и
+    /// меняется сразу.
+    fn screen_card(&self, cx: &mut Context<Self>) -> Div {
+        let look = Look::get(cx);
+        look::glass(v_flex().gap_4().p_6(), Glass::Thick, px(20.), cx)
+            .child(ui::title(t!("Экран")))
+            .child(self.language.clone())
+            .child(theme_field(cx))
+            // Выключенное стекло — простой вид, всё появляется сразу.
+            .child(ui::switch_row(
+                "look",
+                t!("Стекло и анимации"),
+                Some(t!("Если компьютер тормозит, выключите.")),
+                look.glass && look.motion,
+                |on, window, cx| {
+                    let look = Look { glass: on, motion: on, ..Look::get(cx) };
+                    look.apply(Some(window), cx);
+                    if let Err(problem) = look.save(&bridge::data_dir()) {
+                        toast::fail(t!("Не удалось запомнить вид: {error}", error = problem), cx);
+                    }
+                },
+                cx,
+            ))
     }
 }
 
@@ -525,7 +723,7 @@ fn theme_field(cx: &App) -> Div {
     let current = Look::get(cx).theme;
     ui::field(
         t!("Тема"),
-        ui::choice(
+        ui::choice_fit(
             "theme",
             ThemeChoice::ALL.iter().map(|(choice, label)| (*choice, i18n::t(label))).collect(),
             current,
@@ -538,7 +736,7 @@ fn theme_field(cx: &App) -> Div {
             },
             cx,
         ),
-        Some(t!("«Как в системе» — тема меняется вместе с Windows.")),
+        Some(t!("«Как в системе» — как настроен компьютер.")),
         cx,
     )
 }
@@ -550,66 +748,32 @@ impl Render for SettingsView {
         }
         let status = Status::get(cx).clone();
         let shop = !status.warehouse();
-        let look = Look::get(cx);
-        let on = look.glass && look.motion;
-        let printer = (shop && self.loaded).then(|| self.printer_form(cx).into_any_element());
-        let facts = vec![
-            (if shop { t!("Магазин") } else { t!("Склад") }, status.store.clone()),
-            (if shop { t!("Касса") } else { t!("Компьютер") }, status.device.clone()),
-            (if shop { t!("Кассир") } else { t!("Сотрудник") }, status.cashier.clone()),
-            (t!("Менеджер"), if status.manager { t!("да") } else { t!("нет") }),
-            (t!("Сервер"), status.server.clone()),
-            (t!("Обмен"), if status.last_sync.is_empty() { t!("ещё не было") } else { crate::num::time(&status.last_sync) }),
-            (t!("Канал"), if status.channel == "ws" { "WebSocket".to_string() } else { t!("HTTP, запасной") }),
-            // Версия этой программы (её сравнивает обновление) и ядра kassa/core.
-            (t!("Версия"), t!("{version} (ядро {core})", version = crate::updater::VERSION, core = status.version)),
-        ];
-        let kassa = look::glass(v_flex().w(px(468.)).gap_4().p_6(), Glass::Thick, px(20.), cx)
-            .child(ui::title(if shop { t!("Касса") } else { t!("Программа склада") }))
-            .child(ui::facts_column(facts, 105., cx))
-            .when(shop, |el| el.child(ui::muted(t!("Фискальная касса не подключена, поэтому чеки печатаются с пометкой «нефискальный»."), cx)))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("logout").h(px(40.)).px_4()
-                            .label(t!("Выйти"))
-                            .loading(self.leaving)
-                            .disabled(self.leaving)
-                            .on_click(cx.listener(|this, _, window, cx| this.log_out(window, cx))),
-                    )
-                    .child(Button::new("change-server").h(px(40.)).px_4().label(t!("Сменить сервер")).on_click(|_, window, cx| server::ask(String::new(), window, cx))),
-            )
-            // Хранится на этом компьютере. Выключенное стекло — простой вид, всё появляется сразу.
-            .child(div().pt_2().child(ui::title(t!("Экран"))))
-            .child(self.language.clone())
-            .child(theme_field(cx))
-            .child(Switch::new("look").label(t!("Стекло и анимации")).checked(on).on_click(|checked: &bool, window, cx| {
-                let on = *checked;
-                let look = Look { glass: on, motion: on, ..Look::get(cx) };
-                look.apply(Some(window), cx);
-                if let Err(problem) = look.save(&bridge::data_dir()) {
-                    toast::fail(t!("Не удалось запомнить вид: {error}", error = problem), cx);
-                }
-            }))
-            .child(ui::muted(
-                t!(
-                    "Полупрозрачные панели и плавные движения. Если компьютер тормозит, выключите: панели станут непрозрачными, всё будет появляться сразу."
-                ),
-                cx,
-            ));
-        div()
-            .id("settings")
-            .size_full()
-            .overflow_y_scroll()
-            .child(h_flex().p(px(12.)).gap(px(24.)).items_start().flex_wrap().children(printer).child(kassa))
+        let narrow = f32::from(window.viewport_size().width) < NARROW;
+        let screen = self.screen_card(cx);
+        let kassa = self.kassa_card(&status, shop, cx);
+        let column = || v_flex().flex_1().min_w_0().gap(px(12.));
+        let row = h_flex().p(px(12.)).gap(px(12.)).items_start();
+        let body = if !shop {
+            row.max_w(px(1240.)).child(column().child(screen)).child(column().child(kassa))
+        } else {
+            // Принтер читается из кассы при открытии вкладки; до ответа его колонка пустая.
+            let printer = self.loaded.then(|| self.printer_card(cx));
+            if narrow {
+                row.child(column().child(screen).child(kassa)).child(column().children(printer))
+            } else {
+                row.child(column().child(screen)).child(column().children(printer)).child(column().child(kassa))
+            }
+        };
+        // Строки плотнее, как body в style.css (1.4): три панели помещаются в 1240×715 без прокрутки.
+        div().id("settings").size_full().overflow_y_scroll().line_height(relative(1.4)).child(body)
     }
 }
 
 #[cfg(test)]
 mod tests {
     // Не `use super::*`: вместе с gpui_kit::* пришёл бы его макрос `test` вместо обычного #[test].
-    use super::{CODEPAGE_PROBLEM, codepage_preset, parse_codepage};
+    use super::{CODEPAGE_PROBLEM, codepage_preset, parse_codepage, same};
+    use kassa::printer::Settings;
 
     #[test]
     fn known_codepages_open_as_presets_and_others_as_a_number() {
@@ -629,5 +793,13 @@ mod tests {
         for bad in ["", "  ", "256", "-1", "1,5", "1.5", "abc", "17a"] {
             assert_eq!(parse_codepage(bad), Err(CODEPAGE_PROBLEM), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn unchanged_printer_settings_are_not_saved_again() {
+        let saved = Settings::default();
+        assert!(same(&saved, &saved.clone()));
+        assert!(!same(&saved, &Settings { drawer: true, ..saved.clone() }));
+        assert!(!same(&saved, &Settings { codepage: 46, ..saved.clone() }));
     }
 }

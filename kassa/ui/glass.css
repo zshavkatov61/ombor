@@ -231,7 +231,6 @@
 .glass .split > section + section { border-inline-start: 0; }
 .glass :where(#screen, .screen-ghost) > :is(.page, .blank) { margin: 12px; }
 .glass :where(#screen, .screen-ghost) > .page { height: calc(100% - 24px); }
-.glass .settings { grid-template-columns: repeat(2, minmax(0, 468px)); gap: 24px; padding: 12px; align-items: start; }
 .glass .settings > * { padding: var(--space-lg); }
 .glass .center { grid-template-columns: minmax(0, 428px); }
 .glass .center > form { padding: var(--space-lg); }
@@ -271,6 +270,9 @@
 .glass .tag { background: var(--tag-bg); }
 .glass .tag.requested { background: var(--tint-warn); } .glass .tag.shipped { background: var(--tint-accent); }
 .glass .tag.received { background: var(--tint-success); } .glass :is(.tag.rejected, .tag.error) { background: var(--tint-error); }
+.glass .tag.chip { background: var(--tint-accent); }
+.glass .facts.tech { border-top-color: var(--hairline); }
+.glass .callout { background: var(--tag-bg); border-radius: 12px; }
 
 /* Свет нажатия: пятно из точки нажатия гаснет после отпускания (glass.js, --glow).
    Оно над заливкой кнопки, но под надписью: надпись читается и во время нажатия. */
@@ -377,6 +379,7 @@
 .glass[data-glass="plain"] .top .link-state.off { background-color: var(--tint-warn); }
 .glass[data-glass="plain"] .top .link-state.bad { background-color: var(--tint-error); }
 .glass[data-glass="plain"] .top .link-state.busy .dot { animation: none; }
+.glass[data-glass="plain"] .saved { transition: none; }
 .glass[data-glass="plain"] .top :is(.who, .btn):hover { background-color: var(--btn-hover); }
 .glass[data-glass="plain"] :where(#toast).error { background-color: var(--toast-error-bg); color: #fff; }
 .glass[data-glass="plain"] :is(.tab-knob, .tab-lens) { display: none; }

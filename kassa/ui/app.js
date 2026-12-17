@@ -1490,37 +1490,39 @@ const CODEPAGES = () => [
   [59, t("59 — китайские POS-58 и POS-80")],
 ];
 
-/** Кодовая страница: готовые номера и «Другой номер…» с полем для своего. */
+/** Кодовая страница: готовые номера и «Другой номер…», поле для своего номера под списком. */
 function codepageField(current) {
   const known = CODEPAGES().some(([n]) => n === current);
   const number = h("input", { type: "number", name: "codepage_number", min: 0, max: 255, step: 1, inputmode: "numeric", value: String(current), "aria-label": t("Номер кодовой страницы"), hidden: known, disabled: known });
   const preset = h("select", { name: "codepage", "aria-label": t("Кодовая страница"), onchange: () => {
     const other = preset.value === "other";
-    // Скрытое поле не проверяется формой: иначе «Сохранить» молча не срабатывал бы.
+    // Скрытое поле не уходит в форму; свой номер сохраняется, когда его ввели (уход из поля, Enter).
     number.hidden = number.disabled = !other;
     number.removeAttribute("aria-invalid");
     if (other) { number.focus(); number.select(); }
   } },
     CODEPAGES().map(([n, label]) => h("option", { value: String(n), selected: n === current }, label)),
     h("option", { value: "other", selected: !known }, t("Другой номер…")));
-  /** Выбранный номер; ошибка, если свой номер не от 0 до 255. */
+  /** Выбранный номер; ошибка, если свой номер не от 0 до 255 (поле красное). */
   const value = () => {
     if (preset.value !== "other") return Number(preset.value);
     const n = Number(number.value.trim());
     if (!number.value.trim() || !Number.isInteger(n) || n < 0 || n > 255) {
       number.setAttribute("aria-invalid", "true");
-      number.focus();
       throw t("Номер кодовой страницы: целое число от 0 до 255");
     }
     number.removeAttribute("aria-invalid");
     return n;
   };
-  const field = h("div", { class: "field" },
-    h("span", {}, t("Кодовая страница")),
-    h("div", { class: "codepage" }, preset, number),
-    h("small", {}, t("Номер русской кодировки CP866 в принтере: если вместо букв печатаются знаки, выберите другой вариант и нажмите «Проверить печать».")),
-    h("small", {}, t("Ў печатается, а Қ, Ғ, Ҳ в CP866 нет: на чеке они будут К, Г, Х.")));
-  return { field, value };
+  const field = h("div", { class: "field" }, h("span", {}, t("Кодовая страница")), preset, number);
+  return { field, value, number };
+}
+
+/** Строка с переключателем: подпись и пояснение слева, переключатель справа. */
+function switchRow(label, hint, attrs) {
+  return h("label", { class: "switch-row" },
+    h("span", { class: "switch-text" }, h("span", {}, label), hint ? h("small", {}, hint) : null),
+    h("input", { type: "checkbox", role: "switch", ...attrs }));
 }
 
 /** «Тема»: светлая, тёмная или как в системе (theme.js). */
@@ -1532,14 +1534,30 @@ function themeField() {
   } }, label);
   return h("div", { class: "field" },
     h("span", { id: "theme-label" }, t("Тема")),
-    h("div", { class: "choice", role: "group", "aria-labelledby": "theme-label" }, choice(t("Светлая"), "light"), choice(t("Тёмная"), "dark"), choice(t("Как в системе"), "system")),
-    h("small", {}, t("«Как в системе» — тема меняется вместе с Windows.")));
+    h("div", { class: "choice fit", role: "group", "aria-labelledby": "theme-label" }, choice(t("Светлая"), "light"), choice(t("Тёмная"), "dark"), choice(t("Как в системе"), "system")),
+    h("small", {}, t("«Как в системе» — как настроен компьютер.")));
 }
 
-async function drawSettings() {
+/** «Экран»: язык, тема, стекло. Хранится на этом компьютере и меняется сразу. */
+function screenCard() {
+  return h("section", { class: "form" },
+    h("h2", {}, t("Экран")),
+    languageField(),
+    themeField(),
+    // Выключенное стекло — простой вид, всё появляется сразу.
+    switchRow(t("Стекло и анимации"),
+      glass.calm() ? t("Система просит меньше движения: стекло без анимаций.") : t("Если компьютер тормозит, выключите."),
+      { checked: glass.enabled(), onchange: (e) => glass.enable(e.target.checked) }));
+}
+
+/**
+ * «Чековый принтер». Кнопки «Сохранить» нет: настройки сохраняются сами после каждого изменения,
+ * адрес принтера и свой номер кодовой страницы — когда из поля ушли или нажали Enter. Свой номер
+ * не от 0 до 255 не сохраняется: ошибка видна под полями.
+ */
+async function printerCard() {
   const { settings, available } = await invoke("printer_settings");
-  if (tab !== "settings") return;
-  const target = h("div");
+  const target = h("div", { class: "form" });
   const codepage = codepageField(settings.codepage);
   const read = () => {
     const data = new FormData(form);
@@ -1547,40 +1565,104 @@ async function drawSettings() {
   };
   const option = (value, label, current) => h("option", { value: String(value), selected: String(value) === String(current) }, label);
   const names = (list) => [...new Set([...list, settings.target].filter(Boolean))].map((n) => option(n, n, settings.target));
-  const drawTarget = (kind) => target.replaceChildren(
-    ...(kind === "network" ? [h("label", { class: "field" }, h("span", {}, t("Адрес принтера")), h("input", { name: "target", value: settings.target, placeholder: "192.168.1.50" }))]
-      : kind === "windows" ? [h("label", { class: "field" }, h("span", {}, t("Принтер")), h("select", { name: "target" }, names(available.windows)))]
-      : kind === "serial" ? [h("label", { class: "field" }, h("span", {}, t("Порт")), h("select", { name: "target" }, names(available.serial))), h("label", { class: "field" }, h("span", {}, t("Скорость")), h("select", { name: "baud" }, [9600, 19200, 38400, 115200].map((b) => option(b, b, settings.baud))))]
-      : []));
-  const test = h("button", { class: "btn", type: "button", onclick: () => busy(test, () => invoke("test_print", { settings: read() }).then(() => toast(t("Отправлено на принтер. Если буквы на листке ровные, номер подходит")))) }, t("Проверить печать"));
-  const save = h("button", { class: "btn primary", type: "submit" }, t("Сохранить"));
-  const form = h("form", { class: "form", onsubmit: (e) => { e.preventDefault(); busy(save, () => invoke("save_printer", { settings: read() }).then(() => toast(t("Сохранено")))); } },
-    h("h2", {}, t("Чековый принтер")),
+  const drawTarget = (kind) => {
+    target.hidden = !["network", "windows", "serial"].includes(kind);
+    target.replaceChildren(
+      ...(kind === "network" ? [h("label", { class: "field" }, h("span", {}, t("Адрес принтера")), h("input", { name: "target", value: settings.target, placeholder: "192.168.1.50" }))]
+        : kind === "windows" ? [h("label", { class: "field" }, h("span", {}, t("Принтер")), h("select", { name: "target" }, names(available.windows)))]
+        : kind === "serial" ? [h("div", { class: "pair tail" }, h("label", { class: "field" }, h("span", {}, t("Порт")), h("select", { name: "target" }, names(available.serial))), h("label", { class: "field" }, h("span", {}, t("Скорость")), h("select", { name: "baud" }, [9600, 19200, 38400, 115200].map((b) => option(b, b, settings.baud)))))]
+        : []));
+  };
+  const status = h("span", { class: "saved", role: "status" });
+  const problem = h("small", { class: "problem", role: "alert", hidden: true });
+  const hint = h("small", {}, t("Если вместо букв печатаются знаки, выберите другой номер и нажмите «Проверить печать»."));
+  const showProblem = (text) => {
+    problem.textContent = text;
+    problem.hidden = !text;
+    hint.hidden = !!text;
+    if (text) status.classList.remove("on");
+  };
+  // Сохранения идут по очереди; то же самое второй раз не сохраняется (Enter и уход из поля).
+  let last = null, queue = Promise.resolve(), timer;
+  const save = () => {
+    let next;
+    try {
+      next = read();
+    } catch (error) {
+      return showProblem(String(error));
+    }
+    showProblem("");
+    const text = JSON.stringify(next);
+    if (text === last) return;
+    last = text;
+    queue = queue.then(() => invoke("save_printer", { settings: next })).then(() => {
+      status.textContent = t("Сохранено");
+      status.classList.add("on");
+      clearTimeout(timer);
+      timer = setTimeout(() => status.classList.remove("on"), 2500);
+    }, (error) => {
+      last = null;
+      fail(error);
+    });
+  };
+  const test = h("button", { class: "btn", type: "button", onclick: () => {
+    let next;
+    try {
+      next = read();
+    } catch (error) {
+      showProblem(String(error));
+      return codepage.number.focus();
+    }
+    busy(test, () => invoke("test_print", { settings: next }).then(() => toast(t("Отправлено на принтер. Если буквы на листке ровные, номер подходит"))));
+  } }, t("Проверить печать"));
+  const form = h("form", { class: "form printer", onsubmit: (e) => { e.preventDefault(); save(); }, onchange: save, onkeydown: (e) => {
+    if (e.key === "Enter" && e.target.tagName === "INPUT") { e.preventDefault(); save(); }
+  } },
+    h("div", { class: "card-head" }, h("h2", {}, t("Чековый принтер")), status),
     h("label", { class: "field" }, h("span", {}, t("Подключение")), h("select", { name: "kind", onchange: (e) => { settings.target = ""; drawTarget(e.target.value); } },
       option("none", t("Без принтера"), settings.kind), option("windows", t("Принтер Windows (USB)"), settings.kind), option("network", t("По сети"), settings.kind), option("serial", t("COM-порт"), settings.kind))),
     target,
-    h("label", { class: "field" }, h("span", {}, t("Ширина ленты")), h("select", { name: "width" }, option(48, t("80 мм"), settings.width), option(32, t("58 мм"), settings.width))),
-    codepage.field,
-    h("label", { class: "check" }, h("input", { type: "checkbox", name: "auto", checked: settings.auto }), t("Печатать чек сразу после продажи")),
-    h("label", { class: "check" }, h("input", { type: "checkbox", name: "drawer", checked: settings.drawer }), t("Открывать денежный ящик при оплате наличными")),
-    h("div", { class: "row" }, save, test));
-  const exit = h("button", { class: "btn", type: "button", onclick: () => busy(exit, logOut) }, t("Выйти"));
-  const change = h("button", { class: "btn", type: "button", onclick: () => busy(change, askServer) }, t("Сменить сервер"));
-  const shop = !isWarehouse();
-  screen.replaceChildren(h("div", { class: "settings" }, shop ? form : null, h("div", { class: "form" },
-    h("h2", {}, shop ? t("Касса") : t("Программа склада")),
-    h("dl", { class: "facts" }, h("dt", {}, shop ? t("Магазин") : t("Склад")), h("dd", {}, state.store), h("dt", {}, shop ? t("Касса") : t("Компьютер")), h("dd", {}, state.device), h("dt", {}, shop ? t("Кассир") : t("Сотрудник")), h("dd", {}, state.cashier), h("dt", {}, t("Менеджер")), h("dd", {}, state.manager ? t("да") : t("нет")), h("dt", {}, t("Сервер")), h("dd", {}, state.server), h("dt", {}, t("Обмен")), h("dd", {}, state.last_sync ? time(state.last_sync) : t("ещё не было")), h("dt", {}, t("Канал")), h("dd", {}, state.channel === "ws" ? "WebSocket" : t("HTTP, запасной")), h("dt", {}, t("Версия")), h("dd", {}, state.version)),
-    shop ? h("p", { class: "muted" }, t("Фискальная касса не подключена, поэтому чеки печатаются с пометкой «нефискальный».")) : null,
-    h("div", { class: "row" }, exit, change),
-    // Хранится на этом компьютере. Выключенное стекло — простой вид, всё появляется сразу.
-    h("h2", {}, t("Экран")),
-    languageField(),
-    themeField(),
-    h("label", { class: "check" }, h("input", { type: "checkbox", role: "switch", checked: glass.enabled(), onchange: (e) => glass.enable(e.target.checked) }), t("Стекло и анимации")),
-    h("p", { class: "muted" }, glass.calm()
-      ? t("Система просит меньше движения, поэтому анимаций нет, а стекло остаётся.")
-      : t("Полупрозрачные панели и плавные движения. Если компьютер тормозит, выключите: панели станут непрозрачными, всё будет появляться сразу.")))));
+    h("div", { class: "field" },
+      h("div", { class: "pair" }, h("label", { class: "field" }, h("span", {}, t("Ширина ленты")), h("select", { name: "width" }, option(48, t("80 мм"), settings.width), option(32, t("58 мм"), settings.width))), codepage.field),
+      problem,
+      hint,
+      h("small", {}, t("Қ, Ғ, Ҳ печатаются как К, Г, Х."))),
+    h("div", { class: "switches" },
+      switchRow(t("Печатать чек сразу после продажи"), null, { name: "auto", checked: settings.auto }),
+      switchRow(t("Открывать денежный ящик при оплате наличными"), null, { name: "drawer", checked: settings.drawer })),
+    h("div", { class: "row" }, test));
   drawTarget(settings.kind);
+  last = JSON.stringify(read());
+  return form;
+}
+
+/** «Касса» (у склада «Программа склада»): кто и где работает, сведения для поддержки, выход. */
+function kassaCard(shop) {
+  const exit = h("button", { class: "btn danger", type: "button", onclick: () => busy(exit, logOut) }, t("Выйти"));
+  const change = h("button", { class: "btn", type: "button", onclick: () => busy(change, askServer) }, t("Сменить сервер"));
+  const who = (name, value, chip) => h("div", {}, h("dt", {}, name), h("dd", {}, h("span", {}, value), chip));
+  const fact = (name, value) => [h("dt", {}, name), h("dd", {}, value)];
+  return h("section", { class: "form kassa" },
+    h("h2", {}, shop ? t("Касса") : t("Программа склада")),
+    h("dl", { class: "ident" },
+      who(shop ? t("Магазин") : t("Склад"), state.store),
+      who(shop ? t("Касса") : t("Компьютер"), state.device),
+      who(shop ? t("Кассир") : t("Сотрудник"), state.cashier, state.manager ? h("span", { class: "tag chip" }, t("Менеджер")) : null)),
+    h("dl", { class: "facts tech" },
+      fact(t("Сервер"), state.server),
+      fact(t("Последний обмен"), state.last_sync ? time(state.last_sync) : t("ещё не было")),
+      fact(t("Связь"), state.channel === "ws" ? "WebSocket" : t("HTTP, запасной")),
+      fact(t("Версия"), state.version)),
+    shop ? h("p", { class: "callout" }, t("Фискальная касса не подключена, поэтому чеки печатаются с пометкой «нефискальный».")) : null,
+    h("div", { class: "row actions" }, change, exit));
+}
+
+/** Настройки: Экран, Чековый принтер (у кассы магазина), Касса. Раскладка колонок — в style.css. */
+async function drawSettings() {
+  const shop = !isWarehouse();
+  const printer = shop ? await printerCard() : null;
+  if (tab !== "settings") return;
+  screen.replaceChildren(h("div", { class: shop ? "settings shop" : "settings" }, screenCard(), printer, kassaCard(shop)));
 }
 
 // --- Склад: приход со сканера ---

@@ -8,6 +8,7 @@ use gpui_kit::component::{
     dialog::DialogEntrance,
     h_flex,
     input::InputState,
+    switch::Switch,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -90,6 +91,29 @@ pub fn choice<T: Copy + PartialEq + 'static>(
     on_select: impl Fn(T, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> Div {
+    segments(id, options, selected, on_select, true, cx)
+}
+
+/// То же, но ширина кнопок по подписи, остаток делится поровну (.choice.fit): в узкой колонке
+/// длинный вариант («Как в системе», «Tizimdagidek») не обрезается.
+pub fn choice_fit<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    options: Vec<(T, String)>,
+    selected: T,
+    on_select: impl Fn(T, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    segments(id, options, selected, on_select, false, cx)
+}
+
+fn segments<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    options: Vec<(T, String)>,
+    selected: T,
+    on_select: impl Fn(T, &mut Window, &mut App) + 'static,
+    even: bool,
+    cx: &App,
+) -> Div {
     let p = *look::colors(cx);
     let on_select = Rc::new(on_select);
     let edge = if p.dark { hsla(0., 0., 0., 0.5) } else { hsla(20. / 360., 0.6, 0.1, 0.14) };
@@ -115,7 +139,7 @@ pub fn choice<T: Copy + PartialEq + 'static>(
                         .active(p.glass_hover),
                 )
                 .label(label)
-                .flex_1()
+                .map(|b| if even { b.flex_1() } else { b.flex_auto().px_3() })
                 .min_w_0()
                 .h(px(38.))
                 .rounded(px(9.))
@@ -125,6 +149,45 @@ pub fn choice<T: Copy + PartialEq + 'static>(
                 .on_click(move |_, window, cx| on_select(value, window, cx))
         },
     ))
+}
+
+/// Строка с переключателем (label.switch-row в app.js): подпись и пояснение слева, переключатель
+/// справа. Щелчок по подписи переключает так же, как по самому переключателю.
+pub fn switch_row(
+    id: &'static str,
+    label: String,
+    hint: Option<String>,
+    on: bool,
+    toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    let muted = cx.theme().muted_foreground;
+    let toggle = Rc::new(toggle);
+    let by_text = toggle.clone();
+    h_flex()
+        .min_h(px(40.))
+        .gap_4()
+        .items_center()
+        .justify_between()
+        .child(
+            v_flex()
+                .id(SharedString::from(format!("{id}-text")))
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .cursor_pointer()
+                .child(div().child(label.clone()))
+                .when_some(hint, |el, hint| el.child(div().text_xs().text_color(muted).child(hint)))
+                .on_click(move |_, window, cx| by_text(!on, window, cx)),
+        )
+        .child(
+            Switch::new(id)
+                .large()
+                .flex_none()
+                .checked(on)
+                .accessibility_label(label)
+                .on_click(move |checked: &bool, window, cx| toggle(*checked, window, cx)),
+        )
 }
 
 /// Выбор одного из списка, который приходит с сервера (склады): то же, что choice, но подписи свои.

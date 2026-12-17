@@ -75,6 +75,8 @@ main { flex: 1; min-height: 0; overflow: auto; }
 .link:hover { color: var(--color-accent-2); }
 input:not([type=checkbox], [type=radio]), select { width: 100%; min-height: 40px; padding: var(--space-2xs) var(--space-sm); border: 1px solid var(--color-rule-2); border-radius: var(--radius-input); background: var(--color-surface); color: var(--color-ink); user-select: text; }
 input:focus-visible, select:focus-visible { outline-offset: -1px; }
+/* Длинная подпись в закрытом списке (кодовая страница в узкой колонке) обрывается многоточием. */
+select { text-overflow: ellipsis; }
 input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--color-accent-2); }
 /* Переключатель («Стекло и анимации»). */
 input[type=checkbox][role=switch] { appearance: none; position: relative; flex: none; width: 44px; height: 26px; margin: 0; border-radius: var(--radius-pill); background: var(--switch-off); cursor: pointer; }
@@ -84,9 +86,6 @@ input[role=switch]:checked::before { transform: translateX(18px); }
 .field { display: grid; gap: var(--space-2xs); }
 .field > span:first-child { font-weight: 500; }
 .field small { color: var(--color-muted); }
-/* Кодовая страница: список готовых номеров и поле для своего рядом. */
-.codepage { display: flex; gap: var(--space-xs); }
-.codepage input { flex: none; width: 112px; }
 .field small + small { margin-top: calc(-1 * var(--space-3xs)); }
 .check { display: flex; align-items: center; gap: var(--space-xs); min-height: 40px; }
 .form { display: grid; gap: var(--space-md); align-content: start; }
@@ -140,7 +139,41 @@ input[aria-invalid=true] { border-color: var(--color-error); background: var(--t
 .bar select { max-width: 280px; }
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: var(--space-2xs) var(--space-lg); margin: var(--space-sm) 0 var(--space-md); }
 .facts dt { color: var(--color-muted); } .facts dd { margin: 0; }
-.settings { display: grid; grid-template-columns: repeat(2, minmax(0, 420px)); gap: var(--space-2xl); padding: var(--space-lg); }
+/* Настройки: три колонки сверху вниз — Экран, Чековый принтер, Касса; у склада две, принтера нет.
+   В окне уже 1180 px две колонки: Экран и Касса одна под другой, принтер рядом. */
+.settings { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-sm); padding: var(--space-sm); align-items: start; }
+.settings:not(.shop) { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 1240px; }
+@media (max-width: 1179.98px) {
+  .settings.shop { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto 1fr; }
+  .settings.shop > .printer { grid-column: 2; grid-row: 1 / span 2; }
+}
+/* Заголовок панели и короткое «Сохранено» справа от него (принтер сохраняется сам). */
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); }
+.saved { flex: none; font-size: var(--text-sm); line-height: 1; color: var(--color-success); opacity: 0; transition: opacity var(--dur-short) var(--ease-out); }
+.saved.on { opacity: 1; }
+/* Два поля в строку: узкое по подписи и широкое (ширина ленты и кодовая страница; порт и скорость). */
+.pair { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-sm); align-items: start; }
+.pair.tail { grid-template-columns: minmax(0, 1fr) auto; }
+.field .problem { color: var(--color-error); }
+/* Переключатель строкой: подпись и пояснение слева, переключатель справа. */
+.switch-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); min-height: 40px; cursor: pointer; }
+.switch-text { display: grid; gap: var(--space-3xs); min-width: 0; }
+.switch-text small { color: var(--color-muted); }
+.switches { display: grid; gap: var(--space-2xs); }
+/* Выбор темы: ширина вариантов по подписи («Как в системе» длиннее), чтобы влезали в узкую колонку. */
+.choice.fit { grid-auto-columns: auto; }
+.choice.fit button { white-space: nowrap; padding-inline: var(--space-sm); }
+/* Касса: кто и где работает — крупно; сведения для поддержки — мелко под чертой. */
+.ident { display: grid; gap: var(--space-sm); margin: 0; }
+.ident dt { font-size: var(--text-sm); color: var(--color-muted); }
+.ident dd { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2xs) var(--space-xs); font-size: 1.0625rem; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.tag.chip { background: var(--tint-accent); font-weight: 500; line-height: 1.5; }
+.facts.tech { margin: 0; padding-top: var(--space-sm); border-top: 1px solid var(--color-rule); gap: var(--space-3xs) var(--space-md); font-size: var(--text-sm); }
+.facts.tech dd { min-width: 0; color: var(--color-ink-2); overflow-wrap: anywhere; }
+.callout { padding: var(--space-xs) var(--space-sm); border-radius: var(--radius-input); background: var(--color-paper-2); color: var(--color-muted); font-size: var(--text-sm); line-height: 1.4; }
+.actions { justify-content: space-between; }
+/* «Выйти»: тихая кнопка с красной подписью. */
+.btn.danger { color: var(--color-error); }
 
 dialog { border: 0; border-radius: var(--radius-card); padding: var(--space-lg); width: min(480px, 92vw); background: var(--color-paper); color: var(--color-ink); box-shadow: var(--shadow-pop); }
 dialog::backdrop { background: var(--backdrop); }
