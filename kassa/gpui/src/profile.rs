@@ -39,6 +39,8 @@ pub struct Profile {
     pub company: String,
     #[serde(deserialize_with = "bridge::text")]
     pub device: String,
+    #[serde(deserialize_with = "bridge::text")]
+    pub device_uuid: String,
     pub logged_in_at: Option<String>,
     pub last_login: Option<String>,
     #[serde(deserialize_with = "bridge::text")]
@@ -61,6 +63,7 @@ impl Profile {
             (if shop { t!("Магазин") } else { t!("Склад") }, self.place.clone()),
             (t!("Компания"), self.company.clone()),
             (if shop { t!("Касса") } else { t!("Компьютер") }, self.device.clone()),
+            (t!("Номер компьютера"), self.device_uuid.clone()),
             (t!("Вошли в программу"), self.logged_in_at.as_deref().map(num::time).unwrap_or_default()),
             (t!("Последний вход в кабинет"), last_login),
             (t!("Сервер"), self.server.clone()),

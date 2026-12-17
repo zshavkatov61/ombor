@@ -4,7 +4,7 @@
 use crate::bridge::{self, Status};
 use crate::language::{LanguagePick, Place};
 use crate::look::{self, Glass};
-use crate::{server, ui};
+use crate::{server, toast, ui};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
@@ -159,6 +159,22 @@ impl Render for LoginView {
                                 .label(t!("сменить"))
                                 .on_click(move |_, window, cx| server::ask(typed.clone(), window, cx)),
                         ),
+                )
+            })
+            // Номер компьютера: по нему компьютер находят в админке, например чтобы перенести в другое место.
+            .when(!status.device_uuid.is_empty(), |form| {
+                let number = status.device_uuid.clone();
+                form.child(
+                    v_flex().gap_0p5().text_sm().text_color(muted).child(t!("Номер компьютера")).child(
+                        h_flex()
+                            .gap_3()
+                            .flex_wrap()
+                            .child(div().text_color(cx.theme().foreground).child(status.device_uuid.clone()))
+                            .child(Button::new("login-copy-number").link().label(t!("скопировать")).on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(number.clone()));
+                                toast::show(t!("Номер скопирован"), cx);
+                            })),
+                    ),
                 )
             })
             .child(ui::problem(&self.problem, cx))

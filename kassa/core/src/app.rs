@@ -213,6 +213,8 @@ impl Kassa {
             "logged_in": !db.text("token")?.is_empty(), "denied": db.text("denied")?,
             "server": db.text("server")?,
             "store": db.text("store")?, "cashier": db.text("cashier")?, "device": db.text("device")?,
+            // Номер компьютера: показывается на входе и в профиле, по нему компьютер ищут в админке.
+            "device_uuid": db.text("device_uuid")?,
             // Только для показа: менеджер ли вошедший, сервер проверяет на каждый запрос сам.
             "manager": sync::is_manager(&db)?,
             "shift": db.current_shift()?, "last_cash": db.last_closing_cash()?, "unsent": unsent, "errors": errors, "last_sync": db.text("last_sync")?,

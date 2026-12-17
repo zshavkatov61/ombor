@@ -151,6 +151,8 @@ pub struct Status {
     pub store: String,
     pub cashier: String,
     pub device: String,
+    /// Номер компьютера: на входе и в профиле, по нему компьютер ищут в админке.
+    pub device_uuid: String,
     pub manager: bool,
     pub shift: Option<Shift>,
     pub last_cash: i64,

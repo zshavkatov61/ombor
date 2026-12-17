@@ -516,5 +516,8 @@
   "новая версия не отвечает: {error}": "the new version is not responding: {error}",
   "обновление поддерживается только на Windows": "updating is supported only on Windows",
   "не найден файл программы: {error}": "the program file was not found: {error}",
-  "Компьютер перенесли в «{new}», но в «{old}» на нём остались открытая смена или неотправленные чеки и приходы. Верните его в «{old}», войдите, закройте смену и дождитесь отправки": "This computer was moved to “{new}”, but it still has an open shift or unsent receipts and goods receipts of “{old}”. Move it back to “{old}”, log in, close the shift and wait until everything is sent"
+  "Компьютер перенесли в «{new}», но в «{old}» на нём остались открытая смена или неотправленные чеки и приходы. Верните его в «{old}», войдите, закройте смену и дождитесь отправки": "This computer was moved to “{new}”, but it still has an open shift or unsent receipts and goods receipts of “{old}”. Move it back to “{old}”, log in, close the shift and wait until everything is sent",
+  "Номер компьютера": "Computer number",
+  "скопировать": "copy",
+  "Номер скопирован": "Number copied"
 }

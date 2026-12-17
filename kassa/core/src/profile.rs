@@ -34,6 +34,8 @@ pub struct Local {
     pub place: String,
     pub company: String,
     pub device: String,
+    /// Номер компьютера (device_uuid): по нему компьютер ищут в админке.
+    pub device_uuid: String,
     pub server: String,
 }
 
@@ -47,6 +49,7 @@ impl Local {
             place: db.text("store")?,
             company: db.text("company")?,
             device: db.text("device")?,
+            device_uuid: db.text("device_uuid")?,
             server: db.text("server")?,
         })
     }
@@ -56,7 +59,7 @@ impl Local {
             "online": false, "note": crate::i18n::t(note),
             "name": self.name, "username": "", "role": self.role, "role_label": role_label(&self.role, self.manager),
             "manager": self.manager, "place": self.place, "place_kind": self.role, "company": self.company,
-            "device": self.device, "server": self.server, "logged_in_at": null, "last_login": null,
+            "device": self.device, "device_uuid": self.device_uuid, "server": self.server, "logged_in_at": null, "last_login": null,
         })
     }
 }
@@ -70,6 +73,7 @@ pub fn shown(local: &Local, answer: Result<Value, Fail>) -> Res<Value> {
             fresh["online"] = true.into();
             fresh["note"] = "".into();
             fresh["server"] = local.server.clone().into();
+            fresh["device_uuid"] = local.device_uuid.clone().into();
             Ok(fresh)
         }
         Ok(_) | Err(Fail::Refused(_)) => Ok(local.json(REFUSED_NOTE)),
@@ -109,6 +113,7 @@ mod tests {
             ("store", "Магазин Чиланзар"),
             ("company", "ООО Омбор"),
             ("device", "Касса 1"),
+            ("device_uuid", "d3fda260-10dd-439b-aba4-cb79c39a3b7b"),
             ("server", "https://ombor.uz"),
         ] {
             db.set(key, value).unwrap();
@@ -136,6 +141,8 @@ mod tests {
             (&profile["online"], &profile["note"], &profile["server"]),
             (&json!(true), &json!(""), &json!("https://ombor.uz"))
         );
+        // Номер компьютера сервер в профиле не присылает: он свой, с этого компьютера.
+        assert_eq!(profile["device_uuid"], "d3fda260-10dd-439b-aba4-cb79c39a3b7b");
         assert_eq!(
             (&profile["name"], &profile["role_label"], &profile["manager"]),
             (&json!("Анна Каримова"), &json!("Менеджер"), &json!(true))
@@ -151,7 +158,7 @@ mod tests {
             json!({
                 "online": false, "note": OFFLINE_NOTE, "name": "Анна", "username": "", "role": "store", "role_label": "Кассир",
                 "manager": false, "place": "Магазин Чиланзар", "place_kind": "store", "company": "ООО Омбор", "device": "Касса 1",
-                "server": "https://ombor.uz", "logged_in_at": null, "last_login": null,
+                "device_uuid": "d3fda260-10dd-439b-aba4-cb79c39a3b7b", "server": "https://ombor.uz", "logged_in_at": null, "last_login": null,
             })
         );
         // Старый сервер без профиля: тоже запомненное, но с другой пометкой.

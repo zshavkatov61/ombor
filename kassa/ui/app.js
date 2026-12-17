@@ -401,6 +401,7 @@ function drawLogin() {
     state.server
       ? h("p", { class: "muted" }, t("Сервер {server}", { server: state.server }), " ", h("button", { class: "link", type: "button", onclick: () => askServer().catch(fail) }, t("сменить")))
       : null,
+    deviceNumber(),
     problem,
     button
   );
@@ -409,6 +410,25 @@ function drawLogin() {
   const language = h("label", { class: "lang-pick", title: t("Язык") }, placeIcon("globe"), languageSelect({ "aria-label": t("Язык") }));
   screen.replaceChildren(h("div", { class: "login" }, language, h("div", { class: "center" }, h("h1", {}, title), form)));
   form.querySelector("[autofocus]").focus();
+}
+
+/**
+ * Номер компьютера (device_uuid) на входе: по нему компьютер находят в админке, например чтобы
+ * перенести его в другое место. Щелчок по номеру выделяет его целиком, «скопировать» кладёт в буфер.
+ */
+function deviceNumber() {
+  if (!state.device_uuid) return null;
+  const number = h("span", { class: "device-number" }, state.device_uuid);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(state.device_uuid);
+      toast(t("Номер скопирован"));
+    } catch {
+      getSelection().selectAllChildren(number);
+    }
+  };
+  return h("p", { class: "muted device-line" }, h("span", {}, t("Номер компьютера")),
+    h("span", { class: "device-row" }, number, h("button", { class: "link", type: "button", onclick: copy }, t("скопировать"))));
 }
 
 // --- Касса ---
@@ -1420,6 +1440,7 @@ async function askProfile() {
       fact(shop ? t("Магазин") : t("Склад"), p.place),
       fact(t("Компания"), p.company),
       fact(shop ? t("Касса") : t("Компьютер"), p.device),
+      fact(t("Номер компьютера"), p.device_uuid && h("span", { class: "device-number" }, p.device_uuid)),
       fact(t("Вошли в программу"), p.logged_in_at && time(p.logged_in_at)),
       fact(t("Последний вход в кабинет"), p.online && (p.last_login ? time(p.last_login) : t("не было"))),
       fact(t("Сервер"), p.server)),

@@ -516,5 +516,8 @@
   "новая версия не отвечает: {error}": "yangi versiya javob bermayapti: {error}",
   "обновление поддерживается только на Windows": "yangilaş faqat Windows tizimida işlaydi",
   "не найден файл программы: {error}": "dastur fayli topilmadi: {error}",
-  "Компьютер перенесли в «{new}», но в «{old}» на нём остались открытая смена или неотправленные чеки и приходы. Верните его в «{old}», войдите, закройте смену и дождитесь отправки": "Kompyuter «{new}»ga köçirildi, lekin unda «{old}»ning oçiq smenasi yoki yuborilmagan çeklar va kirimlar qoldi. Uni «{old}»ga qaytaring, kiring, smenani yoping va yuborilişini kuting"
+  "Компьютер перенесли в «{new}», но в «{old}» на нём остались открытая смена или неотправленные чеки и приходы. Верните его в «{old}», войдите, закройте смену и дождитесь отправки": "Kompyuter «{new}»ga köçirildi, lekin unda «{old}»ning oçiq smenasi yoki yuborilmagan çeklar va kirimlar qoldi. Uni «{old}»ga qaytaring, kiring, smenani yoping va yuborilişini kuting",
+  "Номер компьютера": "Kompyuter raqami",
+  "скопировать": "nusxalaş",
+  "Номер скопирован": "Raqam nusxalandi"
 }
