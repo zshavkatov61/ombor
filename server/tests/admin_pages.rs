@@ -209,3 +209,35 @@ async fn labels_permissions_and_log_messages_are_russian() {
     assert!(text.contains(&format!("Сообщение об изменении: {russian}")), "{text}");
     assert!(!text.contains("\"changed\""), "{text}");
 }
+
+#[tokio::test]
+async fn devices_show_their_number_and_are_found_by_name_place_and_number() {
+    let w = make_world();
+    let root = format!("{}_root", w.prefix);
+    staff(&mut conn(), &root, true, &[]);
+    let browser = Browser::login(&root).await;
+    let place = create_location(&mut conn(), &w.company, "warehouse", &format!("{} чилонзор", w.prefix));
+    let moved = create_device(&mut conn(), &place, &format!("{} Касса у окна", w.prefix));
+    let (number, other) = (w.device.uuid.to_string(), moved.uuid.to_string());
+    let find = |q: String| {
+        let browser = &browser;
+        async move {
+            let q: String = form_urlencoded::byte_serialize(q.as_bytes()).collect();
+            browser.get(&format!("/admin/companies/device/?q={q}")).await.text()
+        }
+    };
+    // Номер компьютера — колонка списка, как он виден на входе в кассу.
+    let list = find(String::new()).await;
+    assert!(list.contains("Номер компьютера") && list.contains(&number) && list.contains(&other), "{list}");
+    // По началу номера, как его читают с экрана кассы.
+    let found = find(number[..8].to_uppercase()).await;
+    assert!(found.contains(&number) && !found.contains(&other), "{found}");
+    // По месту и по названию.
+    let found = find(format!("{} ЧИЛОНЗОР", w.prefix)).await;
+    assert!(found.contains(&other) && !found.contains(&number), "{found}");
+    let found = find(format!("{} касса у", w.prefix)).await;
+    assert!(found.contains(&other) && !found.contains(&number), "{found}");
+    // По компании — все её кассы и компьютеры складов.
+    let found = find(w.company.name.clone()).await;
+    assert!(found.contains(&other) && found.contains(&number), "{found}");
+}

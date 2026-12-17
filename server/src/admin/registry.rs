@@ -924,7 +924,9 @@ static DEVICE: Model = Model {
     ordering: &["name"],
     admin: Some(Admin {
         icon: "monitor",
-        list_display: &["name", "location", "is_active", "app_version", "last_seen"],
+        // Номер компьютера кассы показывают на входе и в профиле: по нему компьютер находят здесь.
+        list_display: &["name", "uuid", "location", "is_active", "app_version", "last_seen"],
+        search_fields: &["name", "location__name", "location__company__name", "uuid"],
         raw_id_fields: &["location"],
         ..ADMIN
     }),
