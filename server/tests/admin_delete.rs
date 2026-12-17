@@ -249,6 +249,43 @@ async fn missing_delete_permission_on_related_types_blocks() {
     assert_eq!(count_where(&mut conn(), "companies_company", "id", w.company.id), 1);
 }
 
+/// Заявки с сайта: «Одобрить выбранные компании» ставит флаг только отмеченным, пишет журнал,
+/// а главная админки напоминает о тех, кто ещё ждёт.
+#[tokio::test]
+async fn approve_selected_action() {
+    let browser = root().await;
+    let p = prefix();
+    let a = create_company(&mut conn(), &format!("{p} первая"));
+    let b = create_company(&mut conn(), &format!("{p} вторая"));
+    diesel::update(companies_company::table.filter(companies_company::id.eq_any([a.id, b.id])))
+        .set(companies_company::is_approved.eq(false))
+        .execute(&mut conn())
+        .unwrap();
+    let index = browser.get("/admin/").await;
+    assert!(index.has("Новые компании ждут одобрения:"), "{}", index.text());
+    assert!(index.has("/admin/companies/company/?is_approved__exact=0"));
+    let q = form_urlencoded::byte_serialize(p.as_bytes()).collect::<String>();
+    let list = format!("/admin/companies/company/?q={q}");
+    let page = browser.get(&list).await;
+    assert!(page.has("<option value=\"approve_selected\">Одобрить выбранные компании</option>"));
+    let sa = a.id.to_string();
+    let page = browser.post(&list, &[("action", "approve_selected"), ("index", "0"), ("_selected_action", &sa)]).await;
+    assert_eq!((page.status, page.location.as_deref()), (302, Some(list.as_str())));
+    assert_eq!(browser.messages().await, ["Одобрено компаний: 1. Их пользователи уже могут войти."]);
+    let approved =
+        |id: i64| companies_company::table.find(id).select(companies_company::is_approved).first::<bool>(&mut conn()).unwrap();
+    assert!(approved(a.id) && !approved(b.id));
+    let logged: Vec<String> = django_admin_log::table
+        .filter(django_admin_log::object_id.eq(&sa))
+        .select(django_admin_log::change_message)
+        .load(&mut conn())
+        .unwrap();
+    assert_eq!(logged, [r#"[{"changed": {"fields": ["\u041e\u0434\u043e\u0431\u0440\u0435\u043d\u0430"]}}]"#]);
+    // Уже одобренную второй раз не трогает.
+    browser.post(&list, &[("action", "approve_selected"), ("index", "0"), ("_selected_action", &sa)]).await;
+    assert_eq!(browser.messages().await, ["Ничего не изменилось: у выбранных уже стоит «одобрена»."]);
+}
+
 #[tokio::test]
 async fn delete_selected_action() {
     let browser = root().await;
@@ -354,7 +391,7 @@ async fn log_entries_are_read_only() {
     browser
         .post(
             &format!("/admin/companies/company/{}/change/", w.company.id),
-            &[("name", &format!("{} !", w.company.name)), ("is_active", "on")],
+            &[("name", &format!("{} !", w.company.name)), ("is_approved", "on"), ("is_active", "on")],
         )
         .await;
     let id: i32 = django_admin_log::table

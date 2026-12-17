@@ -209,6 +209,17 @@ pub fn create_company(conn: &mut PgConnection, name: &str) -> Company {
         .unwrap()
 }
 
+/// Одобряет компанию пользователя, как администратор одобряет заявку с /signup/.
+pub fn approve_company_of(username: &str) {
+    let conn = &mut conn();
+    let company_id: Option<i64> =
+        users_user::table.filter(users_user::username.eq(username)).select(users_user::company_id).first(conn).unwrap();
+    diesel::update(companies_company::table.find(company_id.unwrap()))
+        .set(companies_company::is_approved.eq(true))
+        .execute(conn)
+        .unwrap();
+}
+
 pub fn create_location(conn: &mut PgConnection, company: &Company, kind: &str, name: &str) -> Location {
     diesel::insert_into(companies_location::table)
         .values((

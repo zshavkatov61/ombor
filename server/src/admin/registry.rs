@@ -427,6 +427,20 @@ pub struct Admin {
     pub inlines: &'static [Inline],
     /// Кнопки сохранения и над формой (save_on_top).
     pub save_on_top: bool,
+    /// Действия списка, кроме удаления: ставят флаг выбранным строкам.
+    pub actions: &'static [Action],
+}
+
+/// Действие списка «поставить флаг»: например, одобрить выбранные компании.
+#[derive(Clone, Copy, Debug)]
+pub struct Action {
+    pub name: &'static str,
+    pub label: &'static str,
+    /// Логическое поле модели и значение, которое ему ставится.
+    pub field: &'static str,
+    pub value: bool,
+    /// Сообщение после выполнения, {n} — сколько строк изменилось.
+    pub done: &'static str,
 }
 
 const ADMIN: Admin = Admin {
@@ -448,6 +462,7 @@ const ADMIN: Admin = Admin {
     can_delete: true,
     inlines: &[],
     save_on_top: false,
+    actions: &[],
 };
 
 /// Поле многие-ко-многим двумя списками: filter — условие на строки цели (алиас t), group — столбец
@@ -787,14 +802,26 @@ static COMPANY: Model = Model {
         char("phone", "телефон", 30).blank(),
         boolean("is_active", "активна", true),
         datetime("created_at", "создана").created(),
+        boolean("is_approved", "одобрена", true).help(
+            "Компания, зарегистрированная на сайте, ждёт одобрения: до него её пользователи не входят ни в кабинет, \
+             ни в кассу. Заведённые здесь компании одобрены сразу.",
+        ),
     ],
     repr: Repr::Sql("{t}.name"),
     ordering: &[],
     admin: Some(Admin {
         icon: "building",
-        list_display: &["name", "tin", "phone", "is_active", "created_at"],
-        list_filter: &[Filter::Field("is_active")],
+        list_display: &["name", "tin", "phone", "is_approved", "is_active", "created_at"],
+        list_filter: &[Filter::Field("is_approved"), Filter::Field("is_active")],
         search_fields: &["name", "tin", "phone"],
+        fields: &["name", "tin", "phone", "is_approved", "is_active"],
+        actions: &[Action {
+            name: "approve_selected",
+            label: "Одобрить выбранные компании",
+            field: "is_approved",
+            value: true,
+            done: "Одобрено компаний: {n}. Их пользователи уже могут войти.",
+        }],
         ..ADMIN
     }),
     extra: false,

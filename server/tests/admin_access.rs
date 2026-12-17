@@ -201,7 +201,10 @@ async fn view_permission_is_read_only() {
     assert!(!change.has("name=\"_save\""));
     assert!(!change.has("/delete/"));
     let post = browser
-        .post(&format!("/admin/companies/company/{}/change/", w.company.id), &[("name", "Взлом"), ("is_active", "on")])
+        .post(
+            &format!("/admin/companies/company/{}/change/", w.company.id),
+            &[("name", "Взлом"), ("is_approved", "on"), ("is_active", "on")],
+        )
         .await;
     assert_eq!(post.status, 403);
     assert_eq!(browser.get("/admin/companies/company/add/").await.status, 403);
@@ -246,7 +249,13 @@ async fn group_permissions_count_like_own() {
     let page = browser
         .post(
             &format!("/admin/companies/company/{}/change/", w.company.id),
-            &[("name", &format!("{} группа", w.company.name)), ("tin", ""), ("phone", ""), ("is_active", "on")],
+            &[
+                ("name", &format!("{} группа", w.company.name)),
+                ("tin", ""),
+                ("phone", ""),
+                ("is_approved", "on"),
+                ("is_active", "on"),
+            ],
         )
         .await;
     assert_eq!(page.status, 302, "{}", page.text());

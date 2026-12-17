@@ -199,6 +199,9 @@ fn issue(conn: &mut PgConnection, headers: &HeaderMap, peer: Option<SocketAddr>,
         .filter(companies_location::id.eq(location_id))
         .select((Location::as_select(), Company::as_select()))
         .first(conn)?;
+    if place.is_active && company.is_active && !company.is_approved {
+        return Ok(Reply::error(StatusCode::FORBIDDEN, "Компания ещё не одобрена администратором."));
+    }
     if !place.is_active || !company.is_active {
         return Ok(Reply::error(
             StatusCode::FORBIDDEN,

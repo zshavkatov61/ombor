@@ -7,6 +7,10 @@
   </div>
 </div>
 
+{% if pending %}
+<p class="notice pending-companies" role="status">Новые компании ждут одобрения: {{ pending }}. До него их пользователи не могут войти.
+  <a href="/admin/companies/company/?is_approved__exact=0">Посмотреть заявки</a></p>
+{% endif %}
 {% if cards %}
 <section class="kpis" aria-label="Показатели">
   {% for card in cards %}

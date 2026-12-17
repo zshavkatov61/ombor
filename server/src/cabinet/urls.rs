@@ -9,6 +9,7 @@ pub const URLS: &[(&str, &str)] = &[
     ("login", "/login/"),
     ("logout", "/logout/"),
     ("signup", "/signup/"),
+    ("signup_sent", "/signup/sent/"),
     ("stock", "/stock/"),
     ("goods", "/goods/"),
     ("lookup", "/lookup/"),

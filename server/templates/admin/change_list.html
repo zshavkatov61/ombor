@@ -30,7 +30,8 @@
         <label>Действие:
           <select name="action" required>
             <option value="" selected>---------</option>
-            <option value="delete_selected">{{ delete_label }}</option>
+            {% if delete_label %}<option value="delete_selected">{{ delete_label }}</option>{% endif %}
+            {% for name, label in flag_actions %}<option value="{{ name }}">{{ label }}</option>{% endfor %}
           </select>
         </label>
         <input type="hidden" name="select_across" value="0" class="select-across">

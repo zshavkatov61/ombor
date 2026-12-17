@@ -117,13 +117,23 @@ async fn signup_to_first_receipt() {
             &[("company", &company_name), ("phone", "+998"), ("username", &username), ("password", "Juda-maxfiy-9")],
         )
         .await;
-    assert_eq!((page.status, page.location.as_deref()), (302, Some("/")));
+    // Заявка: компания и вход созданы, но работать можно только после одобрения администратором.
+    assert_eq!((page.status, page.location.as_deref()), (302, Some("/signup/sent/")));
+    assert!(c.get("/signup/sent/").await.contains("Заявка отправлена"));
+    assert_eq!(c.get("/").await.location.as_deref(), Some("/login/?next=/"));
     let conn = &mut conn();
-    let company_id: i64 = companies_company::table
+    let (company_id, approved): (i64, bool) = companies_company::table
         .filter(companies_company::name.eq(&company_name))
-        .select(companies_company::id)
+        .select((companies_company::id, companies_company::is_approved))
         .first(conn)
         .unwrap();
+    assert!(!approved);
+    let login = [("username", username.as_str()), ("password", "Juda-maxfiy-9")];
+    let page = c.post("/login/", &login).await;
+    assert_eq!(page.status, 200);
+    assert!(page.contains("Заявка компании ещё на проверке."), "{}", page.text);
+    approve_company_of(&username);
+    assert_eq!(c.post("/login/", &login).await.location.as_deref(), Some("/"));
     c.post("/places/new/warehouse/", &[("name", "Склад")]).await;
     let warehouse: Location = companies_location::table
         .filter(companies_location::company_id.eq(company_id))

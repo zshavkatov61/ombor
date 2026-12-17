@@ -20,6 +20,7 @@ use crate::web::Web;
 const INVALID_LOGIN: &str =
     "Пожалуйста, введите правильные Имя пользователя и пароль. Оба поля могут быть чувствительны к регистру.";
 const COMPANY_SUSPENDED: &str = "Доступ компании приостановлен.";
+const COMPANY_PENDING: &str = "Заявка компании ещё на проверке. Войти можно будет, когда администратор её одобрит.";
 
 diesel::define_sql_function!(fn upper(x: diesel::sql_types::Text) -> diesel::sql_types::Text);
 
@@ -129,13 +130,17 @@ pub async fn login(mut web: Web, body: Bytes) -> Response {
             }
             .await;
             match checked {
-                Ok((Some(user), company)) if company.as_ref().is_none_or(|c| c.is_active) => {
+                Ok((Some(user), company)) if company.as_ref().is_none_or(Company::is_open) => {
                     limits.reset(&ip, &username);
                     if let Err(e) = web.login(&user).await {
                         return server_error(&web, e);
                     }
                     let to = success_url(&web, &get, &post);
                     return never_cache(found(&web, &to));
+                }
+                // Пароль верный: ожидание одобрения не считается неудачной попыткой.
+                Ok((Some(_), Some(company))) if company.is_active && !company.is_approved => {
+                    form.non_field_errors.push(COMPANY_PENDING.into());
                 }
                 Ok((Some(_), _)) => {
                     limits.note_failure(&ip, &username);
@@ -250,8 +255,9 @@ pub fn create_user(
     }
 }
 
-/// /signup/: новая компания и её вход, затем сразу в кабинет.
-pub async fn signup(mut web: Web, body: Bytes) -> Response {
+/// /signup/: заявка новой компании. Компания и её вход создаются сразу, но работать можно только
+/// после одобрения администратором (companies_company.is_approved), поэтому вход не открывается.
+pub async fn signup(web: Web, body: Bytes) -> Response {
     let post = match common::read_post(&web, &body) {
         Ok(post) => post,
         Err(response) => return response,
@@ -285,6 +291,7 @@ pub async fn signup(mut web: Web, body: Bytes) -> Response {
                             companies_company::tin.eq(""),
                             companies_company::phone.eq(&phone),
                             companies_company::is_active.eq(true),
+                            companies_company::is_approved.eq(false),
                             companies_company::created_at.eq(time::now()),
                         ))
                         .returning(Company::as_returning())
@@ -293,16 +300,20 @@ pub async fn signup(mut web: Web, body: Bytes) -> Response {
                 })
                 .await;
             match created {
-                Ok(user) => {
-                    if let Err(e) = web.login(&user).await {
-                        return server_error(&web, e);
-                    }
-                    return found(&web, "/");
-                }
+                Ok(_) => return found(&web, "/signup/sent/"),
                 Err(AppError::Op(text)) => form.field("username").error(text),
                 Err(e) => return server_error(&web, e),
             }
         }
     }
     render_plain(&web, &get, &post, "signup", "cabinet/signup.html", context! { form => form.value() })
+}
+
+/// /signup/sent/: заявка принята, вход откроется после одобрения.
+pub async fn signup_sent(web: Web) -> Response {
+    if web.user.is_some() {
+        return found(&web, "/");
+    }
+    let get = Params::parse_or_empty(web.query.as_bytes());
+    render_plain(&web, &get, &Params::default(), "signup_sent", "cabinet/signup_sent.html", context! {})
 }

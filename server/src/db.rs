@@ -168,6 +168,7 @@ const SERVER_MIGRATIONS: &[(&str, &str, &str)] = &[
     ("20261216000000", "users_user", "is_manager"),
     ("20261216100000", "releases_kassarelease", "app"),
     ("20261217000000", "users_user", "language"),
+    ("20261217100000", "companies_company", "is_approved"),
 ];
 
 /// Копия старой базы, восстановленная поверх нашей, приносит таблицы без новых столбцов, а отметки

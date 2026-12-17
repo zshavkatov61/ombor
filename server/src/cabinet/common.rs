@@ -386,7 +386,7 @@ pub async fn admit(web: &mut Web, post: Params, url_name: &'static str, roles: &
         Ok(found) => found,
         Err(e) => return Err(server_error(web, e)),
     };
-    if !company.is_active || location.as_ref().is_some_and(|l| !l.is_active) {
+    if !company.is_open() || location.as_ref().is_some_and(|l| !l.is_active) {
         return Err(forbidden(web, Some("Доступ приостановлен.")));
     }
     if !roles.is_empty() && !roles.contains(&user.role.as_str()) {

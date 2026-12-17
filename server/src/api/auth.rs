@@ -80,7 +80,7 @@ pub fn check_token(conn: &mut PgConnection, header: &[u8]) -> AppResult<Result<S
     if !device.is_active {
         return Ok(Err(DEVICE_OFF));
     }
-    if !user.is_active || user.location_id != Some(device.location_id) || !location.is_active || !company.is_active {
+    if !user.is_active || user.location_id != Some(device.location_id) || !location.is_active || !company.is_open() {
         return Ok(Err(CLOSED));
     }
     Ok(Ok(Session { token, device, location, company, user }))

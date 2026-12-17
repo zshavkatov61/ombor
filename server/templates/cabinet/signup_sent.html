@@ -1,0 +1,8 @@
+{% extends "cabinet/base.html" %}{% block title %}{{ _("Заявка отправлена") }}{% endblock %}
+{% block page %}<main class="entry">
+  <div><h1>{{ _("Заявка отправлена") }}</h1>
+  <p class="muted">{{ _("Администратор проверит данные компании и откроет доступ. Если понадобится, он позвонит по телефону из заявки.") }}</p></div>
+  <p>{{ _("Когда заявку одобрят, войдите с логином и паролем, которые вы указали.") }}</p>
+  <a class="btn primary" href="{{ url('login') }}">{{ _("Ко входу") }}</a>
+</main>
+{% with lang_class="entry-lang" %}{% include "cabinet/_language.html" %}{% endwith %}{% endblock %}

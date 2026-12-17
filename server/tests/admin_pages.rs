@@ -57,7 +57,12 @@ async fn dashboard_cards_recent_actions_and_app_index() {
     }
     assert!(text.contains("Последние действия Мои действия Недоступно"), "{text}");
     let name = format!("{} Ромашка", w.prefix);
-    browser.post(&format!("/admin/companies/company/{}/change/", w.company.id), &[("name", &name), ("is_active", "on")]).await;
+    browser
+        .post(
+            &format!("/admin/companies/company/{}/change/", w.company.id),
+            &[("name", &name), ("is_approved", "on"), ("is_active", "on")],
+        )
+        .await;
     let index = browser.get("/admin/").await;
     assert!(index.has(&format!("<a href=\"/admin/companies/company/{}/change/\">{name}</a>", w.company.id)), "{}", index.body);
     assert!(index.text().contains("Изменено:"));

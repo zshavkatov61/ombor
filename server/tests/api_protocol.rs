@@ -124,6 +124,20 @@ async fn login_refusals() {
     assert_eq!((status, body), (403, json!({"error": "Склад закрыт."})));
 }
 
+/// Компания с сайта ждёт одобрения администратора: касса не входит, а начатая сессия закрыта.
+#[tokio::test]
+async fn kassa_waits_for_company_approval() {
+    let w = make_world();
+    let kassa = Kassa::enter(&format!("{}_shop1", w.prefix), w.device.uuid).await;
+    diesel::update(companies_company::table.find(w.company.id))
+        .set(companies_company::is_approved.eq(false))
+        .execute(&mut conn())
+        .unwrap();
+    let (status, body) = read(Kassa::new().login(&format!("{}_wh1", w.prefix), Uuid::new_v4(), None).await).await;
+    assert_eq!((status, body), (403, json!({"error": "Компания ещё не одобрена администратором."})));
+    assert_eq!(kassa.get_json("stock").await, (401, json!({"detail": "Доступ закрыт."})));
+}
+
 // --- Проверка токена -------------------------------------------------------------
 
 #[tokio::test]

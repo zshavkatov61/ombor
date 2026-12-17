@@ -21,6 +21,15 @@ pub struct Company {
     pub phone: String,
     pub is_active: bool,
     pub created_at: Moment,
+    /// Зарегистрированная на сайте компания ждёт одобрения администратора.
+    pub is_approved: bool,
+}
+
+impl Company {
+    /// Её пользователи могут работать: администратор одобрил и не приостановил доступ.
+    pub fn is_open(&self) -> bool {
+        self.is_active && self.is_approved
+    }
 }
 
 pub mod place_kind {

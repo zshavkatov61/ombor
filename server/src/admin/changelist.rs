@@ -13,8 +13,8 @@ use super::display::{self, EMPTY};
 use super::forms::FormData;
 use super::i18n::{self, pick};
 use super::query::{self, Aliases, Row, Sql, q};
-use super::registry::{Filter, Kind, Model, capfirst};
-use super::{Ctx, Redirects, crumb, delete, model_crumbs, permission_denied, read_form, render};
+use super::registry::{Action, Filter, Kind, Model, capfirst};
+use super::{Ctx, Redirects, crumb, delete, log, model_crumbs, permission_denied, read_form, render};
 use crate::error::{AppError, AppResult};
 use crate::time;
 use crate::web::{self, Web};
@@ -868,7 +868,9 @@ pub async fn view(web: &mut Web, ctx: &Ctx, model: &'static Model, request: Requ
         return Err(permission_denied());
     }
     let popup = web.param("_popup").is_some();
-    let actions = ctx.perms.can_delete(model) && !popup;
+    let can_delete = ctx.perms.can_delete(model);
+    let flag_actions = if ctx.perms.can_change(model) { model.admin().actions } else { &[] };
+    let actions = (can_delete || !flag_actions.is_empty()) && !popup;
     let params = Params::from_query(&web.query);
     if web.method == axum::http::Method::POST {
         let data = read_form(request).await?;
@@ -1075,7 +1077,8 @@ pub async fn view(web: &mut Web, ctx: &Ctx, model: &'static Model, request: Requ
         results_label => format!("{} {}", loaded.result_count, pick(count, ["результат", "результата", "результатов", "результатов"])),
         count_label => format!("{} {}", loaded.result_count, if loaded.result_count == 1 { model.verbose } else { model.plural }),
         actions => actions && loaded.full_count > 0,
-        delete_label => format!("Удалить выбранные {}", model.plural),
+        delete_label => can_delete.then(|| format!("Удалить выбранные {}", model.plural)),
+        flag_actions => flag_actions.iter().map(|a| (a.name, a.label)).collect::<Vec<_>>(),
         selection_note => format!("Выбрано 0 объектов из {page_rows} "),
         page_rows => page_rows,
         select_all_label => format!("Выбрать все {} ({})", model.plural, loaded.result_count),
@@ -1092,7 +1095,7 @@ pub async fn view(web: &mut Web, ctx: &Ctx, model: &'static Model, request: Requ
     Ok(render(web, ctx, "admin/change_list.html", &title, model_crumbs(model, false), Some(model), page_ctx).await)
 }
 
-/// POST списка: действие над выбранными (пока одно: удаление с подтверждением).
+/// POST списка: действие над выбранными — удаление с подтверждением или флаг из Admin.actions.
 async fn action(web: &mut Web, ctx: &Ctx, model: &'static Model, data: FormData) -> AppResult<Response> {
     let back = web.full_path();
     let mut selected: Vec<String> = data.all(ACTION_CHECKBOX).into_iter().map(str::to_string).collect();
@@ -1108,7 +1111,9 @@ async fn action(web: &mut Web, ctx: &Ctx, model: &'static Model, data: FormData)
     }
     let index: usize = data.get("index").and_then(|i| i.parse().ok()).unwrap_or(0);
     let chosen = data.all("action").get(index).map(|s| s.to_string()).or_else(|| data.get("action").map(str::to_string));
-    if chosen.as_deref() != Some("delete_selected") {
+    let flag = model.admin().actions.iter().find(|a| Some(a.name) == chosen.as_deref()).filter(|_| ctx.perms.can_change(model));
+    let delete = chosen.as_deref() == Some("delete_selected") && ctx.perms.can_delete(model);
+    if !delete && flag.is_none() {
         web.message("warning", "Действие не выбрано.").await?;
         return Ok(web.found(&back));
     }
@@ -1143,10 +1148,64 @@ async fn action(web: &mut Web, ctx: &Ctx, model: &'static Model, data: FormData)
             Ok(sql.strings(conn)?.into_iter().flatten().collect::<Vec<String>>())
         })
         .await?;
+    if let Some(&action) = flag {
+        return flag_selected(web, ctx, model, action, selected, back).await;
+    }
     let confirmed = data.get("post").is_some();
     let pks = selected.clone();
     let collector = web.state.db.run(move |conn| Ok(Collector::collect(conn, model, &pks)?)).await?;
     delete::selected(web, ctx, model, collector, selected, confirmed, select_across, back).await
+}
+
+/// Действие «поставить флаг» (Admin.actions): одним UPDATE строкам, где флаг ещё другой, и запись
+/// «Изменено …» в журнал на каждую, как при сохранении формы.
+async fn flag_selected(
+    web: &mut Web,
+    ctx: &Ctx,
+    model: &'static Model,
+    action: Action,
+    selected: Vec<String>,
+    back: String,
+) -> AppResult<Response> {
+    let user_id = ctx.user.id;
+    let field = model.field(action.field).ok_or_else(|| AppError::Internal(anyhow::anyhow!("нет поля {}", action.field)))?;
+    let changed = web
+        .state
+        .db
+        .tx(move |conn| {
+            let pk = q(model.pk.column());
+            let mut sql = Sql::new(format!("UPDATE {} t SET {col} = ", q(model.table), col = q(field.column)));
+            sql.bind(Some(action.value.to_string()), "boolean");
+            sql.push(&format!(" WHERE t.{col} IS DISTINCT FROM ", col = q(field.column)));
+            sql.bind(Some(action.value.to_string()), "boolean");
+            sql.push(&format!(" AND t.{pk} = ANY("));
+            sql.bind(Some(format!("{{{}}}", selected.join(","))), &format!("{}[]", model.pk.sql_type()));
+            sql.push(&format!(") RETURNING t.{pk}::text AS v"));
+            let ids: Vec<String> = sql.strings(conn)?.into_iter().flatten().collect();
+            if ids.is_empty() {
+                return Ok(0);
+            }
+            let mut names = Sql::new(format!(
+                "SELECT t.{pk}::text AS id, ({repr})::text AS repr FROM {} t WHERE t.{pk} = ANY(",
+                q(model.table),
+                repr = query::repr_expr(model, "t")
+            ));
+            names.bind(Some(format!("{{{}}}", ids.join(","))), &format!("{}[]", model.pk.sql_type()));
+            names.push(")");
+            let message = log::encode(&[log::Sub::Changed { inline: None, fields: vec![field.log_label()] }]);
+            for row in names.rows(conn)? {
+                let (id, repr) = (query::text_of(row.get("id")), query::text_of(row.get("repr")));
+                log::write(conn, user_id, model, &id, &repr, log::CHANGE, &message)?;
+            }
+            Ok(ids.len())
+        })
+        .await?;
+    if changed == 0 {
+        web.message("warning", &format!("Ничего не изменилось: у выбранных уже стоит «{}».", field.verbose)).await?;
+    } else {
+        web.message("success", &action.done.replace("{n}", &changed.to_string())).await?;
+    }
+    Ok(web.found(&back))
 }
 
 #[cfg(test)]

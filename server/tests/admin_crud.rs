@@ -120,16 +120,24 @@ fn create_category(company: i64, name: &str) -> i64 {
 async fn company_crud_is_logged_like_django() {
     let browser = root().await;
     let p = prefix();
-    let page =
-        browser.post("/admin/companies/company/add/", &[("name", ""), ("tin", ""), ("phone", ""), ("is_active", "on")]).await;
+    let page = browser
+        .post(
+            "/admin/companies/company/add/",
+            &[("name", ""), ("tin", ""), ("phone", ""), ("is_approved", "on"), ("is_active", "on")],
+        )
+        .await;
     assert_eq!(page.status, 200);
     let text = page.text();
     assert!(text.contains("Пожалуйста, исправьте ошибку ниже."), "{text}");
     assert!(text.contains("Обязательное поле."));
     assert!(page.has("<title>Ошибка: Добавить компания | Администрирование сайта Ombor</title>"));
     let long = "x".repeat(201);
-    let page =
-        browser.post("/admin/companies/company/add/", &[("name", &long), ("tin", &"1".repeat(15)), ("is_active", "on")]).await;
+    let page = browser
+        .post(
+            "/admin/companies/company/add/",
+            &[("name", &long), ("tin", &"1".repeat(15)), ("is_approved", "on"), ("is_active", "on")],
+        )
+        .await;
     let text = page.text();
     assert!(text.contains("Пожалуйста, исправьте ошибки ниже."));
     assert!(text.contains("Убедитесь, что это значение содержит не более 200 символов (сейчас 201)."));
@@ -139,7 +147,7 @@ async fn company_crud_is_logged_like_django() {
     let page = browser
         .post(
             "/admin/companies/company/add/",
-            &[("name", &name), ("tin", ""), ("phone", ""), ("is_active", "on"), ("_save", "Сохранить")],
+            &[("name", &name), ("tin", ""), ("phone", ""), ("is_approved", "on"), ("is_active", "on"), ("_save", "Сохранить")],
         )
         .await;
     assert_eq!((page.status, page.location.as_deref()), (302, Some("/admin/companies/company/")));
@@ -152,7 +160,10 @@ async fn company_crud_is_logged_like_django() {
 
     let renamed = format!("Новая 2 {p}");
     let page = browser
-        .post(&change_url, &[("name", &renamed), ("tin", ""), ("phone", "+998"), ("is_active", "on"), ("_continue", "1")])
+        .post(
+            &change_url,
+            &[("name", &renamed), ("tin", ""), ("phone", "+998"), ("is_approved", "on"), ("is_active", "on"), ("_continue", "1")],
+        )
         .await;
     assert_eq!((page.status, page.location.as_deref()), (302, Some(change_url.as_str())));
     let form = browser.get(&change_url).await;
@@ -163,7 +174,17 @@ async fn company_crud_is_logged_like_django() {
     assert!(form.has("<title>Изменить компания | Администрирование сайта Ombor</title>"));
 
     let page = browser
-        .post(&change_url, &[("name", &renamed), ("tin", ""), ("phone", "+998"), ("is_active", "on"), ("_addanother", "1")])
+        .post(
+            &change_url,
+            &[
+                ("name", &renamed),
+                ("tin", ""),
+                ("phone", "+998"),
+                ("is_approved", "on"),
+                ("is_active", "on"),
+                ("_addanother", "1"),
+            ],
+        )
         .await;
     assert_eq!(page.location.as_deref(), Some("/admin/companies/company/add/"));
     assert_eq!(
@@ -171,7 +192,7 @@ async fn company_crud_is_logged_like_django() {
         [format!("Компания “{renamed}“ был изменен. Вы можете добавить еще один компания ниже.")]
     );
 
-    let page = browser.post(&change_url, &[("name", &renamed), ("tin", ""), ("phone", "+998")]).await;
+    let page = browser.post(&change_url, &[("name", &renamed), ("tin", ""), ("phone", "+998"), ("is_approved", "on")]).await;
     assert_eq!(page.location.as_deref(), Some("/admin/companies/company/"));
     assert_eq!(browser.messages().await, [format!("Компания “{renamed}“ был успешно изменен.")]);
 
@@ -217,7 +238,9 @@ async fn save_buttons_and_history() {
     let browser = root().await;
     let p = prefix();
     let name = format!("Третья {p}");
-    let page = browser.post("/admin/companies/company/add/", &[("name", &name), ("is_active", "on"), ("_continue", "1")]).await;
+    let page = browser
+        .post("/admin/companies/company/add/", &[("name", &name), ("is_approved", "on"), ("is_active", "on"), ("_continue", "1")])
+        .await;
     let id = company_id(&name);
     let change_url = format!("/admin/companies/company/{id}/change/");
     assert_eq!(page.location.as_deref(), Some(change_url.as_str()));
@@ -232,14 +255,18 @@ async fn save_buttons_and_history() {
         assert!(form.text().contains(button), "{button}");
     }
     let other = format!("Четвёртая {p}");
-    let page =
-        browser.post("/admin/companies/company/add/", &[("name", &other), ("is_active", "on"), ("_addanother", "1")]).await;
+    let page = browser
+        .post(
+            "/admin/companies/company/add/",
+            &[("name", &other), ("is_approved", "on"), ("is_active", "on"), ("_addanother", "1")],
+        )
+        .await;
     assert_eq!(page.location.as_deref(), Some("/admin/companies/company/add/"));
     assert_eq!(
         browser.messages().await,
         [format!("Компания “{other}“ был успешно добавлен. Вы можете добавить еще один компания ниже.")]
     );
-    browser.post(&change_url, &[("name", &format!("{name}!")), ("is_active", "on")]).await;
+    browser.post(&change_url, &[("name", &format!("{name}!")), ("is_approved", "on"), ("is_active", "on")]).await;
     let history = browser.get(&format!("/admin/companies/company/{id}/history/")).await;
     assert_eq!(history.status, 200);
     let text = history.text();

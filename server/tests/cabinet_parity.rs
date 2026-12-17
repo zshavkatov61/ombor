@@ -412,7 +412,13 @@ async fn goods_period_from_dates() {
     let page = boss.get(&format!("/goods/?from={today}&to=2999-01-01")).await;
     // Конец периода не позже сегодня, кнопки периода не выбраны.
     assert!(page.contains(&format!("name=\"to\" value=\"{today}\"")));
-    assert!(!page.contains("aria-current=\"true\""));
+    let periods_chosen = |page: &Page| {
+        page.text
+            .split("<a href=\"?days=")
+            .skip(1)
+            .any(|link| link.split('>').next().unwrap_or_default().contains("aria-current"))
+    };
+    assert!(!periods_chosen(&page));
     let page = boss.get("/goods/?days=7").await;
     assert!(page.contains("<a href=\"?days=7\" aria-current=\"true\">7 дней</a>"));
     let page = boss.get("/goods/?from=2020-01-01").await;
@@ -675,6 +681,8 @@ async fn empty_company_pages() {
         .post("/signup/", &[("company", "Пустая"), ("phone", "1"), ("username", &username), ("password", "Juda-maxfiy-9")])
         .await;
     assert_eq!(page.status, 302);
+    approve_company_of(&username);
+    assert_eq!(boss.post("/login/", &[("username", username.as_str()), ("password", "Juda-maxfiy-9")]).await.status, 302);
     for (path, text) in [
         ("/", "С чего начать"),
         ("/stock/", "Товаров пока нет."),

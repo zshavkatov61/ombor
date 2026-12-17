@@ -130,7 +130,7 @@ async fn out_of_range_numbers_filter_like_django() {
     let page = browser
         .post(
             &format!("/admin/companies/company/{}/change/", w.company.id),
-            &[("name", &format!("{} !", w.company.name)), ("is_active", "on")],
+            &[("name", &format!("{} !", w.company.name)), ("is_approved", "on"), ("is_active", "on")],
         )
         .await;
     assert_eq!(page.status, 302, "{}", page.text());

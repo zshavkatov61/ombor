@@ -9,6 +9,27 @@ document.querySelector(".menu-toggle")?.addEventListener("click", (e) => {
   e.currentTarget.setAttribute("aria-expanded", open);
 });
 
+// Язык: свой список (details). Закрывается щелчком мимо и Esc, стрелки ходят по языкам.
+const langs = document.querySelectorAll("details[data-lang]");
+langs.forEach((box) => {
+  const items = () => [...box.querySelectorAll(".lang-menu button")];
+  box.addEventListener("toggle", () => {
+    if (box.open) (box.querySelector(".lang-menu [aria-current]") || items()[0])?.focus();
+  });
+  box.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && box.open) {
+      box.open = false;
+      box.querySelector("summary").focus();
+    } else if (box.open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      const list = items();
+      const at = list.indexOf(document.activeElement);
+      list[(at + (e.key === "ArrowDown" ? 1 : list.length - 1)) % list.length]?.focus();
+    }
+  });
+});
+document.addEventListener("click", (e) => langs.forEach((box) => { if (box.open && !box.contains(e.target)) box.open = false; }));
+
 // Фильтры применяются сразу, без кнопки
 document.querySelectorAll("form[data-auto] select, form[data-auto] input[type=date]").forEach((el) =>
   el.addEventListener("change", () => el.form.requestSubmit())

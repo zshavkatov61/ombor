@@ -93,6 +93,8 @@ struct Totals {
     #[diesel(sql_type = BigInt)]
     active_companies: i64,
     #[diesel(sql_type = BigInt)]
+    pending_companies: i64,
+    #[diesel(sql_type = BigInt)]
     devices_online: i64,
     #[diesel(sql_type = BigInt)]
     devices: i64,
@@ -161,6 +163,7 @@ fn totals(conn: &mut PgConnection) -> QueryResult<Totals> {
         "SELECT
            (SELECT count(*) FROM companies_company) AS companies,
            (SELECT count(*) FROM companies_company WHERE is_active) AS active_companies,
+           (SELECT count(*) FROM companies_company WHERE NOT is_approved) AS pending_companies,
            (SELECT count(*) FROM companies_device WHERE is_active AND last_seen > $1) AS devices_online,
            (SELECT count(*) FROM companies_device WHERE is_active) AS devices,
            (SELECT count(*) FROM sales_sale WHERE kind = 'sale' AND sold_at >= $2) AS sales,
@@ -204,11 +207,16 @@ async fn build_index(web: &mut Web, ctx: &Ctx) -> AppResult<Response> {
         .await?;
     let mut cards = Vec::new();
     let see = |app: &str, name: &str| registry::find(app, name).is_some_and(|m| perms.can_view(m));
-    if see("companies", "company") {
+    let see_companies = see("companies", "company");
+    if see_companies {
+        let mut note = format!("активных: {}", totals.active_companies);
+        if totals.pending_companies > 0 {
+            note.push_str(&format!(", ждут одобрения: {}", totals.pending_companies));
+        }
         cards.push(Card {
             title: "Компании",
             value: totals.companies.to_string(),
-            note: format!("активных: {}", totals.active_companies),
+            note,
             url: "/admin/companies/company/".into(),
             icon: "building",
         });
@@ -235,6 +243,8 @@ async fn build_index(web: &mut Web, ctx: &Ctx) -> AppResult<Response> {
     let page = minijinja::context! {
         apps => super::ser(&apps),
         cards => super::ser(&cards),
+        // Заявки с сайта: компании, которые ждут одобрения (companies_company.is_approved).
+        pending => if see_companies { totals.pending_companies } else { 0 },
         recent => super::ser(&recent),
         nothing => apps.is_empty(),
     };

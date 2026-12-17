@@ -31,7 +31,9 @@
 | поставка | delivery | yetkazib berish | етказиб бериш | yetkazib beriş |
 | перемещение | transfer | koʻchirish | кўчириш | köçiriş |
 | отгрузка / отгрузить | shipment / ship | joʻnatish | жўнатиш | jönatiş |
-| заявка | request | buyurtma | буюртма | buyurtma |
+| заявка (на товар) | request | buyurtma | буюртма | buyurtma |
+| заявка (компании на регистрацию) | request | ariza | ариза | ariza |
+| одобрить | approve | maʼqullash | маъқуллаш | maʼqullaş |
 | приёмка / принять | receiving / receive | qabul qilish | қабул қилиш | qabul qiliş |
 | возврат | return | qaytarish | қайтариш | qaytariş |
 | списание / списать | write-off / write off | hisobdan chiqarish | ҳисобдан чиқариш | hisobdan çiqariş |

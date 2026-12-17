@@ -417,6 +417,14 @@ async fn login_page_follows_cookie_then_browser_language() {
     assert!(page.contains("Hisobingiz yöqmi?"), "{}", page.text);
     let page = browser_with(None, Some("uz-Cyrl")).get("/login/").await;
     assert!(page.contains("<html lang=\"uz-Cyrl\">") && page.contains("Ҳисобингиз йўқми?"), "{}", page.text);
+    // Переключатель — свой список кнопок (не <select>): выбранный язык отмечен и виден на «таблетке».
+    assert!(page.contains("<span class=\"lang-now\" lang=\"uz-Cyrl\">Ўзбекча</span>"), "{}", page.text);
+    assert!(
+        page.contains("name=\"language\" value=\"uz-Cyrl\" lang=\"uz-Cyrl\" aria-current=\"true\">Ўзбекча<svg"),
+        "{}",
+        page.text
+    );
+    assert!(page.contains("name=\"language\" value=\"en\" lang=\"en\">English<svg"), "{}", page.text);
     // Ошибка формы входа тоже на выбранном языке.
     let page = browser_with(None, Some("uz")).post("/login/", &[("username", "nobody_here"), ("password", "x")]).await;
     assert!(page.contains("Iltimos, toʻgʻri foydalanuvchi nomi va parolni kiriting."), "{}", page.text);

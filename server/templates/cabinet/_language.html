@@ -1,5 +1,8 @@
-<form class="lang{% if lang_class %} {{ lang_class }}{% endif %}" method="post" action="{{ url('language') }}" data-auto><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}"><input type="hidden" name="next" value="{{ request.full_path }}">
-  <label class="lang-pick"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9M12 3c-2.5 2.6-3.8 5.6-3.8 9s1.3 6.4 3.8 9"/></svg><span class="visually-hidden">{{ _("Язык") }}</span>
-  <select name="language">{% for l in languages() %}<option value="{{ l.code }}" lang="{{ l.lang }}"{% if l.current %} selected{% endif %}>{{ l.name }}</option>{% endfor %}</select></label>
-  <noscript><button class="btn small" type="submit">{{ _("Сменить язык") }}</button></noscript>
-</form>
+{# Свой список вместо <select>: системное окно macOS Chrome ставит где попало, если поле внизу
+   прокручиваемого меню. Работает и без скрипта (details), скрипт только закрывает и водит стрелками. #}
+{% set langs = languages() %}<details class="lang{% if lang_class %} {{ lang_class }}{% endif %}" data-lang>
+  <summary class="lang-pick" title="{{ _("Язык") }}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9M12 3c-2.5 2.6-3.8 5.6-3.8 9s1.3 6.4 3.8 9"/></svg><span class="visually-hidden">{{ _("Язык") }}: </span>{% for l in langs %}{% if l.current %}<span class="lang-now" lang="{{ l.lang }}">{{ l.name }}</span>{% endif %}{% endfor %}<svg class="lang-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></summary>
+  <form class="lang-menu" method="post" action="{{ url('language') }}"><input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}"><input type="hidden" name="next" value="{{ request.full_path }}">
+    {% for l in langs %}<button type="submit" name="language" value="{{ l.code }}" lang="{{ l.lang }}"{% if l.current %} aria-current="true"{% endif %}>{{ l.name }}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>{% endfor %}
+  </form>
+</details>

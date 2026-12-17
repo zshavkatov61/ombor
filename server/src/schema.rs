@@ -83,6 +83,7 @@ diesel::table! {
         phone -> Varchar,
         is_active -> Bool,
         created_at -> Timestamptz,
+        is_approved -> Bool,
     }
 }
 

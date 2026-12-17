@@ -37,6 +37,7 @@ pub fn router() -> Router<AppState> {
         .route("/login/", any(entry::login))
         .route("/logout/", any(entry::logout))
         .route("/signup/", any(entry::signup))
+        .route("/signup/sent/", any(entry::signup_sent))
         .route("/stock/", any(goods::stock))
         .route("/goods/", any(goods::goods))
         .route("/lookup/", any(goods::lookup))
