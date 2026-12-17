@@ -1,10 +1,18 @@
 {# Редактор строк. cost: показать цену. stock: показать остаток. zero: количество пустое. #}
-<div data-lines data-lookup="{{ url('lookup') }}"{% if cost %} data-cost="1"{% endif %}{% if zero %} data-zero="1"{% endif %}>
+<div data-lines data-lookup="{{ url('lookup') }}" data-import="{{ url('lines_import') }}"{% if cost %} data-cost="1"{% endif %}{% if zero %} data-zero="1"{% endif %}>
   <div class="field finder">
     <label for="search">{{ _("Добавить товар") }}</label>
     <input id="search" data-search type="search" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits" placeholder="{{ _("Название, артикул или штрихкод") }}">
     <ul id="hits" data-hits role="listbox" hidden></ul>
   </div>
+  {# Файл не отправляется с документом (без name): скрипт читает его отдельно и заполняет строки. #}
+  <div class="lines-file">
+    <input type="file" accept=".xlsx,.csv" hidden data-file-input aria-label="{{ _("Файл Excel со строками") }}">
+    <button class="btn small" type="button" data-file-pick>{{ _("Загрузить из Excel") }}</button>
+    <a href="{{ url('lines_template') }}{% if cost %}?cost=1{% endif %}">{{ _("Скачать шаблон") }}</a>
+    <span class="muted">{% if zero %}{{ _("Подойдёт и выгрузка остатков: количество берётся из столбца с названием места.") }}{% else %}{{ _("Столбцы: товар (название, артикул или штрихкод) и количество.") }}{% endif %}</span>
+  </div>
+  <div class="lines-report" data-file-report role="status" aria-live="polite" hidden></div>
   <p class="muted lines" data-blank>{{ _("Найдите товар или отсканируйте штрихкод, он появится в списке.") }}</p>
   <div class="scroll lines">
     <table hidden>

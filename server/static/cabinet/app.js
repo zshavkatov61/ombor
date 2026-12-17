@@ -143,7 +143,7 @@ if (editor) {
         cell(row, "num").dataset.sum = "";
       }
       const remove = document.createElement("button");
-      Object.assign(remove, { type: "button", className: "link", textContent: tr("Убрать") });
+      Object.assign(remove, { type: "button", className: "btn small", textContent: tr("Убрать") });
       remove.addEventListener("click", () => { row.remove(); refresh(); search.focus(); });
       cell(row, "num").append(remove);
     }
@@ -230,6 +230,69 @@ if (editor) {
     if (!ids.length) return;
     for (const product of await find({ ids })) showStock(tbody.querySelector(`tr[data-id="${product.id}"]`), product);
   });
+
+  // Строки из Excel: сервер узнаёт товары, здесь они встают в таблицу (повтор — меняет
+  // количество). Документ не проводится, пока человек не нажмёт кнопку сам.
+  const pick = editor.querySelector("[data-file-pick]");
+  const file = editor.querySelector("[data-file-input]");
+  const report = editor.querySelector("[data-file-report]");
+  const say = (...parts) => { report.replaceChildren(...parts); report.hidden = !parts.length; };
+  const put = (product, values) => {
+    const row = tbody.querySelector(`tr[data-id="${product.id}"]`);
+    if (!row) return add(product, values);
+    row.querySelector("[name=qty]").value = values.qty;
+    const price = row.querySelector("[name=cost]");
+    if (price && values.cost != null) price.value = values.cost;
+    refresh();
+    return row;
+  };
+  pick?.addEventListener("click", () => file.click());
+  file?.addEventListener("change", async () => {
+    const chosen = file.files[0];
+    if (!chosen) return;
+    const data = new FormData();
+    data.append("csrfmiddlewaretoken", editor.closest("form")?.querySelector("[name=csrfmiddlewaretoken]")?.value || "");
+    data.append("file", chosen);
+    const query = new URLSearchParams({ place: place?.value || "", zero: zero ? "1" : "" });
+    pick.disabled = true;
+    report.classList.remove("error");
+    say(tr("Читаю файл…"));
+    try {
+      const response = await fetch(`${editor.dataset.import}?${query}`, { method: "POST", body: data });
+      const result = await response.json();
+      if (result.error) {
+        report.classList.add("error");
+        return say(result.error);
+      }
+      for (const line of result.lines) put(line.product, line);
+      const parts = [];
+      const line = (text) => Object.assign(document.createElement("p"), { textContent: text });
+      parts.push(line(`${tr("Из файла добавлено строк: {n}.").replace("{n}", result.lines.length)} ${result.lines.length ? tr("Проверьте строки и проведите документ.") : ""}`));
+      if (result.skipped) parts.push(line(tr("Строк без количества пропущено: {n}.").replace("{n}", result.skipped)));
+      if (result.problems.length) {
+        report.classList.add("error");
+        parts.push(line(tr("Не узнаны строки файла:")));
+        const list = document.createElement("ul");
+        for (const problem of result.problems) {
+          list.append(Object.assign(document.createElement("li"), { textContent: `${tr("Строка {row}").replace("{row}", problem.row)}: ${problem.text}` }));
+        }
+        if (result.hidden) list.append(Object.assign(document.createElement("li"), { textContent: tr("И ещё: {n}.").replace("{n}", result.hidden) }));
+        parts.push(list);
+      }
+      say(...parts);
+    } catch {
+      report.classList.add("error");
+      say(tr("Нет связи с сервером, попробуйте ещё раз"));
+    } finally {
+      pick.disabled = false;
+      file.value = "";
+    }
+  });
+  // «Загрузить из Excel» со страницы списка: кнопка файла сразу под рукой.
+  if (pick && new URLSearchParams(location.search).get("import") === "1") {
+    pick.classList.add("primary");
+    pick.focus();
+  }
 
   const initial = JSON.parse(document.getElementById("initial-lines").textContent);
   if (initial.length) {

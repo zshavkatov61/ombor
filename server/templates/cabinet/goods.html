@@ -1,6 +1,6 @@
 {% extends "cabinet/base.html" %}{% block title %}{{ _("Движение товаров") }}{% endblock %}
 {% block content %}
-<div class="head"><div><h1>{{ _("Движение товаров") }}</h1><p class="sub">{% if user.is_store %}{{ _("Сколько вам отгрузили, сколько осталось и сколько продано.") }}{% else %}{{ _("Сколько пришло на склады, сколько ушло в магазины, сколько осталось и продано.") }}{% endif %}</p></div><div class="actions"><a class="btn" href="{{ query(format='csv', page='') }}">{{ _("Скачать для Excel") }}</a></div></div>
+<div class="head"><div><h1>{{ _("Движение товаров") }}</h1><p class="sub">{% if user.is_store %}{{ _("Сколько вам отгрузили, сколько осталось и сколько продано.") }}{% else %}{{ _("Сколько пришло на склады, сколько ушло в магазины, сколько осталось и продано.") }}{% endif %}</p></div><div class="actions"><a class="btn" href="{{ query(format='xlsx', page='') }}">{{ _("Скачать в Excel") }}</a></div></div>
 <form class="bar" data-auto>
   {% include "cabinet/_period.html" %}
   <div class="grow"><input type="search" name="q" value="{{ request.GET.q }}" placeholder="{{ _("Название, артикул или штрихкод") }}" aria-label="{{ _("Поиск") }}"></div>

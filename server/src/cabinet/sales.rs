@@ -13,11 +13,13 @@ use serde::Serialize;
 
 use super::common::{self, Pager, not_found, period_from, period_value, places_value, render, server_error, to_int};
 use super::home::user_names;
+use super::sheets::{self, Kind, Table};
 use crate::domain::access;
 use crate::domain::reports;
 use crate::error::AppResult;
-use crate::models::{Device, Location, Sale, SaleItem, Shift, role, sale_kind};
-use crate::schema::{companies_device, companies_location, sales_sale, sales_saleitem, sales_shift};
+use crate::i18n::{self, Locale};
+use crate::models::{Device, Location, Product, Sale, SaleItem, Shift, role, sale_kind};
+use crate::schema::{catalog_product, companies_device, companies_location, sales_sale, sales_saleitem, sales_shift};
 use crate::time::Moment;
 use crate::web::Web;
 
@@ -60,6 +62,8 @@ pub async fn sales(mut web: Web, body: Bytes) -> Response {
     };
     let (user, get) = (cab.user.clone(), cab.get.clone());
     let (period, days) = period_from(&cab.get, 7);
+    let (export, locale) = (sheets::wanted(&get), i18n::current());
+    let _slot = if export { super::excel::SLOT.acquire().await.ok() } else { None };
     let outcome = web
         .state
         .db
@@ -72,7 +76,6 @@ pub async fn sales(mut web: Web, body: Bytes) -> Response {
                 None => stores.clone(),
             };
             let scope_ids: Vec<i64> = scope.iter().map(|s| s.id).collect();
-            let revenue = reports::sales_by_store(conn, &scope, &period)?;
             let filtered = || {
                 sales_sale::table
                     .filter(sales_sale::store_id.eq_any(scope_ids.clone()))
@@ -81,10 +84,11 @@ pub async fn sales(mut web: Web, body: Bytes) -> Response {
             };
             let count: i64 = filtered().count().get_result(conn)?;
             let pager = Pager::new(count, get.get("page"));
+            let (offset, limit) = sheets::window(export, &pager);
             let receipts: Vec<Sale> = filtered()
                 .order((sales_sale::sold_at.desc(), sales_sale::id.desc()))
-                .offset(pager.offset())
-                .limit(common::PAGE_SIZE)
+                .offset(offset)
+                .limit(limit)
                 .select(Sale::as_select())
                 .load(conn)?;
             let devices = devices_of_shifts(conn, receipts.iter().map(|s| s.shift_id).collect())?;
@@ -105,6 +109,10 @@ pub async fn sales(mut web: Web, body: Bytes) -> Response {
                     total: s.total,
                 })
                 .collect();
+            if export {
+                return Ok(Err(sales_book(conn, &rows, locale)?));
+            }
+            let revenue = reports::sales_by_store(conn, &scope, &period)?;
             let total = reports::sales_total(conn, &scope, &period)?;
             let chart = if period.days() > 1 { reports::sales_by_day(conn, &scope, &period)? } else { Vec::new() };
             // Сортировка устойчивая: при равной выручке магазины остаются по названию.
@@ -114,7 +122,7 @@ pub async fn sales(mut web: Web, body: Bytes) -> Response {
                 .collect();
             by_store.sort_by_key(|s| std::cmp::Reverse(s.revenue));
             let top = reports::top_products(conn, &scope, &period, 10)?;
-            Ok(minijinja::context! {
+            Ok(Ok(minijinja::context! {
                 stores => places_value(&stores),
                 chosen => chosen.map(|s| s.id),
                 total => Value::from(Serde(&total)),
@@ -122,16 +130,85 @@ pub async fn sales(mut web: Web, body: Bytes) -> Response {
                 by_store => Value::from(Serde(&by_store)),
                 top => Value::from(Serde(&top)),
                 page => Value::from(Serde(&pager.page(rows))),
-            })
+            }))
         })
         .await;
     match outcome {
-        Ok(page) => {
+        Ok(Ok(page)) => {
             let page = minijinja::context! { period => period_value(&period), days => days, ..page };
             render(&mut web, &cab, "cabinet/sales.html", page).await
         }
+        Ok(Err(bytes)) => sheets::respond(&web, bytes, "Продажи", "sales", &cab.company.name, locale),
         Err(e) => server_error(&web, e),
     }
+}
+
+/// Чеки за период в Excel: лист чеков и лист их строк. У возврата суммы и количество со
+/// знаком минус: так итоги в Excel сходятся с выручкой.
+fn sales_book(conn: &mut PgConnection, rows: &[SaleRow], locale: Locale) -> AppResult<Vec<u8>> {
+    let sign = |row: &SaleRow| if row.kind == sale_kind::RETURN { -Decimal::ONE } else { Decimal::ONE };
+    let mut receipts = Table::new(locale, "Чеки")
+        .col("Чек", 9.0, Kind::Qty)
+        .col("Вид", 12.0, Kind::Text)
+        .col("Время", 17.0, Kind::Time)
+        .col("Магазин", 24.0, Kind::Text)
+        .col("Касса", 18.0, Kind::Text)
+        .col("Кассир", 20.0, Kind::Text)
+        .col("Наличные", 15.0, Kind::Money)
+        .col("Карта", 15.0, Kind::Money)
+        .col("Итого", 15.0, Kind::Money);
+    for r in rows.iter().take(sheets::LIMIT as usize + 1) {
+        let kind = receipts.t(sale_kind::label(&r.kind)).into_owned();
+        receipts.push(vec![
+            r.number.into(),
+            kind.into(),
+            r.sold_at.into(),
+            r.store.as_str().into(),
+            r.device.as_str().into(),
+            r.cashier.as_str().into(),
+            (r.paid_cash * sign(r)).into(),
+            (r.paid_card * sign(r)).into(),
+            (r.total * sign(r)).into(),
+        ]);
+    }
+    let by_id: std::collections::HashMap<i64, &SaleRow> = rows.iter().map(|r| (r.id, r)).collect();
+    let items: Vec<(SaleItem, Product)> = sales_saleitem::table
+        .inner_join(catalog_product::table)
+        .filter(sales_saleitem::sale_id.eq_any(by_id.keys().copied().collect::<Vec<_>>()))
+        .order((sales_saleitem::sale_id.desc(), sales_saleitem::id.asc()))
+        .limit(sheets::LIMIT + 1)
+        .select((SaleItem::as_select(), Product::as_select()))
+        .load(conn)?;
+    let mut lines = Table::new(locale, "Строки")
+        .col("Чек", 9.0, Kind::Qty)
+        .col("Вид", 12.0, Kind::Text)
+        .col("Время", 17.0, Kind::Time)
+        .col("Магазин", 24.0, Kind::Text)
+        .col("Товар", 36.0, Kind::Text)
+        .col("Артикул", 14.0, Kind::Text)
+        .col("Единица", 9.0, Kind::Text)
+        .col("Количество", 12.0, Kind::Qty)
+        .col("Цена", 15.0, Kind::Money)
+        .col("Сумма", 15.0, Kind::Money);
+    for (item, product) in &items {
+        let Some(r) = by_id.get(&item.sale_id) else { continue };
+        let (kind, unit) = (lines.t(sale_kind::label(&r.kind)).into_owned(), lines.t(product.unit_label()).into_owned());
+        // Название — как в чеке: у товара его могли с тех пор поменять.
+        let name = if item.name.is_empty() { product.name.as_str() } else { item.name.as_str() };
+        lines.push(vec![
+            r.number.into(),
+            kind.into(),
+            r.sold_at.into(),
+            r.store.as_str().into(),
+            name.into(),
+            product.sku.as_str().into(),
+            unit.into(),
+            (item.qty * sign(r)).into(),
+            item.price.into(),
+            (item.total * sign(r)).into(),
+        ]);
+    }
+    sheets::book(&[receipts, lines])
 }
 
 #[derive(Serialize)]

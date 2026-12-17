@@ -1,6 +1,7 @@
 {% extends "cabinet/base.html" %}{% block title %}{{ _("Перемещения") }}{% endblock %}
 {% block content %}
 <div class="head"><h1>{{ _("Перемещения") }}</h1><div class="actions">
+  <a class="btn" href="{{ query(format='xlsx', page='') }}">{{ _("Скачать в Excel") }}</a><a class="btn" href="{{ url('transfers_new') }}?mode={% if user.is_store %}request{% else %}ship{% endif %}&amp;import=1">{{ _("Загрузить из Excel") }}</a>
   {% if user.is_store %}<a class="btn" href="{{ url('transfers_new') }}?mode=ship">{{ _("Вернуть на склад") }}</a><a class="btn primary" href="{{ url('transfers_new') }}?mode=request">{{ _("Заказать со склада") }}</a>
   {% else %}{% if user.is_company %}<a class="btn" href="{{ url('transfers_new') }}?mode=request">{{ _("Заявка от магазина") }}</a>{% endif %}<a class="btn primary" href="{{ url('transfers_new') }}?mode=ship">{{ _("Отгрузить") }}</a>{% endif %}
 </div></div>

@@ -14,11 +14,13 @@ use serde::Serialize;
 use super::common::{self, Cab, found, not_allowed, not_found, path, render, say, server_error};
 use super::entry::{create_user, username_taken};
 use super::forms::{self, Data, Field, Form, USERNAME_RULES, USERNAME_TAKEN, Widget};
+use super::sheets::{self, Kind, Table, V};
 use crate::auth;
 use crate::db;
 use crate::domain::{py, sessions};
 use crate::error::{AppError, AppResult};
 use crate::events;
+use crate::i18n::{self, Locale};
 use crate::models::{Device, Location, User, place_kind, role};
 use crate::schema::{companies_device, companies_location, companies_location_warehouses as links, users_user};
 use crate::time::{self, Moment};
@@ -133,14 +135,25 @@ struct PlaceRow {
 enum Outcome {
     Page(Value),
     Missing,
-    Done { level: &'static str, message: String, to: String },
+    Done {
+        level: &'static str,
+        message: String,
+        to: String,
+    },
     // Свой пароль сменён: сессий больше нет, сообщение ждёт нового входа.
-    Relogin { message: String },
+    Relogin {
+        message: String,
+    },
+    /// «Скачать в Excel».
+    File(Vec<u8>),
 }
 
 async fn finish(web: &mut Web, cab: &Cab, template: &str, outcome: AppResult<Outcome>) -> Response {
     match outcome {
         Ok(Outcome::Page(page)) => render(web, cab, template, page).await,
+        Ok(Outcome::File(bytes)) => {
+            sheets::respond(web, bytes, "Склады и магазины", "places", &cab.company.name, i18n::current())
+        }
         Ok(Outcome::Missing) => not_found(web),
         Ok(Outcome::Done { level, message, to }) => {
             say(web, level, message).await;
@@ -165,6 +178,7 @@ pub async fn places(mut web: Web, body: Bytes) -> Response {
         Err(response) => return response,
     };
     let (company_id, post, is_post) = (cab.company.id, cab.post.clone(), cab.is_post);
+    let export = (!is_post && sheets::wanted(&cab.get)).then(i18n::current);
     let outcome = web
         .state
         .db
@@ -240,6 +254,9 @@ pub async fn places(mut web: Web, body: Bytes) -> Response {
                     }
                 })
                 .collect();
+            if let Some(locale) = export {
+                return Ok(Outcome::File(places_book(conn, company_id, &items, &rows, locale)?));
+            }
             let (warehouses, stores): (Vec<&PlaceRow>, Vec<&PlaceRow>) =
                 rows.iter().partition(|row| by_id.get(&row.id).is_some_and(|p| p.is_warehouse()));
             let owners: Vec<User> = users_user::table
@@ -275,6 +292,65 @@ fn candidates(conn: &mut PgConnection, company_id: i64, kind: &str, linked: &[i6
 }
 
 /// Название места в списках связей: закрытое помечено, чтобы было видно, почему связь не работает.
+/// Склады и магазины в Excel: лист мест и лист всех входов компании.
+fn places_book(
+    conn: &mut PgConnection,
+    company_id: i64,
+    places: &[Location],
+    rows: &[PlaceRow],
+    locale: Locale,
+) -> AppResult<Vec<u8>> {
+    let mut sheet = Table::new(locale, "Склады и магазины")
+        .col("Название", 28.0, Kind::Text)
+        .col("Вид", 11.0, Kind::Text)
+        .col("Адрес", 32.0, Kind::Text)
+        .col("Телефон", 16.0, Kind::Text)
+        .col("Работает", 10.0, Kind::Text)
+        .col("Связан с", 40.0, Kind::Text)
+        .col("Входов", 9.0, Kind::Qty)
+        .col("Касс", 9.0, Kind::Qty);
+    let (yes, no) = (sheet.t("да").into_owned(), sheet.t("нет").into_owned());
+    for (place, row) in places.iter().zip(rows) {
+        let kind = sheet.t(place.kind_label()).into_owned();
+        sheet.push(vec![
+            place.name.as_str().into(),
+            kind.into(),
+            place.address.as_str().into(),
+            place.phone.as_str().into(),
+            if place.is_active { yes.as_str() } else { no.as_str() }.into(),
+            row.links.join(", ").into(),
+            row.people.into(),
+            if place.is_store() { V::from(row.kassas) } else { V::Empty },
+        ]);
+    }
+    let users: Vec<User> = users_user::table
+        .filter(users_user::company_id.eq(company_id))
+        .order((users_user::location_id.asc().nulls_first(), users_user::username.asc()))
+        .select(User::as_select())
+        .load(conn)?;
+    let names: HashMap<i64, &str> = places.iter().map(|p| (p.id, p.name.as_str())).collect();
+    let mut logins = Table::new(locale, "Входы")
+        .col("Имя", 24.0, Kind::Text)
+        .col("Логин", 20.0, Kind::Text)
+        .col("Где", 26.0, Kind::Text)
+        .col("Менеджер", 11.0, Kind::Text)
+        .col("Работает", 10.0, Kind::Text)
+        .col("Последний вход", 17.0, Kind::Time);
+    let company = logins.t("Вся компания").into_owned();
+    for user in &users {
+        let place = user.location_id.and_then(|id| names.get(&id).copied()).unwrap_or(company.as_str());
+        logins.push(vec![
+            user.name.as_str().into(),
+            user.username.as_str().into(),
+            place.into(),
+            if user.is_manager { yes.as_str().into() } else { V::Empty },
+            if user.is_active { yes.as_str() } else { no.as_str() }.into(),
+            user.last_login.into(),
+        ]);
+    }
+    sheets::book(&[sheet, logins])
+}
+
 fn link_label(place: &Location) -> String {
     if place.is_active { place.name.clone() } else { format!("{name} (закрыт)", name = place.name) }
 }

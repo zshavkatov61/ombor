@@ -18,6 +18,7 @@ use super::common::{
 };
 use super::forms::{Data, Field, Form, Widget};
 use super::pyfmt;
+use super::sheets::{self, Kind, Table, V};
 use crate::db;
 use crate::domain::access;
 use crate::domain::py;
@@ -105,13 +106,24 @@ pub async fn stock(mut web: Web, body: Bytes) -> Response {
         Err(response) => return response,
     };
     let (user, company_id, get) = (cab.user.clone(), cab.company.id, cab.get.clone());
-    match web.state.db.run(move |conn| stock_page(conn, &user, company_id, &get)).await {
-        Ok(page) => render(&mut web, &cab, "cabinet/stock.html", page).await,
+    let locale = i18n::current();
+    let export = sheets::wanted(&get).then_some(locale);
+    let _slot = if export.is_some() { super::excel::SLOT.acquire().await.ok() } else { None };
+    match web.state.db.run(move |conn| stock_page(conn, &user, company_id, &get, export)).await {
+        Ok(Ok(page)) => render(&mut web, &cab, "cabinet/stock.html", page).await,
+        Ok(Err(bytes)) => sheets::respond(&web, bytes, "Остатки", "stock", &cab.company.name, locale),
         Err(e) => server_error(&web, e),
     }
 }
 
-fn stock_page(conn: &mut PgConnection, user: &User, company_id: i64, get: &Params) -> AppResult<Value> {
+/// Страница остатков или, при выгрузке (export — язык книги), книга Excel с теми же строками.
+fn stock_page(
+    conn: &mut PgConnection,
+    user: &User,
+    company_id: i64,
+    get: &Params,
+    export: Option<Locale>,
+) -> AppResult<Result<Value, Vec<u8>>> {
     use crate::schema::companies_location as places_t;
     // Магазин видит свой остаток первым, остальные начинают со складов.
     let query = access::visible_locations_query(user);
@@ -155,10 +167,11 @@ fn stock_page(conn: &mut PgConnection, user: &User, company_id: i64, get: &Param
     };
     let count: i64 = filtered().count().get_result(conn)?;
     let pager = Pager::new(count, get.get("page"));
+    let (offset, limit) = sheets::window(export.is_some(), &pager);
     let products: Vec<Product> = filtered()
         .order((catalog_product::name.asc(), catalog_product::id.asc()))
-        .offset(pager.offset())
-        .limit(common::PAGE_SIZE)
+        .offset(offset)
+        .limit(limit)
         .select(Product::as_select())
         .load(conn)?;
     let mut groups = Vec::new();
@@ -204,13 +217,33 @@ fn stock_page(conn: &mut PgConnection, user: &User, company_id: i64, get: &Param
             }
         })
         .collect();
+    if let Some(locale) = export {
+        // Столбцы мест — как на странице: сначала склады (у магазина — он сам), потом магазины.
+        let mut table = Table::new(locale, "Остатки")
+            .col("Код", 9.0, Kind::Qty)
+            .col("Товар", 36.0, Kind::Text)
+            .col("Артикул", 14.0, Kind::Text)
+            .col("Единица", 9.0, Kind::Text)
+            .col("Всего", 12.0, Kind::Qty);
+        for place in &columns {
+            table = table.col_named(&place.name, 16.0_f64.max(place.name.chars().count() as f64 + 2.0).min(30.0), Kind::Qty);
+        }
+        for (product, row) in products.iter().zip(&rows) {
+            let unit = table.t(product.unit_label()).into_owned();
+            let mut cells: Vec<V> =
+                vec![product.id.into(), product.name.as_str().into(), product.sku.as_str().into(), unit.into(), row.total.into()];
+            cells.extend(row.cells.iter().map(|cell| V::from(cell.qty.filter(|q| !q.is_zero()))));
+            table.push(cells);
+        }
+        return Ok(Err(sheets::book(&[table])?));
+    }
     let column_views: Vec<Column> = columns
         .iter()
         .enumerate()
         .map(|(i, p)| Column { id: p.id, name: p.name.clone(), edge: i == 0 || columns[i - 1].kind != p.kind })
         .collect();
     let categories = categories(conn, company_id)?;
-    Ok(minijinja::context! {
+    Ok(Ok(minijinja::context! {
         places => common::places_value(&places),
         columns => Value::from(Serde(&column_views)),
         groups => Value::from(Serde(&groups)),
@@ -219,7 +252,7 @@ fn stock_page(conn: &mut PgConnection, user: &User, company_id: i64, get: &Param
         chosen => chosen,
         missing => chosen != 0 && picked.is_none(),
         categories => categories_value(&categories),
-    })
+    }))
 }
 
 // --- Движение товаров ----------------------------------------------------------
@@ -244,6 +277,8 @@ pub async fn goods(mut web: Web, body: Bytes) -> Response {
     let (user, company_id, get) = (cab.user.clone(), cab.company.id, cab.get.clone());
     let (period, days) = period_from(&cab.get, 30);
     let csv = cab.get.get("format") == Some("csv");
+    let (xlsx, locale) = (sheets::wanted(&cab.get), i18n::current());
+    let _slot = if xlsx { super::excel::SLOT.acquire().await.ok() } else { None };
     let loaded = web
         .state
         .db
@@ -256,7 +291,13 @@ pub async fn goods(mut web: Web, body: Bytes) -> Response {
             if csv {
                 let products: Vec<Product> = filtered().order(order).select(Product::as_select()).load(conn)?;
                 let rows = reports::goods_flow(conn, &products, &warehouses, &stores, &period)?;
-                return Ok(Err(goods_csv(&user, &rows, i18n::current())));
+                return Ok(Err(Download::Csv(goods_csv(&user, &rows, i18n::current()))));
+            }
+            if xlsx {
+                let products: Vec<Product> =
+                    filtered().order(order).limit(sheets::LIMIT + 1).select(Product::as_select()).load(conn)?;
+                let rows = reports::goods_flow(conn, &products, &warehouses, &stores, &period)?;
+                return Ok(Err(Download::Xlsx(goods_book(&user, &rows, locale)?)));
             }
             let count: i64 = filtered().count().get_result(conn)?;
             let pager = Pager::new(count, get.get("page"));
@@ -291,9 +332,61 @@ pub async fn goods(mut web: Web, body: Bytes) -> Response {
             let page = minijinja::context! { period => period_value(&period), days => days, ..page };
             render(&mut web, &cab, "cabinet/goods.html", page).await
         }
-        Ok(Err(text)) => csv_response(&web, &period, text),
+        Ok(Err(Download::Csv(text))) => csv_response(&web, &period, text),
+        Ok(Err(Download::Xlsx(bytes))) => sheets::respond(&web, bytes, "Движение товаров", "goods", &cab.company.name, locale),
         Err(e) => server_error(&web, e),
     }
+}
+
+/// Файл вместо страницы: CSV (прежняя ссылка) или книга Excel.
+enum Download {
+    Csv(String),
+    Xlsx(Vec<u8>),
+}
+
+/// Движение товаров в Excel: те же столбцы, что в CSV, числами.
+fn goods_book(user: &User, rows: &[reports::GoodsRow], locale: Locale) -> AppResult<Vec<u8>> {
+    let mut table = Table::new(locale, "Движение товаров").col("Товар", 36.0, Kind::Text).col("Артикул", 14.0, Kind::Text).col(
+        "Единица",
+        9.0,
+        Kind::Text,
+    );
+    if !user.is_store() {
+        table = table.col("Пришло на склады за период", 16.0, Kind::Qty);
+    }
+    for title in [
+        "Отгружено в магазины за период",
+        "На складах сейчас",
+        "В пути сейчас",
+        "В магазинах сейчас",
+        "Продано сегодня",
+        "Продано за 7 дней",
+        "Продано за 30 дней",
+        "Продано за период",
+    ] {
+        table = table.col(title, 16.0, Kind::Qty);
+    }
+    for row in rows {
+        let unit = table.t(row.product.unit_label()).into_owned();
+        let mut cells: Vec<V> = vec![row.product.name.as_str().into(), row.product.sku.as_str().into(), unit.into()];
+        if !user.is_store() {
+            cells.push(row.received.into());
+        }
+        for value in [
+            row.shipped,
+            row.in_warehouses,
+            row.in_transit,
+            row.in_stores,
+            row.sold.day,
+            row.sold.week,
+            row.sold.month,
+            row.sold.period,
+        ] {
+            cells.push(value.into());
+        }
+        table.push(cells);
+    }
+    sheets::book(&[table])
 }
 
 /// Число для Excel: без лишних нулей, с запятой; ноль любой точности — «0».
@@ -997,7 +1090,18 @@ fn lookup_json(conn: &mut PgConnection, user: &User, company_id: i64, get: &Para
         let query = if use_exact { exact() } else { search_products(base(), Some(&text)) };
         query.order(order).limit(12).select(Product::as_select()).load(conn)?
     };
-    let place_id = to_int(get.get("place"));
+    let products = editor_products(conn, user, &found, to_int(get.get("place")))?;
+    Ok(pyfmt::json_dumps(&json!({ "products": products }), false))
+}
+
+/// Товары для редактора строк документа: название, единица, цена закупки и остаток на месте
+/// place_id (если оно видно пользователю). Общая для поиска и загрузки строк из Excel.
+pub(super) fn editor_products(
+    conn: &mut PgConnection,
+    user: &User,
+    found: &[Product],
+    place_id: i64,
+) -> AppResult<Vec<serde_json::Value>> {
     let place: Option<Location> = access::visible_locations_query(user)
         .filter(companies_location::id.eq(place_id))
         .select(Location::as_select())
@@ -1029,5 +1133,5 @@ fn lookup_json(conn: &mut PgConnection, user: &User, company_id: i64, get: &Para
             })
         })
         .collect();
-    Ok(pyfmt::json_dumps(&json!({ "products": products }), false))
+    Ok(products)
 }

@@ -72,7 +72,7 @@ const SHOWN_ERRORS: usize = 200;
 const BATCH: i64 = 500;
 
 /// Одна выгрузка или загрузка за раз на весь сервер: каждая держит в памяти мегабайты.
-static SLOT: Semaphore = Semaphore::const_new(1);
+pub(super) static SLOT: Semaphore = Semaphore::const_new(1);
 
 const NO_FILE: &str = "Выберите файл.";
 const BROKEN: &str = "Файл не дошёл целиком. Попробуйте ещё раз.";
@@ -419,24 +419,61 @@ struct Row {
     cells: Vec<Cell>,
 }
 
-/// Прочитанная таблица: какие столбцы есть и строки с товарами.
-#[derive(Default)]
+/// Прочитанная таблица: какие столбцы есть и строки.
 struct Sheet {
-    present: [bool; COLS],
+    present: Vec<bool>,
     rows: Vec<Row>,
 }
 
+/// Заголовок (header_key) → столбец раскладки.
+type FindColumn = Box<dyn Fn(&str) -> Option<usize> + Send>;
+
+/// Какие столбцы читает загрузка: товары каталога или строки документа. Столбец — номер
+/// в строке Row (у товаров — Col as usize).
+struct Layout {
+    width: usize,
+    /// Заголовок (header_key) → столбец.
+    find: FindColumn,
+    /// Заголовок столбца для сообщения об ошибке.
+    title: Box<dyn Fn(usize) -> String + Send>,
+    /// Нашлась ли строка заголовков: по найденным в ней столбцам.
+    complete: fn(&[usize]) -> bool,
+    no_header: &'static str,
+    no_rows: &'static str,
+    max_rows: usize,
+    too_many: fn() -> String,
+}
+
+/// Каталог товаров: обязателен столбец «Название».
+fn products_layout() -> Layout {
+    Layout {
+        width: COLS,
+        find: Box::new(|key| column_for(key).map(|col| col as usize)),
+        title: Box::new(|index| COLUMNS[index].1.to_string()),
+        complete: |columns| columns.contains(&(Col::Name as usize)),
+        no_header: NO_HEADER,
+        no_rows: NO_ROWS,
+        max_rows: MAX_ROWS,
+        too_many: || format!("В файле больше {MAX_ROWS} строк с товарами. Разделите его на несколько файлов."),
+    }
+}
+
 /// Собирает строки листа: ищет заголовок, оставляет нужные столбцы, следит за пределами.
-#[derive(Default)]
 struct Collector {
-    /// Номер столбца файла → столбец товара; None, пока заголовок не найден.
-    header: Option<HashMap<u32, Col>>,
+    layout: Layout,
+    /// Номер столбца файла → столбец раскладки; None, пока заголовок не найден.
+    header: Option<HashMap<u32, usize>>,
     seen: usize,
     text: usize,
     sheet: Sheet,
 }
 
 impl Collector {
+    fn new(layout: Layout) -> Collector {
+        let sheet = Sheet { present: vec![false; layout.width], rows: Vec::new() };
+        Collector { layout, header: None, seen: 0, text: 0, sheet }
+    }
+
     /// Нужна ли ячейка этого столбца: до заголовка — первые столбцы, после — только знакомые.
     fn wants(&self, column: u32) -> bool {
         match &self.header {
@@ -453,16 +490,16 @@ impl Collector {
         let Some(map) = &self.header else {
             return self.find_header(cells);
         };
-        if self.sheet.rows.len() >= MAX_ROWS {
-            return Err(format!("В файле больше {MAX_ROWS} строк с товарами. Разделите его на несколько файлов."));
+        if self.sheet.rows.len() >= self.layout.max_rows {
+            return Err((self.layout.too_many)());
         }
-        let mut row = Row { number, cells: vec![Cell::Empty; COLS] };
+        let mut row = Row { number, cells: vec![Cell::Empty; self.layout.width] };
         for (column, cell) in cells {
             if let Some(col) = map.get(&column) {
                 if let Cell::Text(text) = &cell {
                     self.text += text.len();
                 }
-                row.cells[*col as usize] = cell;
+                row.cells[*col] = cell;
             }
         }
         if self.text > MAX_TEXT {
@@ -474,22 +511,22 @@ impl Collector {
 
     fn find_header(&mut self, cells: Vec<(u32, Cell)>) -> Result<(), String> {
         self.seen += 1;
-        let columns: Vec<(u32, Col)> = cells
+        let columns: Vec<(u32, usize)> = cells
             .iter()
             .filter_map(|(column, cell)| match cell {
-                Cell::Text(text) => column_for(&header_key(text)).map(|col| (*column, col)),
+                Cell::Text(text) => (self.layout.find)(&header_key(text)).map(|col| (*column, col)),
                 _ => None,
             })
             .collect();
-        if !columns.iter().any(|(_, col)| *col == Col::Name) {
-            return if self.seen >= HEADER_ROWS { Err(NO_HEADER.into()) } else { Ok(()) };
+        if !(self.layout.complete)(&columns.iter().map(|(_, col)| *col).collect::<Vec<_>>()) {
+            return if self.seen >= HEADER_ROWS { Err(self.layout.no_header.into()) } else { Ok(()) };
         }
         let mut map = HashMap::new();
         for (column, col) in columns {
-            if self.sheet.present[col as usize] {
-                return Err(format!("Столбец «{column}» в заголовке встречается дважды.", column = title(col)));
+            if self.sheet.present[col] {
+                return Err(format!("Столбец «{column}» в заголовке встречается дважды.", column = (self.layout.title)(col)));
             }
-            self.sheet.present[col as usize] = true;
+            self.sheet.present[col] = true;
             map.insert(column, col);
         }
         self.header = Some(map);
@@ -498,10 +535,10 @@ impl Collector {
 
     fn finish(self) -> Result<Sheet, String> {
         if self.header.is_none() {
-            return Err(NO_HEADER.into());
+            return Err(self.layout.no_header.into());
         }
         if self.sheet.rows.is_empty() {
-            return Err(NO_ROWS.into());
+            return Err(self.layout.no_rows.into());
         }
         Ok(self.sheet)
     }
@@ -532,8 +569,8 @@ fn kind(name: &str, data: &[u8]) -> Result<Kind, &'static str> {
 }
 
 /// Таблица из файла. Работа процессора: вызывается в spawn_blocking.
-fn read_table(kind: Kind, data: &[u8]) -> Result<Sheet, String> {
-    let mut out = Collector::default();
+fn read_table(kind: Kind, data: &[u8], layout: Layout) -> Result<Sheet, String> {
+    let mut out = Collector::new(layout);
     match kind {
         Kind::Xlsx => read_xlsx(data, &mut out)?,
         Kind::Csv => read_csv(data, &mut out)?,
@@ -1170,7 +1207,7 @@ pub async fn import(mut web: Web, request: Request) -> Response {
         Err(problem) => return page(&mut web, &cab, Some(problem.into()), &[], &file_name).await,
     };
     let _slot = SLOT.acquire().await;
-    let sheet = match tokio::task::spawn_blocking(move || read_table(kind, &data)).await {
+    let sheet = match tokio::task::spawn_blocking(move || read_table(kind, &data, products_layout())).await {
         Ok(Ok(sheet)) => sheet,
         Ok(Err(problem)) => return page(&mut web, &cab, Some(problem), &[], &file_name).await,
         Err(e) => return server_error(&web, AppError::Internal(anyhow::anyhow!("разбор файла прервался: {e}"))),
@@ -1202,6 +1239,338 @@ async fn page(web: &mut Web, cab: &common::Cab, problem: Option<String>, errors:
     render(web, cab, "cabinet/products_import.html", context).await
 }
 
+// --- Строки документа из Excel ----------------------------------------------------
+//
+// «Загрузить из Excel» в редакторе строк (приход, перемещение, списание и пересчёт): файл
+// не проводит документ, а заполняет строки на странице, и человек проверяет их перед
+// «Провести». Товар ищется по «Коду» из выгрузок, артикулу, штрихкоду или точному названию.
+
+/// Строк документа в файле не больше.
+const MAX_LINES: usize = 2000;
+/// Сколько неузнанных строк показать; дальше — только их число.
+const SHOWN_PROBLEMS: usize = 50;
+const LINES_NO_HEADER: &str = "Не нашлась строка заголовков: нужны столбец товара («Товар», «Артикул», «Штрихкод» или \
+                               «Код») и столбец «Количество».";
+
+/// Столбцы строк документа (номер в Row).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Line {
+    Code,
+    Name,
+    Sku,
+    Barcode,
+    Qty,
+    Cost,
+}
+
+const LINE_COLUMNS: [(Line, &str); 6] = [
+    (Line::Code, "Код"),
+    (Line::Name, "Товар"),
+    (Line::Sku, "Артикул"),
+    (Line::Barcode, "Штрихкод"),
+    (Line::Qty, "Количество"),
+    (Line::Cost, "Закупочная цена"),
+];
+
+/// Заголовки выгрузок кабинета и привычных таблиц (накладные, 1С).
+const LINE_ALIASES: &[(Line, &str)] = &[(Line::Name, "Название"), (Line::Barcode, "Штрихкоды")];
+const LINE_WORDS: &[(Line, &str)] = &[
+    (Line::Name, "наименование"),
+    (Line::Name, "наименование товара"),
+    (Line::Qty, "кол-во"),
+    (Line::Qty, "кол."),
+    (Line::Qty, "кол"),
+    (Line::Qty, "факт"),
+    (Line::Cost, "цена закупки"),
+    (Line::Cost, "закупка"),
+    (Line::Cost, "цена"),
+];
+
+/// Строки документа. place — заголовок-название места: в выгрузке остатков количество места
+/// лежит в столбце с его названием, так файл остатков годится для пересчёта.
+fn lines_layout(place: Option<String>) -> Layout {
+    let place = place.map(|name| header_key(&name));
+    Layout {
+        width: LINE_COLUMNS.len(),
+        find: Box::new(move |key| {
+            LINE_COLUMNS
+                .iter()
+                .chain(LINE_ALIASES)
+                .find(|(_, name)| is_word(key, name))
+                .map(|c| c.0)
+                .or_else(|| LINE_WORDS.iter().find(|(_, word)| *word == key).map(|w| w.0))
+                .or_else(|| place.as_deref().filter(|name| *name == key).map(|_| Line::Qty))
+                .map(|line| line as usize)
+        }),
+        title: Box::new(|index| LINE_COLUMNS[index].1.to_string()),
+        complete: |columns| {
+            columns.contains(&(Line::Qty as usize))
+                && [Line::Code, Line::Name, Line::Sku, Line::Barcode].iter().any(|c| columns.contains(&(*c as usize)))
+        },
+        no_header: LINES_NO_HEADER,
+        no_rows: NO_ROWS,
+        max_rows: MAX_LINES,
+        too_many: || format!("В файле больше {MAX_LINES} строк. Разделите его на несколько файлов."),
+    }
+}
+
+/// Неузнанная строка файла.
+#[derive(Serialize)]
+struct LineProblem {
+    row: u32,
+    text: String,
+}
+
+/// Количество или цена из ячейки: пусто — None, не число или меньше нуля — ошибка.
+fn amount_of(cell: &Cell, locale: Locale) -> Result<Option<Decimal>, String> {
+    let Some(text) = number_of(cell)? else { return Ok(None) };
+    let value: Decimal = text.parse().map_err(|_| i18n::tf(locale, "«{value}» — не число.", &[("value", &text)]))?;
+    if value < Decimal::ZERO {
+        return Err(i18n::tf(locale, "«{value}» меньше нуля.", &[("value", &text)]));
+    }
+    Ok(Some(value.normalize()))
+}
+
+/// Строки из файла: товары и количества, неузнанные строки и сколько пропущено без количества.
+fn match_lines(
+    conn: &mut PgConnection,
+    user: &crate::models::User,
+    company_id: i64,
+    sheet: Sheet,
+    place_id: i64,
+    keep_zero: bool,
+) -> AppResult<serde_json::Value> {
+    use crate::schema::catalog_product as p;
+    let locale = i18n::current();
+    struct Wanted {
+        number: u32,
+        code: Option<i64>,
+        name: Option<String>,
+        sku: Option<String>,
+        barcode: Option<String>,
+        qty: Decimal,
+        cost: Option<Decimal>,
+    }
+    let mut problems: Vec<LineProblem> = Vec::new();
+    let mut wanted: Vec<Wanted> = Vec::new();
+    let mut skipped = 0usize;
+    for row in &sheet.rows {
+        let cell = |line: Line| &row.cells[line as usize];
+        let read = (|| -> Result<Option<Wanted>, String> {
+            let Some(qty) = amount_of(cell(Line::Qty), locale)? else { return Ok(None) };
+            if qty.is_zero() && !keep_zero {
+                return Ok(None);
+            }
+            Ok(Some(Wanted {
+                number: row.number,
+                code: code_of(cell(Line::Code)).ok().flatten(),
+                name: text_of(cell(Line::Name))?,
+                sku: text_of(cell(Line::Sku))?,
+                barcode: codes_of(cell(Line::Barcode))?.and_then(|codes| codes.into_iter().next()),
+                qty,
+                cost: amount_of(cell(Line::Cost), locale)?,
+            }))
+        })();
+        match read {
+            Ok(Some(line)) => wanted.push(line),
+            Ok(None) => skipped += 1,
+            Err(text) => problems.push(LineProblem { row: row.number, text: i18n::t(locale, &text).to_string() }),
+        }
+    }
+    drop(sheet);
+    let codes: Vec<i64> = wanted.iter().filter_map(|w| w.code).collect();
+    let skus: Vec<String> = wanted.iter().filter_map(|w| w.sku.as_ref()).map(|s| s.to_uppercase()).collect();
+    let barcodes: Vec<&str> = wanted.iter().filter_map(|w| w.barcode.as_deref()).collect();
+    let names: Vec<String> = wanted.iter().filter_map(|w| w.name.as_ref()).map(|n| n.to_uppercase()).collect();
+    let by_barcode: HashMap<String, i64> = catalog_barcode::table
+        .filter(catalog_barcode::company_id.eq(company_id))
+        .filter(catalog_barcode::code.eq_any(&barcodes))
+        .select((catalog_barcode::code, catalog_barcode::product_id))
+        .load::<(String, i64)>(conn)?
+        .into_iter()
+        .collect();
+    let found: Vec<Product> = common::company_products(company_id)
+        .filter(
+            p::id
+                .eq_any(&codes)
+                .or(common::upper(p::sku).eq_any(&skus))
+                .or(common::upper(p::name).eq_any(&names))
+                .or(p::id.eq_any(by_barcode.values().copied().collect::<Vec<_>>())),
+        )
+        .order((p::name.asc(), p::id.asc()))
+        .select(Product::as_select())
+        .load(conn)?;
+    let by_id: HashMap<i64, &Product> = found.iter().map(|p| (p.id, p)).collect();
+    let mut by_sku: HashMap<String, i64> = HashMap::new();
+    let mut by_name: HashMap<String, Vec<i64>> = HashMap::new();
+    for product in &found {
+        if !product.sku.is_empty() {
+            by_sku.insert(product.sku.to_uppercase(), product.id);
+        }
+        by_name.entry(product.name.to_uppercase()).or_default().push(product.id);
+    }
+    // Один товар в нескольких строках — одна строка документа с суммой количеств.
+    let mut order: Vec<i64> = Vec::new();
+    let mut lines: HashMap<i64, (Decimal, Option<Decimal>)> = HashMap::new();
+    for line in wanted {
+        let named = line.name.as_ref().and_then(|n| by_name.get(&n.to_uppercase()));
+        let id = line
+            .code
+            .filter(|id| by_id.contains_key(id))
+            .or_else(|| line.sku.as_ref().and_then(|s| by_sku.get(&s.to_uppercase()).copied()))
+            .or_else(|| line.barcode.as_ref().and_then(|b| by_barcode.get(b).copied()))
+            .or_else(|| named.filter(|ids| ids.len() == 1).map(|ids| ids[0]));
+        let what = line.name.clone().or(line.sku.clone()).or(line.barcode.clone()).or(line.code.map(|c| c.to_string()));
+        let Some(id) = id else {
+            let text = if named.is_some_and(|ids| ids.len() > 1) {
+                i18n::tf(
+                    locale,
+                    "Товаров с названием «{name}» несколько: укажите артикул или штрихкод.",
+                    &[("name", &what.unwrap_or_default())],
+                )
+            } else {
+                i18n::tf(locale, "Не нашёлся товар «{name}».", &[("name", &what.unwrap_or_default())])
+            };
+            problems.push(LineProblem { row: line.number, text });
+            continue;
+        };
+        if by_id.get(&id).is_some_and(|p| !p.is_active) {
+            let name = by_id.get(&id).map(|p| p.name.clone()).unwrap_or_default();
+            problems.push(LineProblem {
+                row: line.number,
+                text: i18n::tf(
+                    locale,
+                    "Товар «{name}» снят с продажи: верните его в продажу в карточке товара.",
+                    &[("name", &name)],
+                ),
+            });
+            continue;
+        }
+        let entry = lines.entry(id).or_insert_with(|| {
+            order.push(id);
+            (Decimal::ZERO, None)
+        });
+        entry.0 += line.qty;
+        if line.cost.is_some() {
+            entry.1 = line.cost;
+        }
+    }
+    let products: Vec<Product> = order.iter().filter_map(|id| by_id.get(id).map(|p| (*p).clone())).collect();
+    let views = goods::editor_products(conn, user, &products, place_id)?;
+    let result: Vec<serde_json::Value> = order
+        .iter()
+        .zip(views)
+        .map(|(id, product)| {
+            let (qty, cost) = lines[id];
+            serde_json::json!({
+                "product": product,
+                "qty": crate::num::fmt(qty),
+                "cost": cost.map(crate::num::fmt),
+            })
+        })
+        .collect();
+    problems.sort_by_key(|p| p.row);
+    let hidden = problems.len().saturating_sub(SHOWN_PROBLEMS);
+    problems.truncate(SHOWN_PROBLEMS);
+    Ok(serde_json::json!({ "lines": result, "problems": problems, "hidden": hidden, "skipped": skipped }))
+}
+
+fn json_reply(web: &Web, status: StatusCode, value: &serde_json::Value) -> Response {
+    let mut response = web.finish((status, value.to_string()));
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    response
+}
+
+/// /lines/import/: файл со строками документа → JSON для редактора строк.
+/// Адрес: place — место документа (остаток и столбец места), zero=1 — оставлять нулевое
+/// количество (пересчёт: «насчитали ноль»).
+pub async fn lines_import(mut web: Web, request: Request) -> Response {
+    let error = |web: &Web, text: &str| {
+        json_reply(web, StatusCode::BAD_REQUEST, &serde_json::json!({ "error": i18n::t(i18n::current(), text) }))
+    };
+    let multipart = web.method == Method::POST
+        && web
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("multipart/form-data"));
+    if !multipart {
+        return common::not_allowed(&web, "POST");
+    }
+    if let Err(e) = web.check_csrf(Some(&web.csrf_token)) {
+        return common::csrf_failure(&web, e);
+    }
+    let cab = match common::admit(&mut web, Params::default(), "lines_import", common::ANY_ROLE).await {
+        Ok(cab) => cab,
+        Err(response) => return response,
+    };
+    let upload = read_upload(request).await;
+    if let Err(e) = web.check_csrf(upload.token.as_deref().filter(|t| !t.is_empty())) {
+        return common::csrf_failure(&web, e);
+    }
+    let (file_name, data) = match (upload.problem, upload.file) {
+        (Some(problem), _) => return error(&web, problem),
+        (None, Some((name, data))) if !data.is_empty() => (name, data),
+        _ => return error(&web, NO_FILE),
+    };
+    let kind = match kind(&file_name, &data) {
+        Ok(kind) => kind,
+        Err(problem) => return error(&web, problem),
+    };
+    let get = Params::parse_or_empty(web.query.as_bytes());
+    let (place_id, keep_zero) = (common::to_int(get.get("place")), get.get("zero") == Some("1"));
+    let (user, company_id) = (cab.user.clone(), cab.company.id);
+    let place_user = user.clone();
+    let place: AppResult<Option<String>> = web
+        .state
+        .db
+        .run(move |conn| {
+            use crate::schema::companies_location as l;
+            Ok(crate::domain::access::visible_locations_query(&place_user)
+                .filter(l::id.eq(place_id))
+                .select(l::name)
+                .first::<String>(conn)
+                .optional()?)
+        })
+        .await;
+    let place = match place {
+        Ok(place) => place,
+        Err(e) => return server_error(&web, e),
+    };
+    let _slot = SLOT.acquire().await;
+    let sheet = match tokio::task::spawn_blocking(move || read_table(kind, &data, lines_layout(place))).await {
+        Ok(Ok(sheet)) => sheet,
+        Ok(Err(problem)) => return error(&web, &problem),
+        Err(e) => return server_error(&web, AppError::Internal(anyhow::anyhow!("разбор файла прервался: {e}"))),
+    };
+    match web.state.db.run(move |conn| match_lines(conn, &user, company_id, sheet, place_id, keep_zero)).await {
+        Ok(value) => json_reply(&web, StatusCode::OK, &value),
+        Err(e) => server_error(&web, e),
+    }
+}
+
+/// /lines/template/: пустая таблица со столбцами для строк документа (cost=1 — с ценой закупки).
+pub async fn lines_template(mut web: Web, body: Bytes) -> Response {
+    let cab = match common::enter(&mut web, &body, "lines_template", common::ANY_ROLE).await {
+        Ok(cab) => cab,
+        Err(response) => return response,
+    };
+    let locale = i18n::current();
+    let mut table = super::sheets::Table::new(locale, "Строки")
+        .col("Код", 9.0, super::sheets::Kind::Qty)
+        .col("Товар", 36.0, super::sheets::Kind::Text)
+        .col("Артикул", 14.0, super::sheets::Kind::Text)
+        .col("Штрихкод", 18.0, super::sheets::Kind::Text)
+        .col("Количество", 12.0, super::sheets::Kind::Qty);
+    if cab.get.get("cost") == Some("1") {
+        table = table.col("Закупочная цена", 16.0, super::sheets::Kind::Money);
+    }
+    match super::sheets::book(&[table]) {
+        Ok(bytes) => super::sheets::respond(&web, bytes, "Шаблон строк", "lines", &cab.company.name, locale),
+        Err(e) => server_error(&web, e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;
@@ -1209,7 +1578,7 @@ mod tests {
     use super::*;
 
     fn csv(text: &[u8]) -> Result<Sheet, String> {
-        read_table(Kind::Csv, text)
+        read_table(Kind::Csv, text, products_layout())
     }
 
     #[test]

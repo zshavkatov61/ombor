@@ -13,6 +13,8 @@ pub const URLS: &[(&str, &str)] = &[
     ("stock", "/stock/"),
     ("goods", "/goods/"),
     ("lookup", "/lookup/"),
+    ("lines_import", "/lines/import/"),
+    ("lines_template", "/lines/template/"),
     ("products", "/products/"),
     ("products_new", "/products/new/"),
     ("products_excel", "/products/excel/"),

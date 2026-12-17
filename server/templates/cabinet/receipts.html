@@ -1,6 +1,6 @@
 {% extends "cabinet/base.html" %}{% block title %}{{ _("Приход") }}{% endblock %}
 {% block content %}
-<div class="head"><h1>{{ _("Приход на склад") }}</h1><div class="actions"><a class="btn primary" href="{{ url('receipts_new') }}">{{ _("Оформить приход") }}</a></div></div>
+<div class="head"><h1>{{ _("Приход на склад") }}</h1><div class="actions"><a class="btn" href="{{ query(format='xlsx', page='') }}">{{ _("Скачать в Excel") }}</a><a class="btn" href="{{ url('receipts_new') }}?import=1">{{ _("Загрузить из Excel") }}</a><a class="btn primary" href="{{ url('receipts_new') }}">{{ _("Оформить приход") }}</a></div></div>
 {% if page.object_list %}<div class="scroll"><table>
   <thead><tr><th>{{ _("Номер") }}</th><th>{{ _("Дата") }}</th><th>{{ _("Склад") }}</th><th>{{ _("Поставщик") }}</th><th class="num">{{ _("Товаров") }}</th><th class="num">{{ _("Сумма") }}</th><th>{{ _("Оформил") }}</th></tr></thead>
   <tbody>{% for r in page.object_list %}<tr><td><a href="{{ url('receipts_detail', r.id) }}">№{{ r.number }}</a>{% if r.canceled %} <span class="tag off">{{ _("Отменён") }}</span>{% endif %}</td><td class="nowrap">{{ r.created_at|date("j E Y, H:i") }}</td><td>{{ r.warehouse }}</td><td>{{ r.supplier }}</td><td class="num">{{ r.lines }}</td><td class="num">{{ r.total|cab_money }}</td><td>{{ r.created_by }}</td></tr>{% endfor %}</tbody>

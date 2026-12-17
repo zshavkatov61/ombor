@@ -1,6 +1,6 @@
 {% extends "cabinet/base.html" %}{% block title %}{{ _("Остатки") }}{% endblock %}
 {% block content %}
-<div class="head"><h1>{{ _("Остатки") }}</h1>{% if user.is_store %}<div class="actions"><a class="btn primary" href="{{ url('transfers_new') }}?mode=request">{{ _("Заказать со склада") }}</a></div>{% endif %}</div>
+<div class="head"><h1>{{ _("Остатки") }}</h1><div class="actions"><a class="btn" href="{{ query(format='xlsx', page='') }}">{{ _("Скачать в Excel") }}</a><a class="btn" href="{{ url('adjustments_new', 'count') }}?import=1" title="{{ _("Пересчёт по файлу: подойдёт и эта выгрузка, количество берётся из столбца с названием места.") }}">{{ _("Загрузить пересчёт из Excel") }}</a>{% if user.is_store %}<a class="btn primary" href="{{ url('transfers_new') }}?mode=request">{{ _("Заказать со склада") }}</a>{% endif %}</div></div>
 <form class="bar" data-auto>
   <div class="grow"><input type="search" name="q" value="{{ request.GET.q }}" placeholder="{{ _("Название, артикул или штрихкод") }}" aria-label="{{ _("Поиск") }}"></div>
   {% if places|length > 1 %}<select name="place" aria-label="{{ _("Место") }}"><option value="">{{ _("Все места") }}</option>{% for p in places %}<option value="{{ p.id }}"{% if p.id == chosen %} selected{% endif %}>{{ p.name }}</option>{% endfor %}</select>{% endif %}

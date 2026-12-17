@@ -1,6 +1,6 @@
 {% extends "cabinet/base.html" %}{% block title %}{{ _("Продажи") }}{% endblock %}
 {% block content %}
-<div class="head"><h1>{{ _("Продажи") }}</h1></div>
+<div class="head"><h1>{{ _("Продажи") }}</h1><div class="actions"><a class="btn" href="{{ query(format='xlsx', page='') }}">{{ _("Скачать в Excel") }}</a></div></div>
 <form class="bar" data-auto>
   {% include "cabinet/_period.html" %}
   {% if stores|length > 1 %}<select name="store" aria-label="{{ _("Магазин") }}"><option value="">{{ _("Все магазины") }}</option>{% for s in stores %}<option value="{{ s.id }}"{% if s.id == chosen %} selected{% endif %}>{{ s.name }}</option>{% endfor %}</select>{% endif %}

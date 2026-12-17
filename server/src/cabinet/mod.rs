@@ -20,6 +20,7 @@ pub mod pyfmt;
 mod sales;
 pub mod seed;
 mod sessions;
+mod sheets;
 pub mod urls;
 
 use axum::Router;
@@ -41,6 +42,8 @@ pub fn router() -> Router<AppState> {
         .route("/stock/", any(goods::stock))
         .route("/goods/", any(goods::goods))
         .route("/lookup/", any(goods::lookup))
+        .route("/lines/import/", any(excel::lines_import))
+        .route("/lines/template/", any(excel::lines_template))
         .route("/products/", any(goods::products))
         .route("/products/new/", any(goods::product_new))
         .route("/products/excel/", any(excel::export))

@@ -19,9 +19,11 @@ use super::common::{
 };
 use super::filters::group;
 use super::home::{transfer_rows, user_names};
+use super::sheets::{self, Kind, Table, V};
 use crate::domain::access::{self, can_act_for};
 use crate::domain::stock::{self as services, Problems, Quantities};
 use crate::error::{AppError, AppResult};
+use crate::i18n::{self, Locale};
 use crate::models::{
     Adjustment, AdjustmentItem, Location, Product, Receipt, ReceiptItem, Supplier, Transfer, TransferItem, User, adjustment_kind,
     role, transfer_problem, transfer_settled, transfer_status,
@@ -37,13 +39,26 @@ use crate::web::Web;
 enum Outcome {
     Page(Value),
     Missing,
-    Done { message: String, to: String },
-    Failed { message: String, to: String },
+    Done {
+        message: String,
+        to: String,
+    },
+    Failed {
+        message: String,
+        to: String,
+    },
+    /// «Скачать в Excel»: книга, ключ названия раздела и латиница для имени файла.
+    File {
+        bytes: Vec<u8>,
+        title: &'static str,
+        slug: &'static str,
+    },
 }
 
 async fn finish(web: &mut Web, cab: &Cab, template: &str, outcome: AppResult<Outcome>) -> Response {
     match outcome {
         Ok(Outcome::Page(page)) => render(web, cab, template, page).await,
+        Ok(Outcome::File { bytes, title, slug }) => sheets::respond(web, bytes, title, slug, &cab.company.name, i18n::current()),
         Ok(Outcome::Missing) => not_found(web),
         Ok(Outcome::Done { message, to }) => {
             say(web, "success", message).await;
@@ -88,6 +103,8 @@ pub async fn receipts(mut web: Web, body: Bytes) -> Response {
         Err(response) => return response,
     };
     let (user, get) = (cab.user.clone(), cab.get.clone());
+    let (export, locale) = (sheets::wanted(&get), i18n::current());
+    let _slot = if export { super::excel::SLOT.acquire().await.ok() } else { None };
     let outcome = web
         .state
         .db
@@ -95,11 +112,12 @@ pub async fn receipts(mut web: Web, body: Bytes) -> Response {
             let places = own_ids(conn, &user)?;
             let count: i64 = stock_receipt::table.filter(stock_receipt::warehouse_id.eq_any(&places)).count().get_result(conn)?;
             let pager = Pager::new(count, get.get("page"));
+            let (offset, limit) = sheets::window(export, &pager);
             let items: Vec<Receipt> = stock_receipt::table
                 .filter(stock_receipt::warehouse_id.eq_any(&places))
                 .order(stock_receipt::id.desc())
-                .offset(pager.offset())
-                .limit(common::PAGE_SIZE)
+                .offset(offset)
+                .limit(limit)
                 .select(Receipt::as_select())
                 .load(conn)?;
             let ids: Vec<i64> = items.iter().map(|r| r.id).collect();
@@ -141,10 +159,76 @@ pub async fn receipts(mut web: Web, body: Bytes) -> Response {
                     }
                 })
                 .collect();
+            if export {
+                let bytes = receipts_book(conn, &rows, locale)?;
+                return Ok(Outcome::File { bytes, title: "Приход", slug: "receipts" });
+            }
             Ok(Outcome::Page(minijinja::context! { page => Value::from(Serde(&pager.page(rows))) }))
         })
         .await;
     finish(&mut web, &cab, "cabinet/receipts.html", outcome).await
+}
+
+/// Приходы в Excel: лист документов, как на странице, и лист их строк.
+fn receipts_book(conn: &mut PgConnection, rows: &[ReceiptRow], locale: Locale) -> AppResult<Vec<u8>> {
+    let mut docs = Table::new(locale, "Приходы")
+        .col("Номер", 9.0, Kind::Qty)
+        .col("Дата", 17.0, Kind::Time)
+        .col("Склад", 24.0, Kind::Text)
+        .col("Поставщик", 24.0, Kind::Text)
+        .col("Товаров", 10.0, Kind::Qty)
+        .col("Сумма", 16.0, Kind::Money)
+        .col("Оформил", 20.0, Kind::Text)
+        .col("Отменён", 10.0, Kind::Text);
+    let canceled = docs.t("да").into_owned();
+    for r in rows.iter().take(sheets::LIMIT as usize + 1) {
+        docs.push(vec![
+            r.number.into(),
+            r.created_at.into(),
+            r.warehouse.as_str().into(),
+            r.supplier.as_str().into(),
+            r.lines.into(),
+            r.total.into(),
+            r.created_by.as_str().into(),
+            if r.canceled { canceled.as_str().into() } else { V::Empty },
+        ]);
+    }
+    let by_id: HashMap<i64, &ReceiptRow> = rows.iter().map(|r| (r.id, r)).collect();
+    let items: Vec<(ReceiptItem, Product)> = stock_receiptitem::table
+        .inner_join(catalog_product::table)
+        .filter(stock_receiptitem::receipt_id.eq_any(by_id.keys().copied().collect::<Vec<_>>()))
+        .order((stock_receiptitem::receipt_id.desc(), stock_receiptitem::id.asc()))
+        .limit(sheets::LIMIT + 1)
+        .select((ReceiptItem::as_select(), Product::as_select()))
+        .load(conn)?;
+    let mut lines = Table::new(locale, "Строки")
+        .col("Номер", 9.0, Kind::Qty)
+        .col("Дата", 17.0, Kind::Time)
+        .col("Склад", 24.0, Kind::Text)
+        .col("Поставщик", 24.0, Kind::Text)
+        .col("Товар", 36.0, Kind::Text)
+        .col("Артикул", 14.0, Kind::Text)
+        .col("Единица", 9.0, Kind::Text)
+        .col("Количество", 12.0, Kind::Qty)
+        .col("Закупочная цена", 16.0, Kind::Money)
+        .col("Сумма", 16.0, Kind::Money);
+    for (item, product) in &items {
+        let Some(r) = by_id.get(&item.receipt_id) else { continue };
+        let unit = lines.t(product.unit_label()).into_owned();
+        lines.push(vec![
+            r.number.into(),
+            r.created_at.into(),
+            r.warehouse.as_str().into(),
+            r.supplier.as_str().into(),
+            product.name.as_str().into(),
+            product.sku.as_str().into(),
+            unit.into(),
+            item.qty.into(),
+            item.cost.into(),
+            (item.qty * item.cost).into(),
+        ]);
+    }
+    sheets::book(&[docs, lines])
 }
 
 pub async fn receipt_new(mut web: Web, body: Bytes) -> Response {
@@ -338,6 +422,8 @@ pub async fn transfers(mut web: Web, body: Bytes) -> Response {
         Err(response) => return response,
     };
     let (user, get) = (cab.user.clone(), cab.get.clone());
+    let (export, locale) = (sheets::wanted(&get), i18n::current());
+    let _slot = if export { super::excel::SLOT.acquire().await.ok() } else { None };
     let outcome = web
         .state
         .db
@@ -368,13 +454,18 @@ pub async fn transfers(mut web: Web, body: Bytes) -> Response {
             };
             let count: i64 = filtered().count().get_result(conn)?;
             let pager = Pager::new(count, get.get("page"));
+            let (offset, limit) = sheets::window(export, &pager);
             let items: Vec<Transfer> = filtered()
                 .order(stock_transfer::id.desc())
-                .offset(pager.offset())
-                .limit(common::PAGE_SIZE)
+                .offset(offset)
+                .limit(limit)
                 .select(Transfer::as_select())
                 .load(conn)?;
             let mut rows = transfer_rows(conn, items)?;
+            if export {
+                let bytes = transfers_book(conn, &rows, locale)?;
+                return Ok(Outcome::File { bytes, title: "Перемещения", slug: "transfers" });
+            }
             // Недостачи без решения склада: одним запросом на всю страницу.
             let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
             let found = services::discrepancies(conn, &ids)?;
@@ -407,6 +498,68 @@ pub async fn transfers(mut web: Web, body: Bytes) -> Response {
         })
         .await;
     finish(&mut web, &cab, "cabinet/transfers.html", outcome).await
+}
+
+/// Перемещения в Excel: лист документов и лист строк (заказано, отгружено, принято).
+fn transfers_book(conn: &mut PgConnection, rows: &[super::home::TransferRow], locale: Locale) -> AppResult<Vec<u8>> {
+    let mut docs = Table::new(locale, "Перемещения")
+        .col("Номер", 9.0, Kind::Qty)
+        .col("Состояние", 16.0, Kind::Text)
+        .col("Откуда", 24.0, Kind::Text)
+        .col("Куда", 24.0, Kind::Text)
+        .col("Товаров", 10.0, Kind::Qty)
+        .col("Создано", 17.0, Kind::Time)
+        .col("Кем", 20.0, Kind::Text);
+    for r in rows.iter().take(sheets::LIMIT as usize + 1) {
+        let status = docs.t(r.status_label).into_owned();
+        docs.push(vec![
+            r.number.into(),
+            status.into(),
+            r.source.as_str().into(),
+            r.target.as_str().into(),
+            r.lines.into(),
+            r.created_at.into(),
+            r.created_by.as_str().into(),
+        ]);
+    }
+    let by_id: HashMap<i64, &super::home::TransferRow> = rows.iter().map(|r| (r.id, r)).collect();
+    let items: Vec<(TransferItem, Product)> = stock_transferitem::table
+        .inner_join(catalog_product::table)
+        .filter(stock_transferitem::transfer_id.eq_any(by_id.keys().copied().collect::<Vec<_>>()))
+        .order((stock_transferitem::transfer_id.desc(), stock_transferitem::id.asc()))
+        .limit(sheets::LIMIT + 1)
+        .select((TransferItem::as_select(), Product::as_select()))
+        .load(conn)?;
+    let mut lines = Table::new(locale, "Строки")
+        .col("Номер", 9.0, Kind::Qty)
+        .col("Состояние", 16.0, Kind::Text)
+        .col("Откуда", 24.0, Kind::Text)
+        .col("Куда", 24.0, Kind::Text)
+        .col("Товар", 36.0, Kind::Text)
+        .col("Артикул", 14.0, Kind::Text)
+        .col("Единица", 9.0, Kind::Text)
+        .col("Заказано", 11.0, Kind::Qty)
+        .col("Отгружено", 11.0, Kind::Qty)
+        .col("Принято", 11.0, Kind::Qty)
+        .col("Комментарий", 30.0, Kind::Text);
+    for (item, product) in &items {
+        let Some(r) = by_id.get(&item.transfer_id) else { continue };
+        let (status, unit) = (lines.t(r.status_label).into_owned(), lines.t(product.unit_label()).into_owned());
+        lines.push(vec![
+            r.number.into(),
+            status.into(),
+            r.source.as_str().into(),
+            r.target.as_str().into(),
+            product.name.as_str().into(),
+            product.sku.as_str().into(),
+            unit.into(),
+            item.requested_qty.into(),
+            item.shipped_qty.into(),
+            item.received_qty.into(),
+            item.note.as_str().into(),
+        ]);
+    }
+    sheets::book(&[docs, lines])
 }
 
 /// Можно ли везти из source в target: склад — в подключённые к нему магазины и другие склады,
@@ -909,6 +1062,8 @@ pub async fn adjustments(mut web: Web, body: Bytes) -> Response {
         Err(response) => return response,
     };
     let (user, get) = (cab.user.clone(), cab.get.clone());
+    let (export, locale) = (sheets::wanted(&get), i18n::current());
+    let _slot = if export { super::excel::SLOT.acquire().await.ok() } else { None };
     let outcome = web
         .state
         .db
@@ -917,11 +1072,12 @@ pub async fn adjustments(mut web: Web, body: Bytes) -> Response {
             let count: i64 =
                 stock_adjustment::table.filter(stock_adjustment::location_id.eq_any(&places)).count().get_result(conn)?;
             let pager = Pager::new(count, get.get("page"));
+            let (offset, limit) = sheets::window(export, &pager);
             let items: Vec<Adjustment> = stock_adjustment::table
                 .filter(stock_adjustment::location_id.eq_any(&places))
                 .order(stock_adjustment::id.desc())
-                .offset(pager.offset())
-                .limit(common::PAGE_SIZE)
+                .offset(offset)
+                .limit(limit)
                 .select(Adjustment::as_select())
                 .load(conn)?;
             let ids: Vec<i64> = items.iter().map(|a| a.id).collect();
@@ -948,10 +1104,76 @@ pub async fn adjustments(mut web: Web, body: Bytes) -> Response {
                     approved_by: a.approved_by_id.and_then(|id| authors.get(&id).cloned()).unwrap_or_default(),
                 })
                 .collect();
+            if export {
+                let bytes = adjustments_book(conn, &rows, locale)?;
+                return Ok(Outcome::File { bytes, title: "Списания и пересчёт", slug: "adjustments" });
+            }
             Ok(Outcome::Page(minijinja::context! { page => Value::from(Serde(&pager.page(rows))) }))
         })
         .await;
     finish(&mut web, &cab, "cabinet/adjustments.html", outcome).await
+}
+
+/// Списания и пересчёты в Excel: лист документов и лист строк (числилось, изменение, стало).
+fn adjustments_book(conn: &mut PgConnection, rows: &[AdjustmentRow], locale: Locale) -> AppResult<Vec<u8>> {
+    let mut docs = Table::new(locale, "Списания и пересчёт")
+        .col("Номер", 9.0, Kind::Qty)
+        .col("Вид", 16.0, Kind::Text)
+        .col("Где", 24.0, Kind::Text)
+        .col("Причина", 30.0, Kind::Text)
+        .col("Товаров", 10.0, Kind::Qty)
+        .col("Дата", 17.0, Kind::Time)
+        .col("Кем", 20.0, Kind::Text)
+        .col("Подтвердил менеджер", 20.0, Kind::Text);
+    for r in rows.iter().take(sheets::LIMIT as usize + 1) {
+        let kind = docs.t(r.kind).into_owned();
+        docs.push(vec![
+            r.number.into(),
+            kind.into(),
+            r.location.as_str().into(),
+            r.reason.as_str().into(),
+            r.lines.into(),
+            r.created_at.into(),
+            r.created_by.as_str().into(),
+            r.approved_by.as_str().into(),
+        ]);
+    }
+    let by_id: HashMap<i64, &AdjustmentRow> = rows.iter().map(|r| (r.id, r)).collect();
+    let items: Vec<(AdjustmentItem, Product)> = stock_adjustmentitem::table
+        .inner_join(catalog_product::table)
+        .filter(stock_adjustmentitem::adjustment_id.eq_any(by_id.keys().copied().collect::<Vec<_>>()))
+        .order((stock_adjustmentitem::adjustment_id.desc(), stock_adjustmentitem::id.asc()))
+        .limit(sheets::LIMIT + 1)
+        .select((AdjustmentItem::as_select(), Product::as_select()))
+        .load(conn)?;
+    let mut lines = Table::new(locale, "Строки")
+        .col("Номер", 9.0, Kind::Qty)
+        .col("Вид", 16.0, Kind::Text)
+        .col("Где", 24.0, Kind::Text)
+        .col("Дата", 17.0, Kind::Time)
+        .col("Товар", 36.0, Kind::Text)
+        .col("Артикул", 14.0, Kind::Text)
+        .col("Единица", 9.0, Kind::Text)
+        .col("Числилось", 11.0, Kind::Qty)
+        .col("Изменение", 11.0, Kind::Qty)
+        .col("Стало", 11.0, Kind::Qty);
+    for (item, product) in &items {
+        let Some(r) = by_id.get(&item.adjustment_id) else { continue };
+        let (kind, unit) = (lines.t(r.kind).into_owned(), lines.t(product.unit_label()).into_owned());
+        lines.push(vec![
+            r.number.into(),
+            kind.into(),
+            r.location.as_str().into(),
+            r.created_at.into(),
+            product.name.as_str().into(),
+            product.sku.as_str().into(),
+            unit.into(),
+            item.before.into(),
+            item.delta.into(),
+            (item.before + item.delta).into(),
+        ]);
+    }
+    sheets::book(&[docs, lines])
 }
 
 pub async fn adjustment_new(mut web: Web, Path(kind): Path<String>, body: Bytes) -> Response {
