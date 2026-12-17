@@ -515,5 +515,6 @@
   "новая версия не ответила": "yangi versiya javob bermadi",
   "новая версия не отвечает: {error}": "yangi versiya javob bermayapti: {error}",
   "обновление поддерживается только на Windows": "yangilash faqat Windows tizimida ishlaydi",
-  "не найден файл программы: {error}": "dastur fayli topilmadi: {error}"
+  "не найден файл программы: {error}": "dastur fayli topilmadi: {error}",
+  "Компьютер перенесли в «{new}», но в «{old}» на нём остались открытая смена или неотправленные чеки и приходы. Верните его в «{old}», войдите, закройте смену и дождитесь отправки": "Kompyuter «{new}»ga koʻchirildi, lekin unda «{old}»ning ochiq smenasi yoki yuborilmagan cheklar va kirimlar qoldi. Uni «{old}»ga qaytaring, kiring, smenani yoping va yuborilishini kuting"
 }

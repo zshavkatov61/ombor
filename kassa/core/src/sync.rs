@@ -29,15 +29,33 @@ pub fn login(db: &Mutex<Db>, server: &str, username: &str, password: &str, devic
             }),
         )
         .map_err(Fail::text)?;
-    let db = lock(db);
+    let mut db = lock(db);
     let text = |path: &str| answer.pointer(path).and_then(Value::as_str).unwrap_or_default().to_string();
     // Место, к которому привязан компьютер: магазин (касса) или склад.
     let place = if answer["place"].is_object() { "/place" } else { "/store" };
     let store = answer.pointer(&format!("{place}/id")).and_then(Value::as_i64).ok_or_else(|| t!("Сервер ответил непонятно"))?;
     let store = store.to_string();
     let known = db.text("store_id")?;
-    if !known.is_empty() && (known != store || db.text("server")? != server) {
+    if !known.is_empty() && db.text("server")? != server {
         return Err(t!("Этот компьютер уже работает для «{place}»", place = db.text("store")?));
+    }
+    if !known.is_empty() && known != store {
+        // Сервер впустил в другое место: компьютер перенесли в админке или в кабинете (вход
+        // в чужое место сервер не пускает сам). Каталог, остатки и чеки прежнего места здесь
+        // больше не нужны, но неотправленное пропасть не должно.
+        let old = db.text("store")?;
+        if pending(&db)?.lost() > 0 {
+            drop(db);
+            // Сессию, которую сервер только что выдал, закрываем: касса в неё не входит.
+            let _ = Api::new(&server, &text("/token")).post("logout", &json!({}));
+            return Err(t!(
+                "Компьютер перенесли в «{new}», но в «{old}» на нём остались открытая смена или неотправленные чеки и приходы. Верните его в «{old}», войдите, закройте смену и дождитесь отправки",
+                new = text(&format!("{place}/name")),
+                old = old
+            ));
+        }
+        db.backup("before-place-change")?;
+        db.forget_server(&server)?;
     }
     db.set("server", &server)?;
     db.set("store_id", &store)?;
@@ -309,5 +327,52 @@ mod tests {
         assert_eq!(requests.len(), 4);
         let (path, body) = &requests[0];
         assert_eq!((path.as_str(), &body["username"], &body["password"]), ("/api/v1/login", &json!("anna"), &json!("Secret-1")));
+    }
+
+    /// Ответ на вход после переноса компьютера на склад «Склад Юнусабад».
+    fn moved() -> Value {
+        json!({
+            "token": "t-2", "role": "warehouse", "place": {"id": 7, "name": "Склад Юнусабад", "address": "", "kind": "warehouse"},
+            "company": {"name": "ООО Омбор", "tin": "123456789"}, "cashier": "Бахтиёр", "device": "Касса 1",
+        })
+    }
+
+    #[test]
+    fn computer_moved_on_the_server_follows_it() {
+        let db = Mutex::new(Db::memory().unwrap());
+        let (server, requests) = serve(vec![entered(None), moved(), json!({}), moved()]);
+        login(&db, &server, "anna", "Secret-1", "Касса 1").unwrap();
+        {
+            let mut db = lock(&db);
+            let goods = json!([{"id": 1, "name": "Чай", "sku": "", "unit": "шт", "whole": true, "price": "15000.00", "barcodes": [], "active": true}]);
+            db.save_catalog(goods.as_array().unwrap(), "c1").unwrap();
+            db.set("printer", r#"{"kind":"network","target":"192.168.1.50"}"#).unwrap();
+            db.open_shift(0).unwrap();
+        }
+        // Открытая смена прежнего места: перенос не принимается, на кассе ничего не меняется,
+        // а выданная сервером сессия закрывается.
+        let error = login(&db, &server, "sklad", "Secret-1", "Касса 1").unwrap_err();
+        assert!(error.contains("«Склад Юнусабад»") && error.contains("«Магазин Чиланзар»"), "{error}");
+        {
+            let db = lock(&db);
+            assert_eq!((db.text("store_id").unwrap().as_str(), db.text("token").unwrap().as_str()), ("5", "t-1"));
+            assert!(db.current_shift().unwrap().is_some());
+            assert_eq!(db.search("").unwrap().len(), 1);
+        }
+        // Смену закрыли (здесь — убрали), отправлять нечего: касса переходит на новое место
+        // и забывает каталог прежнего, принтер остаётся.
+        lock(&db).conn.execute_batch("DELETE FROM shifts").unwrap();
+        login(&db, &server, "sklad", "Secret-1", "Касса 1").unwrap();
+        {
+            let db = lock(&db);
+            for (key, value) in [("store_id", "7"), ("store", "Склад Юнусабад"), ("role", "warehouse"), ("token", "t-2"), ("cashier", "Бахтиёр")] {
+                assert_eq!(db.text(key).unwrap(), value, "{key}");
+            }
+            assert!(db.search("").unwrap().is_empty());
+            assert!(db.text("printer").unwrap().contains("192.168.1.50"));
+        }
+        let requests = requests.join().unwrap();
+        let paths: Vec<&str> = requests.iter().map(|(path, _)| path.as_str()).collect();
+        assert_eq!(paths, ["/api/v1/login", "/api/v1/login", "/api/v1/logout", "/api/v1/login"]);
     }
 }
