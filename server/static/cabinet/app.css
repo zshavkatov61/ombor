@@ -61,7 +61,10 @@ h1 { font-size: var(--text-display-s); }
 .lang-menu button[aria-current] svg { visibility: visible; }
 /* Внизу меню слева список раскрывается вверх; в узком меню длинное «Özbekça (yangi alifbo)» мельче. */
 .who .lang-menu { inset: auto 0 calc(100% + 6px); }
-.who .lang-pick, .who .lang-menu button { padding: 0 8px; font-size: 13px; }
+.who .lang-menu button { padding: 0 8px; font-size: 13px; }
+/* В меню слева — как «Сессии» и «Выйти»: тот же размер текста, содержимое по центру. */
+.who .lang-pick { justify-content: center; }
+.who .lang-now { flex: 0 1 auto; }
 .entry-lang { position: fixed; top: var(--space-md); right: var(--space-md); width: 240px; }
 .profile-lang { max-width: 300px; }
 .main { padding: var(--space-lg) var(--space-xl) var(--space-2xl); min-width: 0; }

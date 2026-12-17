@@ -9,7 +9,7 @@
   <div class="lines-file">
     <input type="file" accept=".xlsx,.csv" hidden data-file-input aria-label="{{ _("Файл Excel со строками") }}">
     <button class="btn small" type="button" data-file-pick>{{ _("Загрузить из Excel") }}</button>
-    <a href="{{ url('lines_template') }}{% if cost %}?cost=1{% endif %}">{{ _("Скачать шаблон") }}</a>
+    <a class="btn small" href="{{ url('lines_template') }}{% if cost %}?cost=1{% endif %}">{{ _("Скачать шаблон") }}</a>
     <span class="muted">{% if zero %}{{ _("Подойдёт и выгрузка остатков: количество берётся из столбца с названием места.") }}{% else %}{{ _("Столбцы: товар (название, артикул или штрихкод) и количество.") }}{% endif %}</span>
   </div>
   <div class="lines-report" data-file-report role="status" aria-live="polite" hidden></div>

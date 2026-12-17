@@ -261,7 +261,7 @@ async fn editors_offer_the_file_and_lists_link_to_them() {
         assert!(page.contains("data-import=\"/lines/import/\""), "{path}: {}", page.text);
         assert!(page.contains("data-file-pick>Загрузить из Excel</button>"), "{path}");
     }
-    assert!(boss.get("/receipts/new/").await.contains("href=\"/lines/template/?cost=1\""));
+    assert!(boss.get("/receipts/new/").await.contains("<a class=\"btn small\" href=\"/lines/template/?cost=1\">"));
     assert!(boss.get("/receipts/").await.contains("href=\"/receipts/new/?import=1\""));
     assert!(boss.get("/stock/").await.contains("href=\"/adjustments/new/count/?import=1\""));
 }
