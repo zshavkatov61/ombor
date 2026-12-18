@@ -297,13 +297,20 @@ impl Kassa {
     }
 
     /// Новый товар по штрихкоду, которого нет в каталоге. Нужна связь: номер товару даёт сервер.
-    pub fn new_product(&self, name: &str, unit: &str, price: &str, barcode: &str) -> Res<Found> {
-        let body = json!({"name": name, "unit": unit, "price": price, "barcode": barcode.trim()});
+    /// minimum: минимальный остаток здесь, пусто — не задан.
+    pub fn new_product(&self, name: &str, unit: &str, price: &str, barcode: &str, minimum: &str) -> Res<Found> {
+        let minimum = minimum.trim();
+        let floor = if minimum.is_empty() { 0 } else { num::parse(minimum, num::QTY)? };
+        let mut body = json!({"name": name, "unit": unit, "price": price, "barcode": barcode.trim()});
+        if !minimum.is_empty() {
+            body["minimum"] = json!(num::plain(floor, num::QTY));
+        }
         match self.ask(|api| api.post("products", &body)) {
             Ok(created) => {
                 let mut db = lock(&self.db);
                 db.save_catalog(std::slice::from_ref(&created), "")?;
                 let id = created["id"].as_i64().ok_or_else(|| t!("Сервер ответил непонятно"))?;
+                db.save_minimum(id, floor)?;
                 Ok(Found { product: db.product_by_id(id)?, mark: String::new() })
             }
             Err(problem) => {
@@ -531,6 +538,36 @@ impl Kassa {
         let (before, after) = lock(&self.db).adjusted(product, &answer, change.delta)?;
         self.push();
         Ok(json!({"adjustment": answer, "before": before, "after": after}))
+    }
+
+    /// Минимальный остаток товара здесь. Ноль — не следить. Возвращает карточку товара.
+    pub fn set_minimum(&self, product: i64, qty: &str, manager: Option<&goods::Manager>) -> Res<goods::Card> {
+        let amount = goods::minimum(&lock(&self.db).product_by_id(product)?, qty)?;
+        let mut body = json!({"qty": num::plain(amount, num::QTY)});
+        goods::confirmed(&mut body, manager)?;
+        self.call(|api| api.post(&format!("products/{product}/minimum"), &body))
+            .map_err(goods::offline_as(goods::OFFLINE_MINIMUM))?;
+        let db = lock(&self.db);
+        db.save_minimum(product, amount)?;
+        db.card(product)
+    }
+
+    /// Можно ли удалить товар и что при этом будет: {"unused": ещё ничего не делали, "manager"}.
+    /// Нельзя — ошибка с причиной от сервера.
+    pub fn removal_info(&self, product: i64) -> Res<Value> {
+        self.call(|api| api.get(&format!("products/{product}/remove"))).map_err(goods::offline_as(goods::OFFLINE_REMOVE))
+    }
+
+    /// Убирает товар из касс и складов (программа склада, менеджер и выше).
+    pub fn remove_product(&self, product: i64, manager: Option<&goods::Manager>) -> Res<()> {
+        let mut body = json!({});
+        goods::confirmed(&mut body, manager)?;
+        let gone = self
+            .call(|api| api.post(&format!("products/{product}/remove"), &body))
+            .map_err(goods::offline_as(goods::OFFLINE_REMOVE))?;
+        lock(&self.db).save_catalog(std::slice::from_ref(&gone), "")?;
+        self.push();
+        Ok(())
     }
 
     /// Язык кассы и всё для переключателя: {"locale": "uz", "locales": [{"code", "name"}],

@@ -97,6 +97,10 @@ fn run(conn: &mut PgConnection, context: &Context, call: &Call) -> AppResult<Rep
         Route::Adjustments if method == "GET" => list_adjustments(conn, session),
         // POST dispatch отдаёт асинхронному adjust(): пароль менеджера считается без соединения.
         Route::Adjustments => Err(AppError::Internal(anyhow::anyhow!("изменение остатка мимо dispatch"))),
+        Route::ProductRemove(id) if method == "GET" => removal_view(conn, session, *id),
+        Route::Minimum(_) | Route::ProductRemove(_) => {
+            Err(AppError::Internal(anyhow::anyhow!("минимум или удаление товара мимо dispatch")))
+        }
         Route::Profile => Ok(profile_view(session)),
         // POST dispatch отдаёт асинхронному change_password(): пароли считаются без соединения.
         Route::Password => Err(AppError::Internal(anyhow::anyhow!("смена пароля мимо dispatch"))),
@@ -398,6 +402,8 @@ fn stock_view(conn: &mut PgConnection, call: &Call, session: &Session) -> AppRes
     let place = &session.location;
     let latest = latest_release(conn, release_app::of(call.param("app").as_deref()))?;
     let own = stock_map(conn, place.id)?;
+    let minimums: Map<String, Value> =
+        stock::minimums(conn, place)?.into_iter().map(|(id, qty)| (id.to_string(), Value::String(num::plain(qty)))).collect();
     let mut warehouses = Vec::new();
     if place.is_store() {
         let linked: Vec<Location> = companies_location::table
@@ -417,6 +423,8 @@ fn stock_view(conn: &mut PgConnection, call: &Call, session: &Session) -> AppRes
     Ok(Reply::ok(json!({
         "own": own,
         "store": own,
+        // Минимумы своего места, уже с учётом общего из карточки товара: {"<id товара>": "10.000"}.
+        "minimums": minimums,
         "warehouses": warehouses,
         // Касса сравнивает со своей версией и сразу проверяет обновление. Версия своей программы:
         // касса на GPUI спрашивает stock?app=gpui, без параметра — версия Tauri.
@@ -898,6 +906,9 @@ fn add_product(conn: &mut PgConnection, call: &Call, session: &Session) -> AppRe
     else {
         return Ok(Reply::error(StatusCode::BAD_REQUEST, "Цена указана неверно."));
     };
+    // Минимум здесь можно указать сразу. Пусто (или старая касса) — не задан.
+    let minimum = text_or_empty(py::get(&data, "minimum"));
+    let minimum = py::strip(&minimum);
     if !code.is_empty() {
         let taken: Option<Product> = catalog_barcode::table
             .inner_join(catalog_product::table)
@@ -908,6 +919,10 @@ fn add_product(conn: &mut PgConnection, call: &Call, session: &Session) -> AppRe
             .first(conn)
             .optional()?;
         if let Some(taken) = taken {
+            if !taken.is_active {
+                let text = format!("Штрихкод у удалённого товара «{name}». Вернуть товар можно в кабинете.", name = taken.name);
+                return Ok(Reply::error(StatusCode::CONFLICT, text));
+            }
             let codes = barcodes(conn, &[taken.id])?.remove(&taken.id).unwrap_or_default();
             return Ok(Reply::json(
                 StatusCode::CONFLICT,
@@ -947,6 +962,10 @@ fn add_product(conn: &mut PgConnection, call: &Call, session: &Session) -> AppRe
                 ))
                 .execute(conn)?;
             events::notify_catalog(conn, company_id)?;
+        }
+        if !minimum.is_empty() {
+            let qty = stock::parse_qty(&Value::String(minimum.to_string()), &product, true)?;
+            stock::set_minimum(conn, &session.location, &product, qty)?;
         }
         Ok(product)
     });
@@ -1068,10 +1087,46 @@ struct Credentials {
     password: String,
 }
 
-/// Документ, который ждёт проверки менеджера, вместе с сессией программы.
+/// Что подтверждает менеджер.
+enum Task {
+    /// Оприходование или списание: только менеджер места.
+    Adjust(Order),
+    /// Минимум товара здесь: менеджер места или руководитель компании.
+    Minimum { product: i64, qty: Decimal },
+    /// Удаление товара: менеджер склада или руководитель компании.
+    Remove { product: i64 },
+}
+
+impl Task {
+    fn allowed(&self, user: &User, place: &Location) -> bool {
+        match self {
+            Task::Adjust(_) => stock::is_manager_of(user, place),
+            Task::Minimum { .. } | Task::Remove { .. } => stock::may_confirm(user, place),
+        }
+    }
+
+    fn run(&self, conn: &mut PgConnection, session: &Session, approver: Option<&User>) -> AppResult<Reply> {
+        let place = &session.location;
+        match self {
+            Task::Adjust(order) => make_adjustment(conn, session, order, approver),
+            Task::Minimum { product, qty } => {
+                let product = stock::active_product(conn, place.company_id, *product)?;
+                stock::set_minimum(conn, place, &product, *qty)?;
+                Ok(Reply::ok(json!({"product": product.id, "minimum": num::plain(*qty)})))
+            }
+            Task::Remove { product } => {
+                let removed = stock::remove_product(conn, place.company_id, *product)?;
+                let codes = barcodes(conn, &[removed.id])?.remove(&removed.id).unwrap_or_default();
+                Ok(Reply::ok(product_json(&removed, codes)))
+            }
+        }
+    }
+}
+
+/// Действие, которое ждёт проверки менеджера, вместе с сессией программы.
 struct Pending {
     session: Session,
-    order: Order,
+    task: Task,
     manager: Credentials,
 }
 
@@ -1081,8 +1136,8 @@ enum Step {
     Confirm(Box<Pending>),
 }
 
-/// Оприходование или списание из программы. Менеджер места проводит его сам; за другого
-/// вошедшего логин и пароль вводит менеджер этого места. Пароль считается без соединения с базой
+/// Оприходование, списание, минимум и удаление товара из программы. Менеджер места делает это сам;
+/// за другого вошедшего логин и пароль вводит тот, кому это можно ([`Task::allowed`]). Пароль считается без соединения с базой
 /// и уже без тела запроса, как при входе.
 pub async fn adjust(state: &AppState, context: &Context, call: Call) -> Reply {
     reply_of(adjust_confirmed(state, context, call).await)
@@ -1091,11 +1146,11 @@ pub async fn adjust(state: &AppState, context: &Context, call: Call) -> Reply {
 async fn adjust_confirmed(state: &AppState, context: &Context, call: Call) -> AppResult<Reply> {
     let ip = crate::auth::client_ip(&call.headers, call.peer);
     // Тело и его место в бюджете памяти отпускаются вместе с call в конце первой части.
-    let pending = match state.db.run(move |conn| prepare_adjustment(conn, &call)).await? {
+    let pending = match state.db.run(move |conn| prepare(conn, &call)).await? {
         Step::Done(reply) => return Ok(reply),
         Step::Confirm(pending) => pending,
     };
-    let Pending { session, order, manager: Credentials { username, password } } = *pending;
+    let Pending { session, task, manager: Credentials { username, password } } = *pending;
     if context.limits.is_blocked(&ip, &username) {
         return Ok(Reply::error(StatusCode::TOO_MANY_REQUESTS, limits::MESSAGE));
     }
@@ -1107,21 +1162,71 @@ async fn adjust_confirmed(state: &AppState, context: &Context, call: Call) -> Ap
     };
     context.limits.reset(&ip, &username);
     let place = &session.location;
-    if !stock::is_manager_of(&approver, place) {
+    if !task.allowed(&approver, place) {
         return Ok(Reply::error(
             StatusCode::FORBIDDEN,
             format!("{user} не менеджер «{place}».", user = approver.display_name(), place = place.name),
         ));
     }
-    state.db.run(move |conn| make_adjustment(conn, &session, &order, Some(&approver))).await
+    state.db.run(move |conn| task.run(conn, &session, Some(&approver))).await
 }
 
-/// Первая часть: вход по токену, тело, повтор, документ и кто его подтверждает. Менеджер места
-/// проводит документ сразу; за остальных нужен менеджер, если он у места есть.
-fn prepare_adjustment(conn: &mut PgConnection, call: &Call) -> AppResult<Step> {
+/// Первая часть: вход по токену, тело и само действие, проверенное до пароля.
+fn prepare(conn: &mut PgConnection, call: &Call) -> AppResult<Step> {
     let Some(session) = auth::authenticate(conn, &call.headers, call.peer)? else {
         return Err(AppError::Unauthorized(NOT_AUTHENTICATED.into()));
     };
+    let company_id = session.location.company_id;
+    match call.route {
+        Route::Minimum(id) => {
+            let data = body(call)?;
+            let product = stock::active_product(conn, company_id, id)?;
+            let qty = stock::parse_qty(py::get(&data, "qty"), &product, true)?;
+            confirm(conn, session, Task::Minimum { product: id, qty }, &data)
+        }
+        Route::ProductRemove(id) => {
+            only(&session, place_kind::WAREHOUSE)?;
+            let data = body(call)?;
+            let product = stock::active_product(conn, company_id, id)?;
+            stock::can_remove(conn, &product)?;
+            confirm(conn, session, Task::Remove { product: id }, &data)
+        }
+        _ => prepare_adjustment(conn, call, session),
+    }
+}
+
+/// Кому можно — делает сразу, за остальных нужен логин и пароль менеджера из блока manager.
+fn confirm(conn: &mut PgConnection, session: Session, task: Task, data: &Map<String, Value>) -> AppResult<Step> {
+    if task.allowed(&session.user, &session.location) {
+        return task.run(conn, &session, None).map(Step::Done);
+    }
+    let field = |key: &str| match py::get(data, "manager") {
+        Value::Object(block) => text_or_empty(py::get(block, key)),
+        _ => String::new(),
+    };
+    let (username, password) = (py::strip(&field("username")).to_string(), field("password"));
+    if username.is_empty() || password.is_empty() {
+        return Ok(Step::Done(Reply::error(StatusCode::FORBIDDEN, NEED_MANAGER)));
+    }
+    if username.chars().count() > MAX_MANAGER_LOGIN || password.chars().count() > MAX_MANAGER_PASSWORD {
+        return Ok(Step::Done(Reply::error(StatusCode::FORBIDDEN, BAD_MANAGER)));
+    }
+    Ok(Step::Confirm(Box::new(Pending { session, task, manager: Credentials { username, password } })))
+}
+
+/// Что будет при удалении товара: unused — с ним ещё ничего не делали. Нельзя — ошибка с причиной.
+fn removal_view(conn: &mut PgConnection, session: &Session, id: i64) -> AppResult<Reply> {
+    only(session, place_kind::WAREHOUSE)?;
+    let product = stock::active_product(conn, session.location.company_id, id)?;
+    let unused = stock::can_remove(conn, &product)?;
+    Ok(Reply::ok(
+        json!({"product": product.id, "unused": unused, "manager": stock::may_confirm(&session.user, &session.location)}),
+    ))
+}
+
+/// Оприходование и списание: повтор, документ и кто его подтверждает. Менеджер места проводит
+/// документ сразу; за остальных нужен менеджер, если он у места есть.
+fn prepare_adjustment(conn: &mut PgConnection, call: &Call, session: Session) -> AppResult<Step> {
     let place = &session.location;
     let data = body(call)?;
     let uuid = sales::parse_uuid(py::get(&data, "uuid"), "номер документа")?;
@@ -1142,28 +1247,14 @@ fn prepare_adjustment(conn: &mut PgConnection, call: &Call) -> AppResult<Step> {
     let lines = stock::parse_lines(conn, session.user.company_id, py::get(&data, "items"), false, false)?;
     let items = lines.iter().map(|line| json!({"product": line.product.id, "qty": num::plain(line.qty)})).collect();
     let order = Order { uuid, kind, reason, items: Value::Array(items) };
-    if stock::is_manager_of(&session.user, place) {
-        return make_adjustment(conn, &session, &order, None).map(Step::Done);
-    }
-    if !stock::has_manager(conn, place)? {
+    if !stock::is_manager_of(&session.user, place) && !stock::has_manager(conn, place)? {
         let text = format!(
             "Добавлять и списывать товар может только менеджер. У «{place}» менеджера нет: обратитесь к администраторам.",
             place = place.name
         );
         return Ok(Step::Done(Reply::error(StatusCode::FORBIDDEN, text)));
     }
-    let field = |key: &str| match py::get(&data, "manager") {
-        Value::Object(block) => text_or_empty(py::get(block, key)),
-        _ => String::new(),
-    };
-    let (username, password) = (py::strip(&field("username")).to_string(), field("password"));
-    if username.is_empty() || password.is_empty() {
-        return Ok(Step::Done(Reply::error(StatusCode::FORBIDDEN, NEED_MANAGER)));
-    }
-    if username.chars().count() > MAX_MANAGER_LOGIN || password.chars().count() > MAX_MANAGER_PASSWORD {
-        return Ok(Step::Done(Reply::error(StatusCode::FORBIDDEN, BAD_MANAGER)));
-    }
-    Ok(Step::Confirm(Box::new(Pending { session, order, manager: Credentials { username, password } })))
+    confirm(conn, session, Task::Adjust(order), &data)
 }
 
 /// Проводит документ. Тот же uuid, только что проведённый соседним запросом, отдаётся как готовый.

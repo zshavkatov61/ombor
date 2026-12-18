@@ -85,8 +85,8 @@ fn suppliers(app: App) -> Res<Value> {
 
 /// Новый товар по штрихкоду, которого нет в каталоге. Нужна связь: номер товару даёт сервер.
 #[tauri::command(async)]
-fn new_product(app: App, name: String, unit: String, price: String, barcode: String) -> Res<Found> {
-    app.new_product(&name, &unit, &price, &barcode)
+fn new_product(app: App, name: String, unit: String, price: String, barcode: String, minimum: String) -> Res<Found> {
+    app.new_product(&name, &unit, &price, &barcode, &minimum)
 }
 
 #[tauri::command(async)]
@@ -239,6 +239,24 @@ fn adjust(
     app.adjust(&kind, product, &qty, &reason, manager.as_ref(), &uuid)
 }
 
+/// Минимальный остаток товара здесь, manager: логин и пароль менеджера.
+#[tauri::command(async)]
+fn set_minimum(app: App, product: i64, qty: String, manager: Option<goods::Manager>) -> Res<goods::Card> {
+    app.set_minimum(product, &qty, manager.as_ref())
+}
+
+/// Можно ли удалить товар и что при этом будет.
+#[tauri::command(async)]
+fn removal_info(app: App, product: i64) -> Res<Value> {
+    app.removal_info(product)
+}
+
+/// Убирает товар из касс и складов, manager: логин и пароль менеджера.
+#[tauri::command(async)]
+fn remove_product(app: App, product: i64, manager: Option<goods::Manager>) -> Res<()> {
+    app.remove_product(product, manager.as_ref())
+}
+
 /// Язык кассы, список языков и каталог переводов для экрана (ui/i18n.js).
 #[tauri::command(async)]
 fn language(app: App) -> Res<Value> {
@@ -360,6 +378,9 @@ pub fn commands<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         product_info,
         adjust_info,
         adjust,
+        set_minimum,
+        removal_info,
+        remove_product,
         language,
         set_language,
         printer_settings,

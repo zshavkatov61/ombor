@@ -520,7 +520,7 @@
 
 /* ================= Раскладка оформлений, как на холсте =================
  * Не только цвета: у каждого оформления своя шапка, строки чека и правая панель. Части, которых
- * нет в обычном «Ombor» (название в шапке, значки вкладок, плитка товара, цена за единицу, − и +,
+ * нет в обычном «Ombor» (значки вкладок, плитка товара, цена за единицу, − и +,
  * значок «Убрать», способ оплаты, штрихкод, заголовок над чеком), есть в разметке всегда и скрыты
  * в style.css; здесь оформление их показывает и раскладывает. */
 
@@ -549,8 +549,7 @@
 :root:not([data-look="ombor"], [data-look="paper"]) #cart .qty-cell .unit { display: none; }
 :root:not([data-look="ombor"], [data-look="paper"]) #cart tr > td:nth-last-child(2) { width: 110px; font-size: 1.1rem; font-weight: 600; }
 
-/* A · Бумага: название в шапке, таблица остаётся. */
-:root[data-look="paper"] .brand { display: block; font-size: 1.2rem; font-weight: 700; letter-spacing: -0.02em; }
+/* A · Бумага: таблица остаётся. */
 
 /* B · Графит: меню колонкой слева со значками, строки чека карточками, крупные круглые − и +. */
 :root[data-look="graphite"] { --rail-bg: #0C0D0F; }
@@ -582,6 +581,7 @@
 :root[data-look="midnight"] .brand { display: block; font-family: var(--font-display); font-size: 1.2rem; font-weight: 700; }
 :root[data-look="midnight"] .top nav button { display: inline-flex; align-items: center; gap: 6px; padding-inline: 10px; }
 :root[data-look="midnight"] .top nav button .tab-icon { display: inline-grid; }
+@media (max-width: 1199.98px) { :root[data-look="midnight"] .top nav button .tab-icon { display: none; } }
 :root[data-look="midnight"] #cart .tile-cell { display: block; }
 :root[data-look="midnight"] .tile { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 10px; background: oklch(80% 0.12 var(--tile-hue, 265)); color: #020617; font-family: var(--font-display); font-size: 1.1rem; font-weight: 700; }
 :root[data-look="midnight"] .stepper .step { width: 44px; height: 44px; border: 0; border-radius: 10px; background: var(--color-paper-3); font-weight: 700; }
@@ -619,7 +619,9 @@
 :root[data-look="box"] .shift-row .muted { margin-inline-end: auto; }
 
 /* H · Лёд: шапка по центру, строки прямо на фоне, − и + в стеклянной капсуле. */
-:root[data-look="ice"] .top { justify-content: center; }
+/* Название у левого края; вкладки и место по центру: слева и справа от них поровну свободного. */
+:root[data-look="ice"] .brand { flex: 1 0 0; min-width: max-content; }
+:root[data-look="ice"] .top::after { content: ""; flex: 1 0 0; }
 :root[data-look="ice"] .place { margin-inline-start: 0; }
 :root[data-look="ice"] .stepper { padding: 3px; border-radius: 999px; background: color-mix(in srgb, var(--color-surface) 60%, transparent); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.6), 0 4px 14px rgb(28 35 48 / 0.08); }
 :root[data-look="ice"] .stepper .step { width: 36px; height: 36px; border: 0; border-radius: 50%; background: none; }

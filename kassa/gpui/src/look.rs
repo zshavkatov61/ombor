@@ -209,11 +209,6 @@ impl Skin {
         }
     }
 
-    /// Название «Ombor» в шапке (.brand в looks.css): у всех, кроме Ombor, Сумерек, Мяты и Льда.
-    pub fn brand(self) -> bool {
-        !matches!(self, Skin::Ombor | Skin::Dusk | Skin::Mint | Skin::Ice)
-    }
-
     /// Значки у вкладок: в колонке слева, у Полночи и в доке витрин.
     pub fn tab_icons(self) -> bool {
         matches!(self, Skin::Graphite | Skin::Tape | Skin::Midnight | Skin::Showcase | Skin::IceShowcase)
@@ -2519,7 +2514,9 @@ pub fn backdrop(window: &Window, cx: &App) -> Div {
     let (w, h) = (f32::from(size.width), f32::from(size.height));
     // У Ombor прозрачность пятен в квадрате (opacity умножает): так фон сверяли со снимками окна на
     // Tauri в части 4, он остаётся прежним. У оформлений — как в looks.css.
-    let strength = |glow: &Glow| if p.skin == Skin::Ombor { glow.color.a * alpha } else { alpha };
+    let strength = |glow: &Glow| {
+        if p.skin == Skin::Ombor { glow.color.a * alpha } else { alpha }
+    };
     if !p.glass {
         // Простой вид: углы подкрашены линейными градиентами вместо размытых пятен.
         if p.skin == Skin::Ombor {
@@ -2746,7 +2743,6 @@ mod tests {
         assert_eq!(pick(|s| !s.listed()), ["ombor", "paper"]);
         assert_eq!(pick(|s| !s.steppers()), ["ombor"]);
         assert_eq!(pick(|s| s.pay_way()), ["midnight", "mint"]);
-        assert_eq!(pick(|s| !s.brand()), ["ombor", "dusk", "mint", "ice"]);
         assert_eq!(pick(|s| s.tab_icons()), ["graphite", "midnight", "tape", "showcase", "iceshowcase"]);
     }
 

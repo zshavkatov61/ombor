@@ -548,7 +548,6 @@
   "Продано за 30 дней": "30 kunda sotilgan",
   "Продано за период": "Davr içida sotilgan",
   "Обновляется при каждом приходе.": "Har bir kirimda yangilanadi.",
-  "Если в магазине или на складе меньше, товар попадёт в список «Заканчивается».": "Dökon yoki omborda bundan kam bölsa, mahsulot «Tugayapti» röyxatiga tuşadi.",
   "ИКПУ (MXIK)": "MXIK kodi",
   "Маркированный товар": "Markirovkalangan mahsulot",
   "Новая категория создастся сама.": "Yangi kategoriya özi yaratiladi.",
@@ -722,5 +721,10 @@
   "Тёмная": "Qoronği",
   "Как в системе": "Tizimdagidek",
   "Тема кабинета": "Kabinet mavzusi",
-  "Запоминается в этом браузере. «Как в системе» — светлая или тёмная, как настроен компьютер или телефон.": "Şu brauzerda eslab qolinadi. «Tizimdagidek» — kompyuter yoki telefon qanday sozlangan bölsa, şunday: yoruğ yoki qoronği."
+  "Запоминается в этом браузере. «Как в системе» — светлая или тёмная, как настроен компьютер или телефон.": "Şu brauzerda eslab qolinadi. «Tizimdagidek» — kompyuter yoki telefon qanday sozlangan bölsa, şunday: yoruğ yoki qoronği.",
+  "Останется столько или меньше — товар попадёт в «Заканчивается». Магазин и склад могут задать свой в программе.": "Şunça yoki undan kam qolsa, mahsulot «Tugayapti» röyxatiga tuşadi. Dökon va ombor öz minimumini dasturda belgilaşi mumkin.",
+  "«{name}» ещё есть на остатке: «{place}», {qty} {unit}. Сначала спишите остаток до нуля.": "«{name}» hali qoldiqda bor: «{place}», {qty} {unit}. Avval qoldiqni nolgaça hisobdan çiqaring.",
+  "Остаток «{name}» в минусе: «{place}», {qty} {unit}. Сначала добавьте товар до нуля.": "«{name}» qoldiği minusda: «{place}», {qty} {unit}. Avval mahsulotni nolgaça qöşing.",
+  "«{name}» есть в незаконченном перемещении №{number}. Сначала закончите его.": "«{name}» tugallanmagan {number}-raqamli köçirişda bor. Avval uni tugating.",
+  "Штрихкод у удалённого товара «{name}». Вернуть товар можно в кабинете.": "Bu ştrix-kod öçirilgan «{name}» mahsulotiniki. Mahsulotni kabinetda qaytariş mumkin."
 }

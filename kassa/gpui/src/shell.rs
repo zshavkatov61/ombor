@@ -196,7 +196,7 @@ pub struct GlassTabs {
     /// Ширина каждой вкладки по её тексту (считается при отрисовке) и для какого языка и ширины
     /// окна (и шрифта оформления) она посчитана: другой язык, узкое окно или шрифт — ширины заново.
     widths: Vec<f32>,
-    measured: Option<(Locale, bool, look::Skin)>,
+    measured: Option<(Locale, bool, bool, look::Skin)>,
     center: Spring1D,
     width: Spring1D,
     placed: bool,
@@ -211,6 +211,11 @@ const TAB_H: f32 = 40.;
 const TAB_SIDE: f32 = 16.;
 const TAB_SIDE_NARROW: f32 = 8.;
 const NARROW: f32 = 1180.;
+/// «Ombor» в верхней строке есть у каждого оформления, пока окно не почти наименьшей ширины (1000):
+/// там связь важнее названия, иначе её вытолкнет за край. Та же граница в style.css.
+const BRAND_FROM: f32 = 1060.;
+/// Значки вкладок Полночи: в окне уже их нет, в looks.css тоже.
+const ICONS_FROM: f32 = 1200.;
 
 impl EventEmitter<TabSelected> for GlassTabs {}
 
@@ -243,7 +248,9 @@ impl GlassTabs {
     }
 
     fn select(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        let Some(ix) = tabs_of(self.warehouse).iter().position(|(t, _)| *t == tab) else { return };
+        let Some(ix) = tabs_of(self.warehouse).iter().position(|(t, _)| *t == tab) else {
+            return;
+        };
         if ix == self.selected && self.placed {
             return;
         }
@@ -396,7 +403,8 @@ impl GlassTabs {
         let tabs = tabs_of(self.warehouse);
         let narrow = f32::from(window.viewport_size().width) < NARROW;
         let p = *look::colors(cx);
-        let icon = inline_icon(p.skin);
+        let wide = f32::from(window.viewport_size().width) >= ICONS_FROM;
+        let icon = inline_icon(p.skin).filter(|_| wide || p.skin != look::Skin::Midnight);
         // Полночь: поля 10 и значок; витрины: вкладки выше (46).
         let side = match p.skin {
             look::Skin::Midnight => 10.,
@@ -405,7 +413,7 @@ impl GlassTabs {
         };
         let tab_h = if p.skin == look::Skin::IceShowcase { 46. } else { TAB_H };
         // Ширина зависит и от шрифта оформления.
-        let measure = (i18n::locale(), narrow, p.skin);
+        let measure = (i18n::locale(), narrow, icon.is_some(), p.skin);
         if self.widths.len() != tabs.len() || self.measured != Some(measure) {
             // Ширина вкладки = ширина её текста шрифтом окна + поля (+ значок). Язык сменили или окно
             // стало уже: капля встаёт под новую ширину сразу, без пружины.
@@ -737,7 +745,9 @@ impl KassaApp {
     /// Экран обновления закрывает окно: идёт установка или обновление обязательное и чек пуст.
     fn blocking(&self, window: &mut Window, cx: &mut App) -> bool {
         let status = Status::get(cx);
-        let Some(must) = status.update.as_ref().map(|offer| offer.stage == "must") else { return false };
+        let Some(must) = status.update.as_ref().map(|offer| offer.stage == "must") else {
+            return false;
+        };
         status.updating.is_some() || (must && self.idle(window, cx))
     }
 
@@ -937,7 +947,9 @@ impl KassaApp {
     /// Сканер сработал, когда курсор не в поле: первый знак не должен потеряться.
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keys = &event.keystroke;
-        let Some(text) = keys.key_char.as_ref() else { return };
+        let Some(text) = keys.key_char.as_ref() else {
+            return;
+        };
         let plain = !keys.modifiers.control && !keys.modifiers.alt && !keys.modifiers.platform && !keys.modifiers.function;
         if !plain || text.chars().count() != 1 || text.chars().any(char::is_control) {
             return;
@@ -1037,7 +1049,7 @@ impl KassaApp {
         let look = Look::get(cx);
         // «Обновить до …», пока обновление не обязательное (обязательное закрывает экран само).
         let upd = status.update.as_ref().filter(|offer| offer.stage != "must").map(|offer| update::top_button(offer, cx));
-        let mark = p.skin.brand().then(|| brand(&p));
+        let mark = (f32::from(window.viewport_size().width) >= BRAND_FROM).then(|| brand(&p));
         if p.skin == look::Skin::Business {
             let capsule = h_flex()
                 .pl(px(20.))
@@ -1065,13 +1077,14 @@ impl KassaApp {
             .pt(px(10.))
             .gap(px(12.))
             .items_center()
-            .when(centered, |el| el.justify_center())
-            .children(mark)
+            // Лёд: название у левого края, остальное по центру — слева и справа поровну свободного.
+            .children(mark.map(|mark| if centered { div().flex_1().child(mark) } else { mark }))
             .child(self.tabs.clone())
             .child(place(status, &p, !centered))
             .child(self.who(status, window, &p, false, cx))
             .children(upd)
             .child(self.net(status, &p, look, cx))
+            .when(centered, |el| el.child(div().flex_1()))
     }
 
     /// Место, кассир, обновление и связь одним блоком (.top-right у оформлений с меню сбоку или внизу).

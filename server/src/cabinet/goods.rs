@@ -23,11 +23,14 @@ use crate::db;
 use crate::domain::access;
 use crate::domain::py;
 use crate::domain::reports::{self, Period};
+use crate::domain::stock;
 use crate::error::{AppError, AppResult};
 use crate::events;
 use crate::i18n::{self, Locale};
 use crate::models::{Category, Location, Movement, Product, Stock, User, movement_kind, place_kind, role, unit};
-use crate::schema::{catalog_barcode, catalog_category, catalog_product, companies_location, stock_movement, stock_stock};
+use crate::schema::{
+    catalog_barcode, catalog_category, catalog_product, companies_location, stock_minimum, stock_movement, stock_stock,
+};
 use crate::time::{self, Moment};
 use crate::web::Web;
 
@@ -158,9 +161,7 @@ fn stock_page(
         };
         match state.as_str() {
             "some" => query.filter(diesel::dsl::exists(here().filter(stock_stock::qty.gt(Decimal::ZERO)))),
-            "low" => query
-                .filter(catalog_product::min_stock.gt(Decimal::ZERO))
-                .filter(diesel::dsl::exists(here().filter(stock_stock::qty.le(catalog_product::min_stock)))),
+            "low" => query.filter(diesel::dsl::exists(here().filter(stock::is_low()))),
             "minus" => query.filter(diesel::dsl::exists(here().filter(stock_stock::qty.lt(Decimal::ZERO)))),
             _ => query,
         }
@@ -194,6 +195,15 @@ fn stock_page(
         .into_iter()
         .map(|s| ((s.product_id, s.location_id), s.qty))
         .collect();
+    // Минимум у места свой, если его там задали, иначе общий из карточки товара.
+    let own_minimums: HashMap<(i64, i64), Decimal> = stock_minimum::table
+        .filter(stock_minimum::product_id.eq_any(&product_ids))
+        .filter(stock_minimum::location_id.eq_any(&column_ids))
+        .select((stock_minimum::product_id, stock_minimum::location_id, stock_minimum::qty))
+        .load::<(i64, i64, Decimal)>(conn)?
+        .into_iter()
+        .map(|(product, place, qty)| ((product, place), qty))
+        .collect();
     let rows: Vec<StockRow> = products
         .iter()
         .map(|product| {
@@ -204,13 +214,15 @@ fn stock_page(
                 cells: values
                     .iter()
                     .enumerate()
-                    .map(|(i, value)| Cell {
-                        qty: *value,
-                        shown: value.is_some_and(|v| !v.is_zero()),
-                        edge: first_of_kind.contains(&i),
-                        minus: value.is_some_and(|v| v < Decimal::ZERO),
-                        low: value
-                            .is_some_and(|v| v >= Decimal::ZERO && product.min_stock > Decimal::ZERO && v <= product.min_stock),
+                    .map(|(i, value)| {
+                        let minimum = own_minimums.get(&(product.id, columns[i].id)).copied().unwrap_or(product.min_stock);
+                        Cell {
+                            qty: *value,
+                            shown: value.is_some_and(|v| !v.is_zero()),
+                            edge: first_of_kind.contains(&i),
+                            minus: value.is_some_and(|v| v < Decimal::ZERO),
+                            low: value.is_some_and(|v| v >= Decimal::ZERO && minimum > Decimal::ZERO && v <= minimum),
+                        }
                     })
                     .collect(),
                 total,
@@ -628,7 +640,9 @@ pub(super) fn product_form(product: Option<&Product>, category: Option<String>, 
             .attr("min", "0")
             .initial(text(&cost)),
         Field::new("min_stock", "Минимальный остаток", Widget::Input("number"))
-            .help("Если в магазине или на складе меньше, товар попадёт в список «Заканчивается».")
+            .help(
+                "Останется столько или меньше — товар попадёт в «Заканчивается». Магазин и склад могут задать свой в программе.",
+            )
             .attr("step", "0.001")
             .attr("min", "0")
             .initial(text(&min)),

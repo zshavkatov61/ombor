@@ -332,7 +332,21 @@ async fn catalog_shape_and_cursor() {
     );
     assert_eq!(
         keys(tea),
-        ["id", "name", "sku", "unit", "whole", "price", "barcodes", "mxik", "package_code", "vat", "is_marked", "active", "category"]
+        [
+            "id",
+            "name",
+            "sku",
+            "unit",
+            "whole",
+            "price",
+            "barcodes",
+            "mxik",
+            "package_code",
+            "vat",
+            "is_marked",
+            "active",
+            "category"
+        ]
     );
     let sugar = products.iter().find(|p| p["id"] == json!(w.sugar.id)).unwrap();
     assert_eq!((&sugar["unit"], &sugar["whole"], &sugar["barcodes"]), (&json!("кг"), &json!(false), &json!([])));
@@ -421,7 +435,7 @@ async fn stock_shape() {
     stock::create_shipment(&mut conn(), &w.wh2_user, &w.wh2, &w.shop2, &json!([line(&w.tea, "3", None)]), "").unwrap();
     let kassa = Kassa::enter(&format!("{}_shop2", w.prefix), Uuid::new_v4()).await;
     let (_, body) = kassa.get_json("stock").await;
-    assert_eq!(keys(&body), ["own", "store", "warehouses", "kassa_version"]);
+    assert_eq!(keys(&body), ["own", "store", "minimums", "warehouses", "kassa_version"]);
     assert_eq!(body["own"], json!({}));
     let names: Vec<&str> = body["warehouses"].as_array().unwrap().iter().map(|w| w["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["Склад 1", "Склад 2"]);

@@ -4,6 +4,7 @@
 //! окна после каждой попытки. Проверки количества и причины — в kassa/core (goods::change).
 
 use crate::bridge::{self, Status};
+use crate::goods_forms::{Act, CardForm};
 use crate::look;
 use crate::receive::NewProductForm;
 use crate::{num, shell, toast, ui};
@@ -74,6 +75,14 @@ struct AdjustInfo {
     has_manager: bool,
 }
 
+/// Можно ли удалить товар (Kassa::removal_info).
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(default)]
+struct Removal {
+    unused: bool,
+    manager: bool,
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
 #[serde(default)]
 struct Adjusted {
@@ -90,7 +99,7 @@ pub struct GoodsView {
     card: Option<Card>,
     turn: u64,
     typed: u64,
-    /// Идёт подготовка окна «Добавить» или «Списать».
+    /// Идёт подготовка окна карточки (add, writeoff, minimum, remove).
     asking: Option<&'static str>,
     /// Первый знак сканера пойман вне поля и уже в поле (catch_key).
     caught: bool,
@@ -279,7 +288,7 @@ impl GoodsView {
     }
 
     /// Карточка товара (open() в app.js). Остаток в строке списка тот же, что в карточке.
-    fn open(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         self.shown = Some(id);
         cx.notify();
         bridge::run(
@@ -294,6 +303,7 @@ impl GoodsView {
                     Ok(card) => {
                         if let Some(row) = this.found.iter_mut().find(|p| p.id == id) {
                             row.stock = card.product.stock;
+                            row.minimum = card.product.minimum;
                         }
                         this.card = Some(card);
                     }
@@ -387,6 +397,145 @@ impl GoodsView {
         );
     }
 
+    // ------------------------------------------------------------------ минимум и удаление
+
+    /// «Изменить минимум» (askMinimum): вошёл менеджер — подтверждение не нужно.
+    fn ask_minimum(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.shown else { return };
+        if self.asking.is_some() {
+            return;
+        }
+        if !Status::get(cx).online {
+            return toast::fail(kassa::i18n::t(kassa::goods::OFFLINE_MINIMUM), cx);
+        }
+        self.asking = Some("minimum");
+        cx.notify();
+        let goods = cx.entity().downgrade();
+        bridge::run(
+            window,
+            cx,
+            move |kassa| -> Result<(AdjustInfo, Card), String> {
+                let info = bridge::typed::<AdjustInfo>(kassa.adjust_info()?)?;
+                Ok((info, kassa.product_info(id)?))
+            },
+            move |this, answer, window, cx| {
+                this.asking = None;
+                cx.notify();
+                match answer {
+                    Ok((info, card)) => CardForm::open(Act::Minimum, card.product, info.manager, goods, window, cx),
+                    Err(problem) => toast::fail(problem, cx),
+                }
+            },
+        );
+    }
+
+    /// «Удалить товар» (askRemove), только на складе. Сначала сервер говорит, можно ли: товар на
+    /// остатке или в пути не удалить.
+    fn ask_remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(product) = self.card.as_ref().map(|card| card.product.clone()) else {
+            return;
+        };
+        if self.asking.is_some() {
+            return;
+        }
+        if !Status::get(cx).online {
+            return toast::fail(kassa::i18n::t(kassa::goods::OFFLINE_REMOVE), cx);
+        }
+        self.asking = Some("remove");
+        cx.notify();
+        let goods = cx.entity().downgrade();
+        let id = product.id;
+        bridge::run(
+            window,
+            cx,
+            move |kassa| kassa.removal_info(id).and_then(bridge::typed::<Removal>),
+            move |this, answer, window, cx| {
+                this.asking = None;
+                cx.notify();
+                match answer {
+                    Ok(info) => CardForm::open(Act::Remove { unused: info.unused }, product, info.manager, goods, window, cx),
+                    Err(problem) => {
+                        let confirm = ui::Confirm {
+                            title: t!("Удалить нельзя"),
+                            text: vec![problem],
+                            ok: t!("Понятно"),
+                            ..Default::default()
+                        };
+                        let close = goods.clone();
+                        ui::confirm(
+                            window,
+                            cx,
+                            480.,
+                            confirm,
+                            move |_, window, cx| {
+                                window.close_dialog(cx);
+                                goods.update(cx, |g, cx| g.focus_scan(window, cx)).ok();
+                            },
+                            move |window, cx| {
+                                close.update(cx, |g, cx| g.focus_scan(window, cx)).ok();
+                            },
+                        );
+                    }
+                }
+            },
+        );
+    }
+
+    /// Остаток и минимум рядом, под ними полоска до минимума и что с этим делать (levelBlock).
+    fn level(&self, p: &Product, cx: &mut Context<Self>) -> Div {
+        let c = *look::colors(cx);
+        let low = p.is_low();
+        let (tint, state) = match (p.minimum > 0, low) {
+            (false, _) => (c.muted, t!("Минимум не задан")),
+            (true, false) => (c.success, t!("Хватает")),
+            (true, true) if Status::get(cx).warehouse() => (c.error, t!("Мало: пора заказать у поставщика")),
+            (true, true) => (c.error, t!("Мало: пора заказать со склада")),
+        };
+        let scale = p.stock.max(p.minimum).max(1) as f32 * 1.25;
+        let number = |label: String, value: String, ink: Hsla| {
+            v_flex()
+                .flex_none()
+                .child(div().text_sm().text_color(c.muted).child(label))
+                .child(div().text_size(px(25.6)).line_height(px(31.)).font_bold().text_color(ink).child(value))
+        };
+        let minimum = if p.minimum > 0 { num::with_unit(p.minimum, &p.unit) } else { t!("не задан") };
+        let button = Button::new("minimum")
+            .label(if p.minimum > 0 { t!("Изменить минимум") } else { t!("Задать минимум") })
+            .loading(self.asking == Some("minimum"))
+            .disabled(self.asking.is_some())
+            .on_click(cx.listener(|this, _, window, cx| this.ask_minimum(window, cx)));
+        v_flex()
+            .gap_2()
+            .px_4()
+            .py_3()
+            .rounded(px(14.))
+            .border_1()
+            .border_color(c.rule)
+            .bg(c.ink.opacity(0.04))
+            .child(
+                h_flex()
+                    .gap_6()
+                    .items_end()
+                    .child(number(t!("Здесь"), num::with_unit(p.stock, &p.unit), if low { c.error } else { c.ink }))
+                    .child(number(t!("Минимум здесь"), minimum, c.ink))
+                    .child(div().flex_1())
+                    .child(button),
+            )
+            .child(
+                div()
+                    .relative()
+                    .h(px(10.))
+                    .rounded(px(4.))
+                    .bg(c.ink.opacity(0.12))
+                    .child(div().h_full().rounded(px(4.)).bg(tint).w(relative(p.stock.max(0) as f32 / scale)))
+                    .when(p.minimum > 0, |el| {
+                        let at = relative(p.minimum as f32 / scale);
+                        el.child(div().absolute().top(px(-3.)).left(at).w(px(2.)).h(px(16.)).bg(c.ink))
+                    }),
+            )
+            .child(div().text_sm().text_color(tint).when(p.minimum > 0, |el| el.font_semibold()).child(state))
+    }
+
     // ------------------------------------------------------------------ вид
 
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -419,13 +568,18 @@ impl GoodsView {
                             .child(div().truncate().child(p.name.clone()))
                             .when(!p.sku.is_empty(), |el| el.child(div().text_xs().text_color(muted).child(p.sku.clone()))),
                     )
-                    .when(shop, |el| el.child(div().w(px(110.)).flex_none().text_right().child(num::money(p.price))))
+                    .when(shop, |el| el.child(div().w(px(84.)).flex_none().text_right().child(num::money(p.price))))
+                    .child(div().w(px(90.)).flex_none().text_right().text_color(muted).child(if p.minimum > 0 {
+                        num::with_unit(p.minimum, &p.unit)
+                    } else {
+                        "—".to_string()
+                    }))
                     .child(
                         div()
-                            .w(px(110.))
+                            .w(px(104.))
                             .flex_none()
                             .text_right()
-                            .when(p.stock <= 0, |el| el.text_color(danger))
+                            .when(p.is_low(), |el| el.text_color(danger))
                             .child(num::with_unit(p.stock, &p.unit)),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -460,7 +614,7 @@ impl GoodsView {
             .iter()
             .map(|w| (w.name.clone().into(), red(w.qty, div()).child(num::with_unit(w.qty, &p.unit)).into_any_element()))
             .collect();
-        let manager = Status::get(cx).manager;
+        let (manager, warehouse) = (Status::get(cx).manager, Status::get(cx).warehouse());
         let act = |kind: &'static str, label: String, cx: &mut Context<Self>| {
             Button::new(kind)
                 .label(label)
@@ -471,20 +625,40 @@ impl GoodsView {
         v_flex()
             .gap_3()
             .child(ui::title(p.name.clone(), cx))
-            .child(
-                h_flex()
-                    .gap_1()
-                    .text_lg()
-                    .child(t!("Здесь:"))
-                    .child(red(p.stock, div().font_semibold()).child(num::with_unit(p.stock, &p.unit))),
-            )
+            .child(self.level(p, cx))
             .child(ui::dl(facts, 140., cx))
             .when(!stocks.is_empty(), |el| {
                 el.child(div().pt_2().font_semibold().child(t!("На складах"))).child(ui::dl(stocks, 200., cx))
             })
-            .child(h_flex().pt_2().gap_2().child(act("add", t!("Добавить"), cx)).child(act("writeoff", t!("Списать"), cx)))
+            .child(
+                h_flex()
+                    .pt_2()
+                    .gap_2()
+                    .child(act("add", t!("Добавить"), cx))
+                    .child(act("writeoff", t!("Списать"), cx))
+                    // «Удалить товар» в стороне, чтобы не нажать по ошибке.
+                    .when(warehouse, |el| {
+                        el.child(div().flex_1()).child(
+                            Button::new("remove")
+                                .label(t!("Удалить товар"))
+                                .text_color(danger)
+                                .loading(self.asking == Some("remove"))
+                                .disabled(self.asking.is_some())
+                                .on_click(cx.listener(|this, _, window, cx| this.ask_remove(window, cx))),
+                        )
+                    }),
+            )
             .when(!manager, |el| {
-                el.child(ui::muted(t!("Добавить и списать может менеджер: программа попросит его логин и пароль."), cx))
+                el.child(ui::muted(
+                    if warehouse {
+                        t!(
+                            "Добавить, списать, изменить минимум и удалить товар может менеджер: программа попросит его логин и пароль."
+                        )
+                    } else {
+                        t!("Добавить, списать и изменить минимум может менеджер: программа попросит его логин и пароль.")
+                    },
+                    cx,
+                ))
             })
             .into_any_element()
     }
@@ -521,8 +695,9 @@ impl Render for GoodsView {
         let finder = h_flex().gap_2().child(finder).child(create);
         let head = ui::head(cx)
             .child(div().flex_1().child(t!("Товар")))
-            .when(shop, |el| el.child(div().w(px(110.)).text_right().child(t!("Цена"))))
-            .child(div().w(px(110.)).text_right().child(t!("Здесь")));
+            .when(shop, |el| el.child(div().w(px(84.)).flex_none().text_right().child(t!("Цена"))))
+            .child(div().w(px(90.)).flex_none().text_right().child(t!("Минимум")))
+            .child(div().w(px(104.)).flex_none().text_right().child(t!("Здесь")));
         h_flex()
             .id("goods")
             .size_full()

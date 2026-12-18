@@ -286,6 +286,16 @@ diesel::table! {
 }
 
 diesel::table! {
+    stock_minimum (id) {
+        id -> Int8,
+        qty -> Numeric,
+        updated_at -> Timestamptz,
+        location_id -> Int8,
+        product_id -> Int8,
+    }
+}
+
+diesel::table! {
     stock_movement (id) {
         id -> Int8,
         #[max_length = 15]
@@ -507,6 +517,8 @@ diesel::joinable!(stock_adjustment -> users_user (created_by_id));
 diesel::joinable!(stock_adjustmentitem -> catalog_product (product_id));
 diesel::joinable!(stock_adjustmentitem -> stock_adjustment (adjustment_id));
 diesel::joinable!(stock_counter -> companies_company (company_id));
+diesel::joinable!(stock_minimum -> catalog_product (product_id));
+diesel::joinable!(stock_minimum -> companies_location (location_id));
 diesel::joinable!(stock_movement -> catalog_product (product_id));
 diesel::joinable!(stock_movement -> companies_location (location_id));
 diesel::joinable!(stock_movement -> users_user (user_id));
@@ -557,6 +569,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     stock_adjustment,
     stock_adjustmentitem,
     stock_counter,
+    stock_minimum,
     stock_movement,
     stock_receipt,
     stock_receiptitem,

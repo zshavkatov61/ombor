@@ -313,7 +313,9 @@ impl ReceiveView {
     /// Новое количество из поля строки (onchange в app.js). Пусто или 0 убирает строку; не число
     /// и дробное у штучного — ошибка core, в поле прежнее количество.
     fn commit_qty(&mut self, product: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.rows.iter_mut().find(|r| r.product == product) else { return };
+        let Some(row) = self.rows.iter_mut().find(|r| r.product == product) else {
+            return;
+        };
         let text = row.input.read(cx).value().trim().to_string();
         // Тот же текст уже ушёл и ждёт ответа: второй раз не отправляем.
         if text == num::qty(row.qty) || row.sent.as_deref() == Some(text.as_str()) {
@@ -943,6 +945,8 @@ pub struct NewProductForm {
     unit: &'static str,
     price: Entity<InputState>,
     barcode: Entity<InputState>,
+    /// Минимальный остаток здесь, можно не указывать.
+    minimum: Entity<InputState>,
     /// Открыто кнопкой «Новый товар», а не после неузнанного штрихкода: заголовок другой.
     fresh: bool,
     problem: String,
@@ -967,6 +971,7 @@ impl NewProductForm {
             unit: UNITS[0].0,
             price: cx.new(|cx| InputState::new(window, cx).placeholder(t!("можно позже"))),
             barcode: cx.new(|cx| InputState::new(window, cx).default_value(code).validate(|text, _| text.chars().count() <= 64)),
+            minimum: cx.new(|cx| InputState::new(window, cx).placeholder(t!("можно позже"))),
             fresh,
             problem: String::new(),
             busy: false,
@@ -1002,6 +1007,7 @@ impl NewProductForm {
         let price = self.price.read(cx).value().trim().to_string();
         let price = if price.is_empty() { "0".to_string() } else { price };
         let barcode = self.barcode.read(cx).value().trim().to_string();
+        let minimum = self.minimum.read(cx).value().trim().to_string();
         let unit = self.unit;
         self.busy = true;
         self.problem.clear();
@@ -1009,7 +1015,7 @@ impl NewProductForm {
         bridge::run(
             window,
             cx,
-            move |kassa| kassa.new_product(&name, unit, &price, &barcode),
+            move |kassa| kassa.new_product(&name, unit, &price, &barcode, &minimum),
             |this, found, window, cx| {
                 this.busy = false;
                 match found {
@@ -1057,6 +1063,7 @@ impl Render for NewProductForm {
             ))
             .child(ui::field(t!("Цена продажи, сум"), look::input(Input::new(&self.price), cx).id("new-price"), None, cx))
             .child(ui::field(t!("Штрихкод"), look::input(Input::new(&self.barcode), cx).id("new-barcode"), None, cx))
+            .child(ui::field(t!("Минимум здесь"), look::input(Input::new(&self.minimum), cx).id("new-minimum"), None, cx))
             .child(ui::problem(&self.problem, cx))
             .child(
                 h_flex()

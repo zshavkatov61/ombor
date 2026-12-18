@@ -13,6 +13,7 @@ use serde::Serialize;
 use super::common::{self, ANY_ROLE, render, server_error};
 use crate::domain::access;
 use crate::domain::reports::{self, Period};
+use crate::domain::stock;
 use crate::error::AppResult;
 use crate::models::{Location, Product, Stock, Transfer, User, place_kind, transfer_status};
 use crate::schema::{
@@ -104,7 +105,8 @@ struct LowRow {
     min_stock: Decimal,
 }
 
-/// low_stock(places): остаток не больше минимума у продаваемых товаров с заданным минимумом.
+/// low_stock(places): остаток не больше минимума у продаваемых товаров с заданным минимумом
+/// (своим у места или общим из карточки товара).
 fn low_stock(conn: &mut PgConnection, places: &[i64], limit: Option<i64>) -> AppResult<(Vec<LowRow>, i64)> {
     let filtered = || {
         stock_stock::table
@@ -112,24 +114,23 @@ fn low_stock(conn: &mut PgConnection, places: &[i64], limit: Option<i64>) -> App
             .inner_join(companies_location::table)
             .filter(stock_stock::location_id.eq_any(places.to_vec()))
             .filter(catalog_product::is_active.eq(true))
-            .filter(catalog_product::min_stock.gt(Decimal::ZERO))
-            .filter(stock_stock::qty.le(catalog_product::min_stock))
+            .filter(stock::is_low())
     };
     let count: i64 = filtered().count().get_result(conn)?;
-    let rows: Vec<(Stock, Product, Location)> = filtered()
+    let rows: Vec<(Stock, Product, Location, Decimal)> = filtered()
         .order((stock_stock::qty.asc(), catalog_product::name.asc(), stock_stock::id.asc()))
         .limit(limit.unwrap_or(i64::MAX))
-        .select((Stock::as_select(), Product::as_select(), Location::as_select()))
+        .select((Stock::as_select(), Product::as_select(), Location::as_select(), stock::place_minimum()))
         .load(conn)?;
     let rows = rows
         .into_iter()
-        .map(|(stock, product, location)| LowRow {
+        .map(|(stock, product, location, minimum)| LowRow {
             product_id: product.id,
             unit: product.unit_label(),
             product: product.name,
             location: location.name,
             qty: stock.qty,
-            min_stock: product.min_stock,
+            min_stock: minimum,
         })
         .collect();
     Ok((rows, count))

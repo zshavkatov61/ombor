@@ -12,7 +12,10 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use diesel::dsl::{exists, sql};
+use diesel::expression::SqlLiteral;
 use diesel::prelude::*;
+use diesel::sql_types::{Bool, Numeric};
 use rust_decimal::Decimal;
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -28,9 +31,9 @@ use crate::models::{
 };
 use crate::num::{self, Parsed};
 use crate::schema::{
-    catalog_product, companies_location, companies_location_warehouses as links, stock_adjustment, stock_adjustmentitem,
-    stock_counter, stock_movement, stock_receipt, stock_receiptitem, stock_stock, stock_supplier, stock_transfer,
-    stock_transferitem, users_user,
+    catalog_barcode, catalog_product, companies_location, companies_location_warehouses as links, sales_saleitem,
+    stock_adjustment, stock_adjustmentitem, stock_counter, stock_minimum, stock_movement, stock_receipt, stock_receiptitem,
+    stock_stock, stock_supplier, stock_transfer, stock_transferitem, users_user,
 };
 use crate::time::{self, Moment};
 
@@ -1116,4 +1119,146 @@ pub fn has_manager(conn: &mut PgConnection, place: &Location) -> AppResult<bool>
             .filter(users_user::is_active.eq(true)),
     ))
     .get_result(conn)?)
+}
+
+// --- Минимальный остаток места и удаление товара из программы ---------------
+
+/// Кто подтверждает минимум и удаление товара: менеджер места или руководитель его компании.
+pub fn may_confirm(user: &User, place: &Location) -> bool {
+    is_manager_of(user, place) || (user.is_company() && user.is_active && user.company_id == Some(place.company_id))
+}
+
+/// Минимум товара в месте строки stock_stock: свой, а если не задан — общий из карточки товара.
+/// Нужны таблицы stock_stock и catalog_product в том же запросе.
+const PLACE_MINIMUM: &str = "COALESCE((SELECT m.qty FROM stock_minimum m \
+     WHERE m.location_id = stock_stock.location_id AND m.product_id = stock_stock.product_id), catalog_product.min_stock)";
+
+/// Действующий минимум строки остатка (см. [`PLACE_MINIMUM`]).
+pub fn place_minimum() -> SqlLiteral<Numeric> {
+    sql::<Numeric>(PLACE_MINIMUM)
+}
+
+/// Остаток подошёл к минимуму: минимум задан, и товара здесь столько или меньше.
+pub fn is_low() -> SqlLiteral<Bool> {
+    sql::<Bool>(&format!("({PLACE_MINIMUM} > 0 AND stock_stock.qty <= {PLACE_MINIMUM})"))
+}
+
+/// Действующие минимумы места: {id товара: минимум}, только у продаваемых товаров и больше нуля.
+pub fn minimums(conn: &mut PgConnection, place: &Location) -> AppResult<BTreeMap<i64, Decimal>> {
+    let shared: Vec<(i64, Decimal)> = catalog_product::table
+        .filter(catalog_product::company_id.eq(place.company_id))
+        .filter(catalog_product::is_active.eq(true))
+        .filter(catalog_product::min_stock.gt(Decimal::ZERO))
+        .select((catalog_product::id, catalog_product::min_stock))
+        .load(conn)?;
+    let own: Vec<(i64, Decimal)> = stock_minimum::table
+        .inner_join(catalog_product::table)
+        .filter(stock_minimum::location_id.eq(place.id))
+        .filter(catalog_product::is_active.eq(true))
+        .select((stock_minimum::product_id, stock_minimum::qty))
+        .load(conn)?;
+    let mut all: BTreeMap<i64, Decimal> = shared.into_iter().collect();
+    all.extend(own);
+    all.retain(|_, qty| *qty > Decimal::ZERO);
+    Ok(all)
+}
+
+/// Задаёт минимум товара в одном месте; ноль — за остатком здесь не следят, даже если общий задан.
+pub fn set_minimum(conn: &mut PgConnection, place: &Location, product: &Product, qty: Decimal) -> AppResult<()> {
+    conn.transaction(|conn| {
+        let now = time::now();
+        diesel::insert_into(stock_minimum::table)
+            .values((
+                stock_minimum::location_id.eq(place.id),
+                stock_minimum::product_id.eq(product.id),
+                stock_minimum::qty.eq(qty),
+                stock_minimum::updated_at.eq(now),
+            ))
+            .on_conflict((stock_minimum::location_id, stock_minimum::product_id))
+            .do_update()
+            .set((stock_minimum::qty.eq(qty), stock_minimum::updated_at.eq(now)))
+            .execute(conn)?;
+        // Товара здесь ещё не было: нулевая строка остатка, иначе «Заканчивается» его не увидит.
+        lock_stock(conn, place, &[product.id])?;
+        events::notify(conn, &events::group::place(place.id), events::what::STOCK)?;
+        Ok(())
+    })
+}
+
+/// Товар компании по id; чужой, удалённый и неизвестный — «Товар не найден.»
+pub fn active_product(conn: &mut PgConnection, company_id: i64, id: i64) -> AppResult<Product> {
+    catalog_product::table
+        .find(id)
+        .filter(catalog_product::company_id.eq(company_id))
+        .filter(catalog_product::is_active.eq(true))
+        .select(Product::as_select())
+        .first(conn)
+        .optional()?
+        .ok_or_else(|| AppError::op("Товар не найден."))
+}
+
+/// Можно ли убрать товар. Ok(true) — с ним ещё ничего не делали; Ok(false) — есть история.
+/// Товар на остатке (и в минусе тоже) или в незаконченном перемещении убрать нельзя.
+pub fn can_remove(conn: &mut PgConnection, product: &Product) -> AppResult<bool> {
+    let name = &product.name;
+    let left: Option<(String, Decimal)> = stock_stock::table
+        .inner_join(companies_location::table)
+        .filter(stock_stock::product_id.eq(product.id))
+        .filter(stock_stock::qty.ne(Decimal::ZERO))
+        .order((companies_location::kind.desc(), companies_location::name.asc(), stock_stock::id.asc()))
+        .select((companies_location::name, stock_stock::qty))
+        .first(conn)
+        .optional()?;
+    if let Some((place, qty)) = left {
+        let (negative, qty, unit) = (qty < Decimal::ZERO, num::fmt(qty), product.unit_label());
+        if negative {
+            return op(format!("Остаток «{name}» в минусе: «{place}», {qty} {unit}. Сначала добавьте товар до нуля."));
+        }
+        return op(format!("«{name}» ещё есть на остатке: «{place}», {qty} {unit}. Сначала спишите остаток до нуля."));
+    }
+    let busy: Option<i32> = stock_transferitem::table
+        .inner_join(stock_transfer::table)
+        .filter(stock_transferitem::product_id.eq(product.id))
+        .filter(stock_transfer::status.eq_any([transfer_status::REQUESTED, transfer_status::SHIPPED]))
+        .order(stock_transfer::id.asc())
+        .select(stock_transfer::number)
+        .first(conn)
+        .optional()?;
+    if let Some(number) = busy {
+        return op(format!("«{name}» есть в незаконченном перемещении №{number}. Сначала закончите его."));
+    }
+    let used: bool = diesel::select(
+        exists(sales_saleitem::table.filter(sales_saleitem::product_id.eq(product.id)))
+            .or(exists(stock_movement::table.filter(stock_movement::product_id.eq(product.id))))
+            .or(exists(stock_receiptitem::table.filter(stock_receiptitem::product_id.eq(product.id))))
+            .or(exists(stock_transferitem::table.filter(stock_transferitem::product_id.eq(product.id))))
+            .or(exists(stock_adjustmentitem::table.filter(stock_adjustmentitem::product_id.eq(product.id)))),
+    )
+    .get_result(conn)?;
+    Ok(!used)
+}
+
+/// Убирает товар из касс и складов. Запись остаётся («Не продаётся»): касса без связи могла его
+/// продать, и такой чек должен дойти. У товара без истории освобождаются и штрихкоды.
+pub fn remove_product(conn: &mut PgConnection, company_id: i64, id: i64) -> AppResult<Product> {
+    conn.transaction(|conn| {
+        let product = active_product(conn, company_id, id)?;
+        catalog_product::table.find(id).select(catalog_product::id).for_no_key_update().first::<i64>(conn)?;
+        // Остатки заблокированы: приход или продажа не проскочат между проверкой и удалением.
+        stock_stock::table
+            .filter(stock_stock::product_id.eq(id))
+            .order(stock_stock::id.asc())
+            .select(stock_stock::id)
+            .for_update()
+            .load::<i64>(conn)?;
+        if can_remove(conn, &product)? {
+            diesel::delete(catalog_barcode::table.filter(catalog_barcode::product_id.eq(id))).execute(conn)?;
+        }
+        let removed = diesel::update(catalog_product::table.find(id))
+            .set((catalog_product::is_active.eq(false), catalog_product::updated_at.eq(time::now())))
+            .returning(Product::as_returning())
+            .get_result(conn)?;
+        events::notify_catalog(conn, company_id)?;
+        Ok(removed)
+    })
 }

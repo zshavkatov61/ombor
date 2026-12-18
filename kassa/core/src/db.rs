@@ -35,6 +35,7 @@ CREATE INDEX IF NOT EXISTS barcodes_product ON barcodes(product);
 CREATE TABLE IF NOT EXISTS warehouses (id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS stock (
   place INTEGER NOT NULL, product INTEGER NOT NULL, qty INTEGER NOT NULL, PRIMARY KEY (place, product)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS minimums (product INTEGER PRIMARY KEY, qty INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS shifts (
   uuid TEXT PRIMARY KEY, number INTEGER NOT NULL, opened_at TEXT NOT NULL, opening_cash INTEGER NOT NULL,
   closed_at TEXT, closing_cash INTEGER, synced INTEGER NOT NULL DEFAULT 0);
@@ -63,6 +64,15 @@ pub struct Product {
     pub stock: i64,
     /// Категория из кабинета (0 — без категории): по ней витрина раскладывает плитки.
     pub category: i64,
+    /// Минимальный остаток здесь (0 — не задан).
+    pub minimum: i64,
+}
+
+impl Product {
+    /// Товара мало: его нет или осталось не больше минимума.
+    pub fn is_low(&self) -> bool {
+        self.stock <= 0 || (self.minimum > 0 && self.stock <= self.minimum)
+    }
 }
 
 /// Категория каталога для витрины.
@@ -161,8 +171,8 @@ pub struct Db {
     pub(crate) conn: Connection,
 }
 
-pub(crate) const PRODUCT: &str = "SELECT p.id, p.name, p.sku, p.unit, p.whole, p.price, p.is_marked, COALESCE(s.qty, 0), p.category
-  FROM products p LEFT JOIN stock s ON s.product = p.id AND s.place = 0";
+pub(crate) const PRODUCT: &str = "SELECT p.id, p.name, p.sku, p.unit, p.whole, p.price, p.is_marked, COALESCE(s.qty, 0), p.category, COALESCE(m.qty, 0)
+  FROM products p LEFT JOIN stock s ON s.product = p.id AND s.place = 0 LEFT JOIN minimums m ON m.product = p.id";
 
 pub(crate) fn product(row: &Row) -> rusqlite::Result<Product> {
     Ok(Product {
@@ -175,6 +185,7 @@ pub(crate) fn product(row: &Row) -> rusqlite::Result<Product> {
         is_marked: row.get(6)?,
         stock: row.get(7)?,
         category: row.get(8)?,
+        minimum: row.get(9)?,
     })
 }
 
@@ -262,7 +273,7 @@ impl Db {
         tx.execute_batch(
             "DELETE FROM sale_items; DELETE FROM sales; DELETE FROM shifts;
              DELETE FROM doc_lines; DELETE FROM docs; DELETE FROM supply_checks;
-             DELETE FROM stock; DELETE FROM warehouses; DELETE FROM barcodes; DELETE FROM products;
+             DELETE FROM stock; DELETE FROM minimums; DELETE FROM warehouses; DELETE FROM barcodes; DELETE FROM products;
              DELETE FROM settings WHERE key NOT IN ('device_uuid', 'printer', 'language');",
         )
         .map_err(sql)?;
@@ -327,7 +338,7 @@ impl Db {
     /// Остатки с сервера. Чеки, которых сервер ещё не видел, вычитаются сразу.
     pub fn save_stock(&mut self, data: &Value) -> Res<()> {
         let tx = self.conn.transaction().map_err(sql)?;
-        tx.execute_batch("DELETE FROM stock; DELETE FROM warehouses;").map_err(sql)?;
+        tx.execute_batch("DELETE FROM stock; DELETE FROM warehouses; DELETE FROM minimums;").map_err(sql)?;
         {
             let mut insert = tx.prepare("INSERT INTO stock VALUES (?, ?, ?)").map_err(sql)?;
             let mut fill = |place: i64, map: &Value| -> Res<()> {
@@ -344,6 +355,12 @@ impl Db {
                 let id = w["id"].as_i64().ok_or_else(|| t!("Неверный номер склада"))?;
                 fill(id, &w["stock"])?;
             }
+        }
+        // Минимумы своего места. Старый сервер их не присылает: тогда минимум нигде не задан.
+        for (id, qty) in data["minimums"].as_object().into_iter().flatten() {
+            let id: i64 = id.parse().map_err(|_| t!("Неверный номер товара"))?;
+            let qty = num::parse(qty.as_str().unwrap_or_default(), QTY)?;
+            tx.execute("INSERT INTO minimums VALUES (?, ?)", [id, qty]).map_err(sql)?;
         }
         for w in data["warehouses"].as_array().into_iter().flatten() {
             tx.execute(

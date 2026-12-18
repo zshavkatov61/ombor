@@ -41,6 +41,18 @@ pub struct Card {
     pub warehouses: Vec<Stock>,
 }
 
+/// Минимум и удаление товара тоже проводит сервер. Ключи перевода, как OFFLINE.
+pub const OFFLINE_MINIMUM: &str = msg!("Нет связи с сервером: минимум меняется только на связи.");
+pub const OFFLINE_REMOVE: &str = msg!("Нет связи с сервером: удалить товар можно только на связи.");
+
+/// Ошибка запроса: без связи — text (ключ перевода), иначе ответ сервера.
+pub fn offline_as(text: &'static str) -> impl Fn(Fail) -> String {
+    move |problem| match problem {
+        Fail::Offline(_) => crate::i18n::t(text),
+        other => other.text(),
+    }
+}
+
 /// Логин и пароль менеджера, который подтверждает изменение. Debug нарочно нет:
 /// пароль не должен попасть ни в какой вывод.
 #[derive(Deserialize)]
@@ -75,14 +87,31 @@ pub fn change(db: &Db, kind: &str, product: i64, qty: &str, reason: &str, manage
         "uuid": uuid.to_string(), "kind": kind, "reason": reason,
         "items": [{"product": product, "qty": num::plain(amount, QTY)}],
     });
-    if let Some(manager) = manager {
-        let username = manager.username.trim();
-        if username.is_empty() || manager.password.is_empty() {
-            return Err(t!("Нужны логин и пароль менеджера"));
-        }
-        body["manager"] = json!({"username": username, "password": manager.password});
-    }
+    confirmed(&mut body, manager)?;
     Ok(Change { body, delta: sign * amount })
+}
+
+/// Логин и пароль менеджера в запросе, если подтверждает он.
+pub fn confirmed(body: &mut Value, manager: Option<&Manager>) -> Res<()> {
+    let Some(manager) = manager else { return Ok(()) };
+    let username = manager.username.trim();
+    if username.is_empty() || manager.password.is_empty() {
+        return Err(t!("Нужны логин и пароль менеджера"));
+    }
+    body["manager"] = json!({"username": username, "password": manager.password});
+    Ok(())
+}
+
+/// Минимум, введённый в окне: ноль или больше, у штучного товара целый.
+pub fn minimum(p: &Product, text: &str) -> Res<i64> {
+    let amount = num::parse(text, QTY)?;
+    if amount < 0 {
+        return Err(t!("Нужно число, ноль или больше"));
+    }
+    if amount != 0 {
+        check_qty(&p.name, &p.unit, p.whole, amount)?;
+    }
+    Ok(amount)
 }
 
 impl Db {
@@ -104,6 +133,16 @@ impl Db {
             .collect::<Result<_, _>>()
             .map_err(sql)?;
         Ok(Card { product, barcodes, warehouses })
+    }
+
+    /// Сервер сохранил минимум: на компьютере он меняется сразу. Ноль — не следить.
+    pub fn save_minimum(&self, product: i64, qty: i64) -> Res<()> {
+        let done = if qty > 0 {
+            self.conn.execute("INSERT OR REPLACE INTO minimums VALUES (?1, ?2)", [product, qty])
+        } else {
+            self.conn.execute("DELETE FROM minimums WHERE product = ?1", [product])
+        };
+        done.map(|_| ()).map_err(sql)
     }
 
     /// Сервер провёл изменение: остаток на компьютере меняется сразу, точный придёт с обменом.
@@ -180,6 +219,38 @@ mod tests {
             (&json!("Сахар"), &json!(false), &json!(0), &json!([]))
         );
         assert!(db.card(99).unwrap_err().contains("не найден"));
+    }
+
+    #[test]
+    fn minimum_marks_low_stock_and_follows_the_server() {
+        let mut db = shop();
+        let tea = |db: &Db| db.product_by_id(1).unwrap();
+        assert_eq!((tea(&db).minimum, tea(&db).is_low()), (0, false));
+        // Ввели в окне: целое для штучного, с запятой для весового, ноль — не следить.
+        let sugar = db.product_by_id(2).unwrap();
+        assert_eq!((minimum(&tea(&db), "4").unwrap(), minimum(&sugar, "2,5").unwrap(), minimum(&sugar, "0").unwrap()), (4000, 2500, 0));
+        assert!(minimum(&tea(&db), "1,5").unwrap_err().contains("целыми"));
+        assert_eq!(minimum(&tea(&db), "-1").unwrap_err(), "Нужно число, ноль или больше");
+        assert!(minimum(&tea(&db), "").is_err());
+
+        // «Мало» — это столько или меньше; в карточке минимум рядом с остатком.
+        db.save_minimum(1, 4000).unwrap();
+        assert_eq!((tea(&db).minimum, tea(&db).is_low()), (4000, true));
+        assert_eq!(serde_json::to_value(db.card(1).unwrap()).unwrap()["minimum"], 4000);
+        db.save_minimum(1, 3000).unwrap();
+        assert!(!tea(&db).is_low());
+        db.save_minimum(1, 0).unwrap();
+        assert_eq!(tea(&db).minimum, 0);
+
+        // Обмен приносит минимумы целиком: снятый на сервере исчезает, старый сервер их не шлёт.
+        db.save_stock(&json!({"own": {"1": "4.000"}, "minimums": {"1": "6.000", "2": "1.500"}})).unwrap();
+        assert_eq!((tea(&db).minimum, db.product_by_id(2).unwrap().minimum), (6000, 1500));
+        db.save_stock(&json!({"own": {"1": "4.000"}, "minimums": {"2": "1.500"}})).unwrap();
+        assert_eq!(tea(&db).minimum, 0);
+        db.save_stock(&json!({"own": {"1": "4.000"}})).unwrap();
+        assert_eq!(db.product_by_id(2).unwrap().minimum, 0);
+        // Товара нет совсем — мало и без минимума.
+        assert!(db.product_by_id(2).unwrap().is_low());
     }
 
     #[test]

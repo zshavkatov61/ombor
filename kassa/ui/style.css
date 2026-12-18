@@ -24,7 +24,11 @@ main { flex: 1; min-height: 0; overflow: auto; }
    значки вкладок, плитка товара, цена за единицу под названием, кнопки − и +, значок «Убрать»,
    выбор способа оплаты, штрихкод у смены и заголовок с магазином над чеком. Правая часть шапки
    по умолчанию «растворена» в ней (display: contents) — обычная раскладка не меняется. */
-.brand, .tab-icon, .tile-cell, td small.per, .stepper .step, .remove-icon, .choice.pay-way, .barcode, .cart-head { display: none; }
+.tab-icon, .tile-cell, td small.per, .stepper .step, .remove-icon, .choice.pay-way, .barcode, .cart-head { display: none; }
+/* Название программы в шапке есть у каждого оформления; шрифт, размер и цвет оно меняет в looks.css. */
+.brand { flex: none; white-space: nowrap; font-size: 1.2rem; font-weight: 700; letter-spacing: -0.02em; }
+/* Окно почти наименьшей ширины (1000 px): связь важнее названия, иначе её вытолкнет за край. */
+@media (max-width: 1059.98px) { :root:not([data-look="graphite"], [data-look="tape"], [data-look="showcase"], [data-look="iceshowcase"]) .brand { display: none !important; } }
 .top-right { display: contents; }
 .stepper { display: inline-flex; align-items: center; gap: var(--space-3xs); }
 .tab-icon svg, .remove-icon svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
@@ -248,8 +252,22 @@ tbody tr.hit { animation: hit 900ms var(--ease-out); }
 .problems { margin: 0; padding-inline-start: 1.25em; display: grid; gap: var(--space-2xs); max-height: 50vh; overflow: auto; }
 
 /* Товары: карточка и подтверждение менеджера */
-.here { margin-top: var(--space-xs); font-size: var(--text-lg); }
-.here b { font-weight: 600; }
+/* Карточка товара: остаток и минимум рядом, под ними полоска до минимума и что с этим делать. */
+.level { --level: var(--color-muted); display: grid; gap: var(--space-xs); margin: var(--space-sm) 0; padding: var(--space-sm) var(--space-md); border: 1px solid var(--color-rule); border-radius: var(--radius-card); background: color-mix(in srgb, var(--color-ink) 4%, transparent); }
+.level.low { --level: var(--color-error); }
+.level.enough { --level: var(--color-success); }
+.level-head { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-xs) var(--space-lg); }
+.level-head > div { display: grid; line-height: 1.2; }
+.level-head span { font-size: var(--text-sm); color: var(--color-muted); }
+.level-head b { font-size: 1.6rem; font-weight: 700; white-space: nowrap; }
+.level-head .btn { margin-inline-start: auto; }
+.level-bar { position: relative; height: 10px; border-radius: 4px; background: color-mix(in srgb, var(--color-ink) 12%, transparent); }
+.level-bar i { display: block; height: 100%; border-radius: inherit; background: var(--level); }
+.level-bar s { position: absolute; top: -3px; width: 2px; height: 16px; background: var(--color-ink); }
+.level p { margin: 0; font-size: var(--text-sm); color: var(--color-muted); }
+.level:is(.low, .enough) p { color: var(--level); font-weight: 600; }
+/* «Удалить товар» в стороне от «Добавить» и «Списать», чтобы не нажать по ошибке. */
+.card-acts .danger { margin-inline-start: auto; }
 .codes { overflow-wrap: anywhere; }
 .split h3 { margin-top: var(--space-md); }
 .manager { margin: 0; padding: var(--space-xs) var(--space-md) var(--space-md); border: 1px solid var(--color-rule-2); border-radius: var(--radius-card); display: grid; gap: var(--space-sm); }

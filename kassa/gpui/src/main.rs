@@ -29,6 +29,7 @@ extern crate gpui_kit as gpui;
 mod bridge;
 mod docs;
 mod goods;
+mod goods_forms;
 mod history;
 mod icons;
 mod language;

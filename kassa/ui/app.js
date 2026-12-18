@@ -1453,7 +1453,8 @@ async function drawGoods() {
   const input = h("input", { id: "scan", type: "search", autocomplete: "off", spellcheck: "false", placeholder: t("Название, артикул или штрихкод"), "aria-label": t("Поиск товара"), onfocus: (e) => e.target.select() });
   const body = h("tbody");
   const more = h("p", { class: "muted", hidden: true }, t("Показаны первые 60, уточните поиск"));
-  const details = h("section", {}, h("div", { class: "blank" }, h("p", {}, t("Выберите товар в списке или отсканируйте его."))));
+  const empty = () => h("div", { class: "blank" }, h("p", {}, t("Выберите товар в списке или отсканируйте его.")));
+  const details = h("section", {}, empty());
   let rows = [];
   let shown = null;
   /** По какому тексту показан список: стрелка вниз не должна открыть строку прежнего поиска. */
@@ -1467,19 +1468,21 @@ async function drawGoods() {
     const card = await invoke("product_info", { id });
     if (shown !== id || tab !== "goods") return;
     // Остаток в строке списка тот же, что в карточке, и после изменения тоже.
-    const cell = rows.find((r) => r.dataset.id === String(id))?.lastElementChild;
-    if (cell) {
-      cell.textContent = `${qty(card.stock)} ${unit(card.unit)}`;
-      cell.className = "num " + (card.stock <= 0 ? "minus" : "");
-    }
-    drawCard(details, card, () => open(id).catch(fail));
+    const row = rows.find((r) => r.dataset.id === String(id));
+    if (row) row.replaceChildren(...cells(card));
+    // Удалённый товар уходит из списка, справа снова подсказка.
+    const removed = () => { shown = null; input.value = ""; details.replaceChildren(empty()); load().then(() => input.focus()).catch(fail); };
+    drawCard(details, card, () => open(id).catch(fail), removed);
   };
+  const cells = (p) => [
+    h("td", {}, p.name, p.sku ? h("small", {}, p.sku) : null),
+    shop && h("td", { class: "num" }, money(p.price)),
+    h("td", { class: "num muted" }, p.minimum ? `${qty(p.minimum)} ${unit(p.unit)}` : "—"),
+    h("td", { class: "num " + (isLow(p) ? "minus" : "") }, `${qty(p.stock)} ${unit(p.unit)}`)].filter(Boolean);
   const fill = (found) => {
     rows = found.map((p) => h("tr", { class: "pick", tabindex: "0", "data-id": p.id, onkeydown: rowKeys(true, () => input.focus()), onclick: () => open(p.id).catch(fail) },
-      h("td", {}, p.name, p.sku ? h("small", {}, p.sku) : null),
-      shop && h("td", { class: "num" }, money(p.price)),
-      h("td", { class: "num " + (p.stock <= 0 ? "minus" : "") }, `${qty(p.stock)} ${unit(p.unit)}`)));
-    body.replaceChildren(...(rows.length ? rows : [h("tr", {}, h("td", { colspan: 3, class: "muted" }, t("Ничего не нашлось")))]));
+      ...cells(p)));
+    body.replaceChildren(...(rows.length ? rows : [h("tr", {}, h("td", { colspan: 4, class: "muted" }, t("Ничего не нашлось")))]));
     more.hidden = found.length < 60;
     for (const r of rows) r.classList.toggle("on", r.dataset.id === String(shown));
   };
@@ -1530,18 +1533,38 @@ async function drawGoods() {
   } }, t("Новый товар"));
   screen.replaceChildren(h("div", { class: "split" },
     h("section", {}, h("div", { class: "bar" }, input, create),
-      h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, t("Товар")), shop && h("th", { class: "num" }, t("Цена")), h("th", { class: "num" }, t("Здесь")))), body), more),
+      h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, t("Товар")), shop && h("th", { class: "num" }, t("Цена")), h("th", { class: "num" }, t("Минимум")), h("th", { class: "num" }, t("Здесь")))), body), more),
     details));
   input.focus();
   await load();
 }
 
-/** Карточка товара: что о нём знает компьютер и кнопки изменения остатка. */
-function drawCard(details, card, changed) {
+/** Товара мало: его нет или осталось не больше минимума (Product::is_low в ядре). */
+const isLow = (p) => p.stock <= 0 || (p.minimum > 0 && p.stock <= p.minimum);
+
+/** Остаток и минимум рядом, под ними полоска: насколько остаток далёк от минимума. */
+function levelBlock(card, changed) {
+  const low = isLow(card);
+  const amount = (value) => `${qty(value)} ${unit(card.unit)}`;
+  const scale = Math.max(card.stock, card.minimum, 1) * 1.25;
+  const state = !card.minimum ? t("Минимум не задан") : !low ? t("Хватает") : isWarehouse() ? t("Мало: пора заказать у поставщика") : t("Мало: пора заказать со склада");
+  return h("div", { class: "level" + (card.minimum ? (low ? " low" : " enough") : "") },
+    h("div", { class: "level-head" },
+      h("div", {}, h("span", {}, t("Здесь")), h("b", { class: low ? "minus" : "" }, amount(card.stock))),
+      h("div", {}, h("span", {}, t("Минимум здесь")), h("b", {}, card.minimum ? amount(card.minimum) : t("не задан"))),
+      h("button", { class: "btn", type: "button", onclick: (e) => busy(e.currentTarget, () => askMinimum(card, changed)) }, card.minimum ? t("Изменить минимум") : t("Задать минимум"))),
+    h("div", { class: "level-bar", "aria-hidden": "true" },
+      h("i", { style: `width:${Math.max(0, card.stock) / scale * 100}%` }),
+      card.minimum ? h("s", { style: `inset-inline-start:${card.minimum / scale * 100}%` }) : null),
+    h("p", {}, state));
+}
+
+/** Карточка товара: что о нём знает компьютер и кнопки изменения остатка, минимума и удаления. */
+function drawCard(details, card, changed, removed) {
   const act = (kind, label) => h("button", { class: "btn", type: "button", onclick: (e) => busy(e.currentTarget, () => askAdjust(card.id, kind, changed)) }, label);
   put(details,
     h("h2", {}, card.name),
-    h("p", { class: "here" }, t("Здесь:"), " ", h("b", { class: card.stock <= 0 ? "minus" : "" }, `${qty(card.stock)} ${unit(card.unit)}`)),
+    levelBlock(card, changed),
     h("dl", { class: "facts" },
       h("dt", {}, t("Артикул")), h("dd", {}, card.sku || "—"),
       h("dt", {}, t("Единица")), h("dd", {}, unit(card.unit)),
@@ -1551,13 +1574,123 @@ function drawCard(details, card, changed) {
     card.warehouses.length
       ? [h("h3", {}, t("На складах")), h("dl", { class: "facts" }, card.warehouses.flatMap((w) => [h("dt", {}, w.name), h("dd", { class: w.qty <= 0 ? "minus" : "" }, `${qty(w.qty)} ${unit(card.unit)}`)]))]
       : null,
-    h("div", { class: "row" }, act("add", t("Добавить")), act("writeoff", t("Списать"))),
-    state.manager ? null : h("p", { class: "muted", style: "margin-top:var(--space-xs)" }, t("Добавить и списать может менеджер: программа попросит его логин и пароль.")));
+    h("div", { class: "row card-acts" }, act("add", t("Добавить")), act("writeoff", t("Списать")),
+      isWarehouse() ? h("button", { class: "btn danger", type: "button", onclick: (e) => busy(e.currentTarget, () => askRemove(card, removed)) }, t("Удалить товар")) : null),
+    state.manager ? null : h("p", { class: "muted", style: "margin-top:var(--space-xs)" }, isWarehouse()
+      ? t("Добавить, списать, изменить минимум и удалить товар может менеджер: программа попросит его логин и пароль.")
+      : t("Добавить, списать и изменить минимум может менеджер: программа попросит его логин и пароль.")));
+}
+
+/**
+ * Логин и пароль менеджера в окне. Пароль уходит на сервер с запросом и стирается из окна после
+ * каждой попытки. refused: куда поставить курсор после отказа. Ответ называет место («… не
+ * менеджер «Магазин»») на любом языке — значит, не тот логин, иначе не тот пароль.
+ */
+function managerFields(hint) {
+  const login = h("input", { autocomplete: "off", autocapitalize: "off", spellcheck: "false", required: true });
+  const password = h("input", { type: "password", autocomplete: "off", required: true });
+  return {
+    el: h("fieldset", { class: "manager" },
+      h("legend", {}, t("Подтверждение менеджера")),
+      h("p", { class: "muted" }, hint),
+      h("label", { class: "field" }, h("span", {}, t("Логин")), login),
+      h("label", { class: "field" }, h("span", {}, t("Пароль")), password)),
+    value: () => ({ username: login.value, password: password.value }),
+    refused: (error) => (state.store && String(error).includes(state.store) ? login : password).focus(),
+    forget: () => (password.value = ""),
+  };
+}
+
+/** Минимальный остаток здесь. Меняет менеджер места или руководитель компании. */
+async function askMinimum(card, changed) {
+  if (!state.online) return toast(t("Нет связи с сервером: минимум меняется только на связи."), true);
+  const info = await invoke("adjust_info");
+  const manager = info.manager ? null : managerFields(t("Минимум меняет менеджер или руководитель компании."));
+  const amount = h("input", { inputmode: "decimal", autocomplete: "off", required: true, autofocus: true, value: card.minimum ? qty(card.minimum) : "" });
+  const problem = h("p", { class: "problem", role: "alert" });
+  const button = h("button", { class: "btn primary", type: "submit" }, t("Сохранить"));
+  openDialog(h("form", { class: "form", onsubmit: (e) => {
+    e.preventDefault();
+    problem.textContent = "";
+    const value = parse(amount.value, 3);
+    if (value === null || value < 0 || (card.whole && value % 1000)) {
+      problem.textContent = value >= 0 && card.whole && value !== null ? t("Нужно целое число") : t("Нужно число, ноль или больше");
+      return amount.select();
+    }
+    // Сканер мог прочитать штрихкод прямо в это поле.
+    if (value >= 1e9) { problem.textContent = t("Похоже на штрихкод. Введите количество"); return amount.select(); }
+    busy(button, async () => {
+      try {
+        const done = await invoke("set_minimum", { product: card.id, qty: amount.value, manager: manager?.value() ?? null });
+        dialog.close();
+        toast(done.minimum ? t("Минимум: {qty}", { qty: `${qty(done.minimum)} ${unit(card.unit)}` }) : t("Минимум снят, за остатком не следим"));
+        changed?.();
+      } catch (error) {
+        problem.textContent = error;
+        manager ? manager.refused(error) : amount.focus();
+      } finally {
+        manager?.forget();
+      }
+    });
+  } },
+    h("h2", {}, t("Минимум товара")),
+    h("p", {}, card.name),
+    h("label", { class: "field" }, h("span", {}, t("Минимум, {unit}", { unit: unit(card.unit) })), amount),
+    h("p", { class: "muted" }, isWarehouse()
+      ? t("Останется столько или меньше — товара «мало». Число действует только на этом складе. Чтобы не следить, поставьте 0.")
+      : t("Останется столько или меньше — товара «мало». Число действует только в этом магазине. Чтобы не следить, поставьте 0.")),
+    manager?.el,
+    problem,
+    h("div", { class: "row" }, button, h("button", { class: "btn", type: "button", onclick: () => dialog.close() }, t("Отмена")))));
+  amount.select();
+}
+
+/**
+ * Удаление товара на складе. Сначала сервер говорит, можно ли: товар на остатке или в пути не
+ * удалить. Потом подтверждает менеджер или руководитель компании.
+ */
+async function askRemove(card, removed) {
+  if (!state.online) return toast(t("Нет связи с сервером: удалить товар можно только на связи."), true);
+  const close = (label) => h("button", { class: "btn", type: "button", onclick: () => dialog.close() }, label);
+  let info;
+  try {
+    info = await invoke("removal_info", { product: card.id });
+  } catch (error) {
+    return openDialog(h("div", { class: "form" }, h("h2", {}, t("Удалить нельзя")), h("p", {}, error), h("div", { class: "row" }, close(t("Понятно")))));
+  }
+  const manager = info.manager ? null : managerFields(t("Товар удаляет менеджер или руководитель компании."));
+  const problem = h("p", { class: "problem", role: "alert" });
+  const button = h("button", { class: "btn danger", type: "submit" }, t("Удалить товар"));
+  openDialog(h("form", { class: "form", onsubmit: (e) => {
+    e.preventDefault();
+    problem.textContent = "";
+    busy(button, async () => {
+      try {
+        await invoke("remove_product", { product: card.id, manager: manager?.value() ?? null });
+        dialog.close();
+        toast(t("Товар «{name}» удалён", { name: card.name }));
+        removed?.();
+      } catch (error) {
+        problem.textContent = error;
+        manager?.refused(error);
+      } finally {
+        manager?.forget();
+      }
+    });
+  } },
+    h("h2", {}, t("Удалить товар?")),
+    h("p", {}, card.name),
+    h("p", {}, info.unused
+      ? t("С этим товаром ещё ничего не делали. Он пропадёт из касс и складов, а его штрихкод освободится.")
+      : t("Товар пропадёт из касс и складов. Старые приходы, продажи и отчёты с ним останутся. Вернуть его можно в кабинете на сайте.")),
+    manager?.el,
+    problem,
+    h("div", { class: "row" }, button, close(t("Отмена")))));
 }
 
 /**
  * «Добавить» или «Списать». Остаток меняет менеджер: если вошёл не он, окно просит его логин
- * и пароль. Пароль уходит на сервер с этим запросом и стирается из окна после каждой попытки.
+ * и пароль (managerFields).
  */
 async function askAdjust(id, kind, changed) {
   if (!state.online) return toast(t("Нет связи с сервером: остатки меняются только на связи."), true);
@@ -1577,8 +1710,7 @@ async function askAdjust(id, kind, changed) {
   const reasons = kind === "add" ? REASONS().add : [...REASONS().writeoff, isWarehouse() ? t("Для нужд склада") : t("Для нужд магазина")];
   const amount = h("input", { inputmode: "decimal", autocomplete: "off", required: true, autofocus: true });
   const reason = h("input", { list: "reasons", maxlength: 300, autocomplete: "off", required: true });
-  const login = h("input", { autocomplete: "off", autocapitalize: "off", spellcheck: "false", required: true });
-  const password = h("input", { type: "password", autocomplete: "off", required: true });
+  const manager = info.manager ? null : managerFields(t("Остатки меняет менеджер: попросите его ввести логин и пароль."));
   const problem = h("p", { class: "problem", role: "alert" });
   const button = h("button", { class: "btn primary", type: "submit" }, t("Провести"));
   openDialog(h("form", { class: "form", onsubmit: (e) => {
@@ -1593,19 +1725,16 @@ async function askAdjust(id, kind, changed) {
     if (value >= 1e9) { problem.textContent = t("Похоже на штрихкод. Введите количество"); return amount.select(); }
     busy(button, async () => {
       try {
-        const manager = info.manager ? null : { username: login.value, password: password.value };
-        const done = await invoke("adjust", { kind, product: id, qty: amount.value, reason: reason.value, manager, uuid });
+        const done = await invoke("adjust", { kind, product: id, qty: amount.value, reason: reason.value, manager: manager?.value() ?? null, uuid });
         dialog.close();
         const [was, now] = [done.before, done.after].map((value) => `${qty(value)} ${unit(card.unit)}`);
         toast(t("Остаток обновлён: было {was}, стало {now}", { was, now }));
         changed?.();
       } catch (error) {
         problem.textContent = error;
-        // Пароль стёрт: менеджеру ввести его снова. Ответ называет место («… не менеджер «Магазин»»)
-        // на любом языке — значит, вошёл не менеджер этого места, не тот логин.
-        (info.manager ? amount : state.store && String(error).includes(state.store) ? login : password).focus();
+        manager ? manager.refused(error) : amount.focus();
       } finally {
-        password.value = "";
+        manager?.forget();
       }
     });
   } },
@@ -1614,11 +1743,7 @@ async function askAdjust(id, kind, changed) {
     h("p", { class: "muted" }, t("Сейчас: {qty}", { qty: `${qty(card.stock)} ${unit(card.unit)}` })),
     h("label", { class: "field" }, h("span", {}, t("Количество, {unit}", { unit: unit(card.unit) })), amount),
     h("label", { class: "field" }, h("span", {}, t("Причина")), reason, h("datalist", { id: "reasons" }, reasons.map((text) => h("option", { value: text })))),
-    info.manager ? null : h("fieldset", { class: "manager" },
-      h("legend", {}, t("Подтверждение менеджера")),
-      h("p", { class: "muted" }, t("Остатки меняет менеджер: попросите его ввести логин и пароль.")),
-      h("label", { class: "field" }, h("span", {}, t("Логин")), login),
-      h("label", { class: "field" }, h("span", {}, t("Пароль")), password)),
+    manager?.el,
     problem,
     h("div", { class: "row" }, button, h("button", { class: "btn", type: "button", onclick: () => dialog.close() }, t("Отмена")))));
 }
@@ -2039,7 +2164,7 @@ function askNewProduct(code, then, fresh = false) {
     const data = Object.fromEntries(new FormData(form));
     busy(button, async () => {
       try {
-        const found = await invoke("new_product", { name: data.name, unit: data.unit, price: data.price || "0", barcode: data.barcode || "" });
+        const found = await invoke("new_product", { name: data.name, unit: data.unit, price: data.price || "0", barcode: data.barcode || "", minimum: data.minimum || "" });
         dialog.close();
         toast(t("Товар «{name}» заведён", { name: found.product.name }));
         then(found.product);
@@ -2054,6 +2179,7 @@ function askNewProduct(code, then, fresh = false) {
     h("label", { class: "field" }, h("span", {}, t("Единица")), h("select", { name: "unit" }, UNITS().map(([value, label]) => h("option", { value }, label)))),
     h("label", { class: "field" }, h("span", {}, t("Цена продажи, сум")), h("input", { name: "price", inputmode: "decimal", placeholder: t("можно позже") })),
     h("label", { class: "field" }, h("span", {}, t("Штрихкод")), h("input", { name: "barcode", value: code, maxlength: 64 })),
+    h("label", { class: "field" }, h("span", {}, t("Минимум здесь")), h("input", { name: "minimum", inputmode: "decimal", autocomplete: "off", placeholder: t("можно позже") })),
     problem,
     h("div", { class: "row" }, button, h("button", { class: "btn", type: "button", onclick: () => dialog.close() }, t("Отмена"))));
   openDialog(form);
