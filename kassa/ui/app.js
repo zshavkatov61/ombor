@@ -302,7 +302,11 @@ function show(name, ...args) {
   markTab();
   Promise.resolve(tabs[name](...args)).catch(fail);
 }
-$("tabs").addEventListener("click", (e) => e.target.dataset.tab && show(e.target.dataset.tab));
+// Во вкладке значок и подпись: нажатие приходит на них, вкладку ищем от места нажатия вверх.
+$("tabs").addEventListener("click", (e) => {
+  const button = e.target.closest("[data-tab]");
+  if (button) show(button.dataset.tab);
+});
 $("net").addEventListener("click", (e) =>
   busy(e.currentTarget, async () => {
     try {
@@ -841,7 +845,7 @@ function askDiscount() {
   const field = h("input", { autofocus: true, inputmode: "decimal", "aria-label": t("Размер скидки") });
   const choice = (label, value) => h("button", { type: "button", "aria-pressed": String(percent === value), onclick: (e) => {
     percent = value;
-    for (const b of e.target.parentNode.children) b.setAttribute("aria-pressed", String(b === e.target));
+    for (const b of e.currentTarget.parentNode.children) b.setAttribute("aria-pressed", String(b === e.currentTarget));
     field.focus();
   } }, label);
   openDialog(h("form", { class: "form", onsubmit: (e) => {
@@ -897,7 +901,7 @@ function askPayment() {
   cardField.addEventListener("input", count);
   const choice = (label, value) => h("button", { type: "button", "aria-pressed": String(way === value), onclick: (e) => {
     way = value;
-    for (const b of e.target.parentNode.children) b.setAttribute("aria-pressed", String(b === e.target));
+    for (const b of e.currentTarget.parentNode.children) b.setAttribute("aria-pressed", String(b === e.currentTarget));
     draw();
   } }, label);
 
