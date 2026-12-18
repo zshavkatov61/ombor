@@ -25,10 +25,11 @@ main { flex: 1; min-height: 0; overflow: auto; }
    выбор способа оплаты, штрихкод у смены и заголовок с магазином над чеком. Правая часть шапки
    по умолчанию «растворена» в ней (display: contents) — обычная раскладка не меняется. */
 .tab-icon, .tile-cell, td small.per, .stepper .step, .remove-icon, .choice.pay-way, .barcode, .cart-head { display: none; }
-/* Название программы в шапке есть у каждого оформления; шрифт, размер и цвет оно меняет в looks.css. */
-.brand { flex: none; white-space: nowrap; font-size: 1.2rem; font-weight: 700; letter-spacing: -0.02em; }
+/* Название программы в шапке есть у каждого оформления; шрифт, размер и цвет оно меняет в looks.css.
+   Стоит на одной линии с содержимым панелей под ним, а не с их краем, и не липнет к меню. */
+.brand { flex: none; padding-inline: 16px 10px; white-space: nowrap; font-size: 1.35rem; font-weight: 700; letter-spacing: -0.02em; }
 /* Окно почти наименьшей ширины (1000 px): связь важнее названия, иначе её вытолкнет за край. */
-@media (max-width: 1059.98px) { :root:not([data-look="graphite"], [data-look="tape"], [data-look="showcase"], [data-look="iceshowcase"]) .brand { display: none !important; } }
+@media (max-width: 1099.98px) { :root:not([data-look="graphite"], [data-look="tape"], [data-look="showcase"], [data-look="iceshowcase"]) .brand { display: none !important; } }
 .top-right { display: contents; }
 .stepper { display: inline-flex; align-items: center; gap: var(--space-3xs); }
 .tab-icon svg, .remove-icon svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }

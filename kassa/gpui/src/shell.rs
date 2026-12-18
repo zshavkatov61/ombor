@@ -213,9 +213,9 @@ const TAB_SIDE_NARROW: f32 = 8.;
 const NARROW: f32 = 1180.;
 /// «Ombor» в верхней строке есть у каждого оформления, пока окно не почти наименьшей ширины (1000):
 /// там связь важнее названия, иначе её вытолкнет за край. Та же граница в style.css.
-const BRAND_FROM: f32 = 1060.;
+const BRAND_FROM: f32 = 1100.;
 /// Значки вкладок Полночи: в окне уже их нет, в looks.css тоже.
-const ICONS_FROM: f32 = 1200.;
+const ICONS_FROM: f32 = 1240.;
 
 impl EventEmitter<TabSelected> for GlassTabs {}
 
@@ -1042,7 +1042,7 @@ impl KassaApp {
 
     /// Верхняя строка: [Ombor] вкладки … [значок] магазин / касса · [кружок] кассир · ● связь. Всё в
     /// одну строку: длинные названия сжимаются с многоточием (первым место, до одного значка, потом имя
-    /// кассира), связь не сжимается никогда. У Льда всё по центру; у Деловой вся строка — белая капсула,
+    /// кассира), связь не сжимается никогда. У Деловой вся строка — белая капсула,
     /// места в ней нет (оно над чеком), кассир цвета оплаты.
     fn top_bar(&self, status: &Status, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = *look::colors(cx);
@@ -1071,20 +1071,18 @@ impl KassaApp {
                 .child(self.net(status, &p, look, cx));
             return div().px(px(16.)).pt(px(12.)).child(capsule);
         }
-        let centered = p.skin == look::Skin::Ice;
         h_flex()
             .px(px(12.))
             .pt(px(10.))
             .gap(px(12.))
             .items_center()
-            // Лёд: название у левого края, остальное по центру — слева и справа поровну свободного.
-            .children(mark.map(|mark| if centered { div().flex_1().child(mark) } else { mark }))
+            // На одной линии с содержимым панелей под шапкой, а не с их краем, и не липнет к меню.
+            .children(mark.map(|mark| mark.pl(px(16.)).pr(px(10.))))
             .child(self.tabs.clone())
-            .child(place(status, &p, !centered))
+            .child(place(status, &p, true))
             .child(self.who(status, window, &p, false, cx))
             .children(upd)
             .child(self.net(status, &p, look, cx))
-            .when(centered, |el| el.child(div().flex_1()))
     }
 
     /// Место, кассир, обновление и связь одним блоком (.top-right у оформлений с меню сбоку или внизу).
@@ -1220,16 +1218,16 @@ impl KassaApp {
     }
 }
 
-/// «Ombor» в шапке (.brand в looks.css): шрифт, размер, насыщенность и цвет оформления.
+/// «Ombor» в шапке (.brand в style.css и looks.css): шрифт, размер, насыщенность и цвет оформления.
 fn brand(p: &look::Palette) -> Div {
     let fonts = p.fonts;
-    let el = div().flex_none().whitespace_nowrap().text_color(p.ink).font_bold().child("Ombor");
+    let el = div().flex_none().whitespace_nowrap().text_color(p.ink).font_bold().text_size(px(21.6)).child("Ombor");
     match p.skin {
-        look::Skin::Midnight | look::Skin::Box => el.font_family(fonts.display).text_size(px(19.2)),
-        look::Skin::Rishtan => el.font_family(fonts.total).text_size(px(18.4)).text_color(p.accent_2),
+        look::Skin::Midnight | look::Skin::Box => el.font_family(fonts.display),
+        look::Skin::Rishtan => el.font_family(fonts.total).text_size(px(20.)).text_color(p.accent_2),
         look::Skin::Business => el.text_size(px(22.4)).font_extrabold().text_color(p.accent).mr(px(8.)),
-        look::Skin::Showcase | look::Skin::IceShowcase => el.text_size(px(21.6)).font_extrabold(),
-        _ => el.text_size(px(19.2)),
+        look::Skin::Showcase | look::Skin::IceShowcase => el.font_extrabold(),
+        _ => el,
     }
 }
 
