@@ -12,8 +12,10 @@
 //! Переменные окружения:
 //!   KASSA_DATA_DIR=путь      папка с базой вместо «Ombor Kassa GPUI» в папке данных пользователя
 //!   KASSA_GLASS=0 / KASSA_MOTION=0 / KASSA_WINDOW_BLUR=1  вид (сильнее сохранённого в настройках)
+//!   KASSA_REDUCE_MOTION=1    как будто система просит меньше движения (проверка «Анимаций»)
 //!   KASSA_THEME=light|dark|system  тема (сильнее сохранённой в настройках)
-//!   KASSA_LOOK=ombor|paper|graphite|dusk|midnight|mint|rishtan|box|ice|business  оформление (так же)
+//!   KASSA_LOOK=ombor|paper|graphite|dusk|midnight|mint|rishtan|box|ice|business|tape|showcase|iceshowcase
+//!                            оформление (так же)
 //!   KASSA_TIMING=1           печатать время до первого кадра (мс от старта процесса)
 //!   KASSA_EXIT_AFTER_FIRST_FRAME=1  выйти сразу после первого кадра (замер холодного старта)
 //!   KASSA_LOG_TOASTS=1 / KASSA_LOG_EVENTS=1  печатать в stderr тосты и события кассы (проверки)
@@ -28,6 +30,7 @@ mod bridge;
 mod docs;
 mod goods;
 mod history;
+mod icons;
 mod language;
 mod lock;
 mod login;
@@ -81,7 +84,7 @@ const WAREHOUSE_SVG: &str = concat!(
     r#"<path d="M7 20v-7.5h10V20"/><path d="M7 15.5h10"/><path d="M7 18h10"/></svg>"#
 );
 
-/// Значки Lucide из gpui-kit и три своих (место вверху, язык на входе).
+/// Значки Lucide из gpui-kit и свои: место вверху, язык на входе, вкладки и кнопки (icons.rs).
 struct Assets;
 
 impl AssetSource for Assets {
@@ -90,7 +93,10 @@ impl AssetSource for Assets {
             shell::STORE_ICON => Ok(Some(Cow::Borrowed(STORE_SVG.as_bytes()))),
             shell::WAREHOUSE_ICON => Ok(Some(Cow::Borrowed(WAREHOUSE_SVG.as_bytes()))),
             language::GLOBE_ICON => Ok(Some(Cow::Borrowed(GLOBE_SVG.as_bytes()))),
-            _ => gpui_kit::assets::Assets.load(path),
+            _ => match icons::svg(path) {
+                Some(svg) => Ok(Some(Cow::Owned(svg.into_bytes()))),
+                None => gpui_kit::assets::Assets.load(path),
+            },
         }
     }
 

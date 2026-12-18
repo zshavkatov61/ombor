@@ -476,7 +476,7 @@ impl SettingsView {
     }
 
     /// «Чековый принтер» (form.printer в app.js).
-    fn printer_card(&self, cx: &mut Context<Self>) -> Div {
+    fn printer_card(&self, layout: &Layout, cx: &mut Context<Self>) -> Div {
         let this = cx.entity().downgrade();
         let p = *look::colors(cx);
         let s = &self.settings;
@@ -582,30 +582,60 @@ impl SettingsView {
                         el.child(div().flex_none().text_sm().text_color(p.success).child(t!("Сохранено")))
                     }),
             )
-            .child(ui::field(t!("Подключение"), select(&self.kind, "printer-kind", t!("Подключение"), &p), None, cx))
-            .children(target)
-            .child(paper)
             .child(
-                v_flex()
-                    .gap_1()
-                    .child(switch("printer-auto", t!("Печатать чек сразу после продажи"), s.auto, |s, on| s.auto = on))
-                    .child(switch(
-                        "printer-drawer",
-                        t!("Открывать денежный ящик при оплате наличными"),
-                        s.drawer,
-                        |s, on| s.drawer = on,
-                    )),
-            )
-            .child(
-                h_flex().child(
-                    Button::new("printer-test")
-                        .h(px(40.))
-                        .px_4()
-                        .label(t!("Проверить печать"))
-                        .loading(self.testing)
-                        .disabled(self.testing)
-                        .on_click(cx.listener(|this, _, window, cx| this.test(window, cx))),
-                ),
+                // Слева подключение, принтер и бумага, справа переключатели и «Проверить печать»;
+                // в узком окне всё одной колонкой.
+                div()
+                    .flex()
+                    .when(layout.narrow, |el| el.flex_col().gap_4())
+                    .when(!layout.narrow, |el| el.flex_row().gap(px(CARD_GAP)).items_start())
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_4()
+                            .child(ui::field(
+                                t!("Подключение"),
+                                select(&self.kind, "printer-kind", t!("Подключение"), &p),
+                                None,
+                                cx,
+                            ))
+                            .children(target)
+                            .child(paper),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_4()
+                            .child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(switch(
+                                        "printer-auto",
+                                        t!("Печатать чек сразу после продажи"),
+                                        s.auto,
+                                        |s, on| s.auto = on,
+                                    ))
+                                    .child(switch(
+                                        "printer-drawer",
+                                        t!("Открывать денежный ящик при оплате наличными"),
+                                        s.drawer,
+                                        |s, on| s.drawer = on,
+                                    )),
+                            )
+                            .child(
+                                h_flex().child(
+                                    Button::new("printer-test")
+                                        .h(px(40.))
+                                        .px_4()
+                                        .label(t!("Проверить печать"))
+                                        .loading(self.testing)
+                                        .disabled(self.testing)
+                                        .on_click(cx.listener(|this, _, window, cx| this.test(window, cx))),
+                                ),
+                            ),
+                    ),
             )
     }
 
@@ -692,37 +722,67 @@ impl SettingsView {
             )
     }
 
-    /// «Экран»: язык, оформление, тема и стекло. Хранится на этом компьютере (screen.json, язык —
-    /// в кассе) и меняется сразу. «Тема» действует на любое оформление: у каждого есть обе.
-    fn screen_card(&self, cx: &mut Context<Self>) -> Div {
+    /// «Экран»: язык, оформление, тема, стекло и анимации. Хранится на этом компьютере (screen.json,
+    /// язык — в кассе) и меняется сразу. «Тема» действует на любое оформление: у каждого есть обе.
+    fn screen_card(&self, layout: &Layout, cx: &mut Context<Self>) -> Div {
         let look = Look::get(cx);
-        look::glass(v_flex().gap_4().p_6(), Glass::Thick, look::colors(cx).radius_panel, cx)
-            .child(ui::title(t!("Экран"), cx))
-            .child(self.language.clone())
-            .child(skin_field(cx))
-            .child(theme_field(cx))
-            // Выключенное стекло — простой вид, всё появляется сразу.
+        let remember = |look: Look, window: &mut Window, cx: &mut App| {
+            look.apply(Some(window), cx);
+            if let Err(problem) = look.save(&bridge::data_dir()) {
+                toast::fail(t!("Не удалось запомнить вид: {error}", error = problem), cx);
+            }
+        };
+        // Слева язык, тема, стекло и анимации; справа оформления.
+        let (left, right) = layout.screen_columns();
+        // Стекло и движение включаются отдельно: без стекла — плотные панели, без анимаций всё
+        // появляется сразу. Система просит меньше движения — анимаций нет, переключатель недоступен.
+        let switches = v_flex()
+            .gap_1()
             .child(ui::switch_row(
-                "look",
-                t!("Стекло и анимации"),
-                Some(t!("Если компьютер тормозит, выключите.")),
-                look.glass && look.motion,
-                |on, window, cx| {
-                    let look = Look { glass: on, motion: on, ..Look::get(cx) };
-                    look.apply(Some(window), cx);
-                    if let Err(problem) = look.save(&bridge::data_dir()) {
-                        toast::fail(t!("Не удалось запомнить вид: {error}", error = problem), cx);
-                    }
-                },
+                "glass",
+                t!("Стекло"),
+                Some(t!("Полупрозрачные панели. Если компьютер тормозит, выключите.")),
+                look.glass,
+                move |on, window, cx| remember(Look { glass: on, ..Look::get(cx) }, window, cx),
                 cx,
             ))
+            .child(ui::switch_row_in(
+                "motion",
+                t!("Анимации"),
+                Some(if look.calm {
+                    t!("Система просит меньше движения: анимаций не будет.")
+                } else {
+                    t!("Плавные переходы и движение кнопок.")
+                }),
+                look.motion,
+                look.calm,
+                move |on, window, cx| remember(Look { motion: on, ..Look::get(cx) }, window, cx),
+                cx,
+            ));
+        look::glass(v_flex().gap_4().p(px(CARD_PAD)), Glass::Thick, look::colors(cx).radius_panel, cx)
+            .child(ui::title(t!("Экран"), cx))
+            .child(
+                h_flex()
+                    .gap(px(CARD_GAP))
+                    .items_start()
+                    .child(
+                        v_flex()
+                            .w(px(left))
+                            .flex_none()
+                            .gap_4()
+                            .child(self.language.clone())
+                            .child(theme_field(cx))
+                            .child(switches),
+                    )
+                    .child(v_flex().w(px(right)).flex_none().child(skin_field(layout.looks_per_row(), cx))),
+            )
     }
 }
 
-/// «Оформление»: Ombor и девять вариантов (lookField в app.js), по два в ряд. Образец — фон
+/// «Оформление»: Ombor и двенадцать вариантов (lookField в app.js), по три в ряд (в узкой панели — по два). Образец — фон
 /// оформления в родной теме, на нём панель и пятно цвета оплаты; у выбранного рамка цвета отметок.
 /// Выбор хранится в screen.json и меняет цвета и шрифт сразу, тема остаётся выбранной.
-fn skin_field(cx: &App) -> Div {
+fn skin_field(per_row: usize, cx: &App) -> Div {
     let p = *look::colors(cx);
     let current = Look::get(cx).skin;
     let option = |ix: usize, skin: Skin| {
@@ -762,7 +822,8 @@ fn skin_field(cx: &App) -> Div {
                     .text_size(px(16.))
                     .when(chosen, |el| el.font_semibold())
                     .child(swatch)
-                    .child(div().min_w_0().truncate().child(name)),
+                    // Длинное название («Ледяная витрина») переносится на вторую строку.
+                    .child(div().min_w_0().whitespace_normal().line_height(relative(1.2)).child(name)),
             )
             .on_click(move |_, window, cx| {
                 let look = Look { skin, ..Look::get(cx) };
@@ -772,10 +833,11 @@ fn skin_field(cx: &App) -> Div {
                 }
             })
     };
-    let rows = Skin::ALL
-        .chunks(2)
-        .enumerate()
-        .map(|(row, pair)| h_flex().gap_1().children(pair.iter().enumerate().map(|(i, skin)| option(row * 2 + i, *skin))));
+    let rows = Skin::ALL.chunks(per_row).enumerate().map(|(row, skins)| {
+        // Неполный последний ряд — пустые места справа: кнопки той же ширины, что выше (сетка).
+        let blanks = (0..per_row - skins.len()).map(|_| div().flex_1().min_w_0());
+        h_flex().gap_1().children(skins.iter().enumerate().map(|(i, skin)| option(row * per_row + i, *skin))).children(blanks)
+    });
     ui::field(
         t!("Оформление"),
         v_flex().gap_1().children(rows),
@@ -807,6 +869,51 @@ fn theme_field(cx: &App) -> Div {
     )
 }
 
+/// Раскладка настроек (.settings в style.css): сетка в три равные колонки, слева широкие «Экран» и под
+/// ним «Чековый принтер» (каждая в две колонки внутри), справа колонкой «Касса». В окне уже 1180 —
+/// «Экран» на всю ширину, под ним принтер (в одну колонку) и «Касса» рядом.
+pub struct Layout {
+    pub narrow: bool,
+    /// Ширина одной колонки сетки (в узком окне — половина).
+    pub column: f32,
+    /// Ширина панели «Экран» без полей (24 с каждой стороны).
+    pub screen_inner: f32,
+}
+
+impl Layout {
+    /// window — ширина окна (узкое ли оно, как @media), rail — колонка меню слева (Графит, Лента).
+    pub fn of(window: f32, rail: f32) -> Self {
+        let narrow = window < NARROW;
+        let room = window - rail - 2. * GRID;
+        if narrow {
+            let column = (room - GRID) / 2.;
+            Self { narrow, column, screen_inner: room - 2. * CARD_PAD }
+        } else {
+            let column = (room - 2. * GRID) / 3.;
+            Self { narrow, column, screen_inner: 2. * column + GRID - 2. * CARD_PAD }
+        }
+    }
+
+    /// Оформлений в ряд: по три, а если панель «Экран» узкая (меню колонкой слева) — по два
+    /// (@container (max-width: 760px) в style.css).
+    pub fn looks_per_row(&self) -> usize {
+        if self.screen_inner > 760. { 3 } else { 2 }
+    }
+
+    /// Колонки внутри «Экрана»: minmax(310px, 2fr) и 3fr, между ними 24.
+    pub fn screen_columns(&self) -> (f32, f32) {
+        let room = self.screen_inner - CARD_GAP;
+        let left = (room * 2. / 5.).max(310.).min(room);
+        (left, room - left)
+    }
+}
+
+/// Поля и промежутки сетки настроек и панелей: 12 вокруг и между панелями, 24 внутри панели и между
+/// её колонками.
+const GRID: f32 = 12.;
+const CARD_PAD: f32 = 24.;
+const CARD_GAP: f32 = 24.;
+
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.labels != i18n::locale() {
@@ -814,23 +921,30 @@ impl Render for SettingsView {
         }
         let status = Status::get(cx).clone();
         let shop = !status.warehouse();
-        let narrow = f32::from(window.viewport_size().width) < NARROW;
-        let screen = self.screen_card(cx);
+        // Ширина места под экраном вкладки: окно без колонки меню слева (Графит, Лента).
+        let rail = if look::colors(cx).skin.nav() == look::Nav::Rail { 92. } else { 0. };
+        let layout = Layout::of(f32::from(window.viewport_size().width), rail);
+        let screen = self.screen_card(&layout, cx);
         let kassa = self.kassa_card(&status, shop, cx);
-        let column = || v_flex().flex_1().min_w_0().gap(px(12.));
-        let row = h_flex().p(px(12.)).gap(px(12.)).items_start();
-        let body = if !shop {
-            row.max_w(px(1240.)).child(column().child(screen)).child(column().child(kassa))
+        // Принтер читается из кассы при открытии вкладки; до ответа его места нет. У склада принтера нет.
+        let printer = (shop && self.loaded).then(|| self.printer_card(&layout, cx));
+        let body = if layout.narrow {
+            v_flex().p(px(GRID)).gap(px(GRID)).child(screen).child(
+                h_flex()
+                    .gap(px(GRID))
+                    .items_start()
+                    .child(v_flex().w(px(layout.column)).flex_none().children(printer))
+                    .child(v_flex().w(px(layout.column)).flex_none().child(kassa)),
+            )
         } else {
-            // Принтер читается из кассы при открытии вкладки; до ответа его колонка пустая.
-            let printer = self.loaded.then(|| self.printer_card(cx));
-            if narrow {
-                row.child(column().child(screen).child(kassa)).child(column().children(printer))
-            } else {
-                row.child(column().child(screen)).child(column().children(printer)).child(column().child(kassa))
-            }
+            h_flex()
+                .p(px(GRID))
+                .gap(px(GRID))
+                .items_start()
+                .child(v_flex().w(px(2. * layout.column + GRID)).flex_none().gap(px(GRID)).child(screen).children(printer))
+                .child(v_flex().w(px(layout.column)).flex_none().child(kassa))
         };
-        // Строки плотнее, как body в style.css (1.4): три панели помещаются в 1240×715 без прокрутки.
+        // Строки плотнее, как body в style.css (1.4).
         div().id("settings").size_full().overflow_y_scroll().line_height(relative(1.4)).child(body)
     }
 }
@@ -838,8 +952,24 @@ impl Render for SettingsView {
 #[cfg(test)]
 mod tests {
     // Не `use super::*`: вместе с gpui_kit::* пришёл бы его макрос `test` вместо обычного #[test].
-    use super::{CODEPAGE_PROBLEM, codepage_preset, parse_codepage, same};
+    use super::{CODEPAGE_PROBLEM, Layout, codepage_preset, parse_codepage, same};
     use kassa::printer::Settings;
+
+    #[test]
+    fn settings_grid_like_the_tauri_window() {
+        // 1280: три колонки, «Экран» на две, оформления по три в ряд.
+        let wide = Layout::of(1280., 0.);
+        assert!(!wide.narrow && wide.looks_per_row() == 3);
+        assert_eq!(wide.column.round(), 411.);
+        // Меню колонкой слева: панель «Экран» уже 760 — оформления по два.
+        assert_eq!(Layout::of(1280., 92.).looks_per_row(), 2);
+        // Окно уже 1180: «Экран» на всю ширину, принтер и «Касса» по половине.
+        let narrow = Layout::of(1100., 0.);
+        assert!(narrow.narrow && narrow.looks_per_row() == 3);
+        let (left, right) = narrow.screen_columns();
+        assert!(left >= 310. && right > left);
+        assert_eq!(left + right + 24., narrow.screen_inner);
+    }
 
     #[test]
     fn known_codepages_open_as_presets_and_others_as_a_number() {

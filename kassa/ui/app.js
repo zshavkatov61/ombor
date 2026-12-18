@@ -423,7 +423,7 @@ function drawLogin() {
       ? h("input", { type: "hidden", name: "device", value: state.device })
       : h("label", { class: "field" }, h("span", {}, t("Название этого компьютера")), h("input", { name: "device", maxlength: 100, placeholder: t("Например, Касса 1 или Склад 1") })),
     state.server
-      ? h("p", { class: "muted" }, t("Сервер {server}", { server: state.server }), " ", h("button", { class: "link", type: "button", onclick: () => askServer().catch(fail) }, t("сменить")))
+      ? h("p", { class: "muted" }, t("Сервер {server}", { server: state.server }), " ", h("button", { class: "btn small", type: "button", onclick: () => askServer().catch(fail) }, t("сменить")))
       : null,
     deviceNumber(),
     problem,
@@ -452,7 +452,7 @@ function deviceNumber() {
     }
   };
   return h("p", { class: "muted device-line" }, h("span", {}, t("Номер компьютера")),
-    h("span", { class: "device-row" }, number, h("button", { class: "link", type: "button", onclick: copy }, t("скопировать"))));
+    h("span", { class: "device-row" }, number, h("button", { class: "btn small", type: "button", onclick: copy }, t("скопировать"))));
 }
 
 // --- Касса ---
@@ -486,11 +486,12 @@ function addToCart(product, mark = "", amount = 1000) {
   if (product.is_marked) {
     if (!mark) return toast(t("«{name}»: отсканируйте квадратный код маркировки", { name: product.name }), true);
     if (cart.some((line) => line.mark === mark)) return toast(t("Этот код маркировки уже в чеке"), true);
-    cart.push({ product, qty: 1000, mark });
+    cart.push(focusLine = { product, qty: 1000, mark });
   } else {
     const line = cart.find((l) => l.product.id === product.id);
     if (line) line.qty += amount;
     else cart.push({ product, qty: amount, mark: "" });
+    focusLine = line || cart[cart.length - 1];
   }
   drawCart();
 }
@@ -614,10 +615,10 @@ async function drawShelf() {
 /** Значок количества на плитках товаров, которые уже в чеке. */
 function markShelf() {
   for (const tile of document.querySelectorAll("#shelf .tile-card")) {
-    const line = cart.find((l) => String(l.product.id) === tile.dataset.id);
-    const badge = tile.querySelector(".tile-badge");
-    badge.textContent = line ? `×${qty(line.qty)}` : "";
-    tile.classList.toggle("in-cart", !!line);
+    const lines = cart.filter((l) => String(l.product.id) === tile.dataset.id);
+    const amount = lines.reduce((sum, l) => sum + l.qty, 0);
+    tile.querySelector(".tile-badge").textContent = lines.length ? `×${qty(amount)}` : "";
+    tile.classList.toggle("in-cart", lines.length > 0);
   }
 }
 
@@ -685,14 +686,14 @@ function drawShowcaseCart() {
   glass.cartDrawn(rows, cart, $("totals").querySelector(".due b"));
 }
 
-/** «Лента»: выбранная строка (по умолчанию последняя) крупно, цифры для количества. */
-let focusId = null;
+/** «Лента»: строка, которую тронули последней (пробили или выбрали), крупно; цифры для количества. */
+let focusLine = null;
 let pad = "";
 
 function drawTape() {
-  const line = cart.find((l) => l.product.id === focusId) || cart[cart.length - 1];
-  if (line) focusId = line.product.id;
-  const rows = cart.map((l) => h("button", { type: "button", class: "tape-line" + (l === line ? " on" : ""), onclick: () => { focusId = l.product.id; pad = ""; drawCart(); } },
+  const line = cart.includes(focusLine) ? focusLine : cart[cart.length - 1];
+  focusLine = line || null;
+  const rows = cart.map((l) => h("button", { type: "button", class: "tape-line" + (l === line ? " on" : ""), onclick: () => { focusLine = l; pad = ""; drawCart(); } },
     h("span", { class: "tape-name" }, l.product.name),
     h("span", { class: "tape-row" }, h("span", { class: "muted" }, `${money(l.product.price)} × ${qty(l.qty)} ${unit(l.product.unit)}`), h("b", {}, money(lineTotal(l.product.price, l.qty))))));
   $("cart").replaceChildren(
@@ -730,7 +731,7 @@ function drawTape() {
           h("button", { type: "button", class: "step plus", disabled: !!line.mark, "aria-label": t("Больше: {name}", { name: line.product.name }), onclick: step(1) }, "+")),
         h("div", { class: "focus-foot" },
           h("span", {}, t("Сумма"), " ", h("b", {}, money(lineTotal(line.product.price, line.qty)))),
-          h("button", { class: "btn small danger", type: "button", onclick: () => { cart.splice(cart.indexOf(line), 1); focusId = null; drawCart(); } }, t("Убрать из чека")))),
+          h("button", { class: "btn small danger", type: "button", onclick: () => { cart.splice(cart.indexOf(line), 1); focusLine = null; drawCart(); } }, t("Убрать из чека")))),
       h("div", { class: "keypad" },
         h("span", { class: "muted" }, t("Количество")),
         h("output", { class: "pad-value" }, pad || qty(line.qty)),
@@ -740,12 +741,13 @@ function drawTape() {
   $("totals").replaceChildren(
     h("div", { class: "due" }, h("span", { class: "muted" }, t("К оплате, сум")), h("b", {}, money(total())),
       h("span", { class: "row" },
-        h("button", { class: "link", type: "button", disabled: !cart.length, onclick: askDiscount }, t("Скидка")),
-        h("button", { class: "link", type: "button", disabled: !cart.length, onclick: clearCart }, t("Очистить чек")))),
+        h("button", { class: "btn small", type: "button", disabled: !cart.length, onclick: askDiscount }, t("Скидка")),
+        h("button", { class: "btn small", type: "button", disabled: !cart.length, onclick: clearCart }, t("Очистить чек")))),
     h("div", { class: "tape-pay" },
       h("button", { class: "btn primary huge", type: "button", id: "pay", disabled: !cart.length, onclick: payWith("cash") }, t("Наличными"), " ", h("kbd", {}, "F9")),
       h("button", { class: "btn", type: "button", disabled: !cart.length, onclick: payWith("card") }, t("Картой")),
       h("button", { class: "btn", type: "button", disabled: !cart.length, onclick: payWith("mixed") }, t("Вместе"))));
+  $("cart").querySelector(".tape-line.on")?.scrollIntoView({ block: "nearest" });
   glass.cartDrawn(rows, cart, $("totals").querySelector(".due b"));
 }
 
@@ -1386,12 +1388,12 @@ function drawCheck(transfer, saved) {
         h("button", { class: "btn", type: "button", onclick: () => dialog.close() }, t("Вернуться к проверке")))));
   });
 
-  const back = h("button", { class: "link", type: "button", onclick: () => busy(null, async () => {
+  const back = h("button", { class: "btn small", type: "button", onclick: () => busy(null, async () => {
     await saveNow();
     supply.checking = null;
     await drawSupply(transfer.id, false);
   }) }, t("← Все поставки"));
-  const restart = h("button", { class: "link", type: "button", onclick: () => openDialog(h("div", { class: "form" },
+  const restart = h("button", { class: "btn small", type: "button", onclick: () => openDialog(h("div", { class: "form" },
     h("h2", {}, t("Начать проверку заново?")),
     h("p", {}, t("Всё, что посчитали и отметили в этой поставке, сотрётся.")),
     h("div", { class: "row" },
@@ -1854,20 +1856,25 @@ function lookField() {
     h("small", {}, t("Цвета и шрифт меняются сразу. У каждого оформления есть светлая и тёмная тема.")));
 }
 
-/** «Экран»: язык, оформление, тема, стекло. Хранится на этом компьютере и меняется сразу. */
+/**
+ * «Экран»: язык, тема, стекло и анимации слева, оформления справа. Хранится на этом компьютере
+ * и меняется сразу.
+ */
 function screenCard() {
-  return h("section", { class: "form" },
+  return h("section", { class: "form screen" },
     h("h2", {}, t("Экран")),
-    languageField(),
-    lookField(),
-    themeField(),
-    // Стекло и движение включаются отдельно: без стекла — плотные панели, без анимаций всё появляется сразу.
-    h("div", { class: "switches" },
-      switchRow(t("Стекло"), t("Полупрозрачные панели. Если компьютер тормозит, выключите."),
-        { checked: glass.enabled(), onchange: (e) => glass.enable(e.target.checked) }),
-      switchRow(t("Анимации"),
-        glass.calm() ? t("Система просит меньше движения: анимаций не будет.") : t("Плавные переходы и движение кнопок."),
-        { checked: glass.animated(), disabled: glass.calm(), onchange: (e) => glass.setAnimated(e.target.checked) })));
+    h("div", { class: "card-cols" },
+      h("div", { class: "form" },
+        languageField(),
+        themeField(),
+        // Стекло и движение включаются отдельно: без стекла — плотные панели, без анимаций всё появляется сразу.
+        h("div", { class: "switches" },
+          switchRow(t("Стекло"), t("Полупрозрачные панели. Если компьютер тормозит, выключите."),
+            { checked: glass.enabled(), onchange: (e) => glass.enable(e.target.checked) }),
+          switchRow(t("Анимации"),
+            glass.calm() ? t("Система просит меньше движения: анимаций не будет.") : t("Плавные переходы и движение кнопок."),
+            { checked: glass.animated(), disabled: glass.calm(), onchange: (e) => glass.setAnimated(e.target.checked) }))),
+      lookField()));
 }
 
 /**
@@ -1939,18 +1946,22 @@ async function printerCard() {
     if (e.key === "Enter" && e.target.tagName === "INPUT") { e.preventDefault(); save(); }
   } },
     h("div", { class: "card-head" }, h("h2", {}, t("Чековый принтер")), status),
-    h("label", { class: "field" }, h("span", {}, t("Подключение")), h("select", { name: "kind", onchange: (e) => { settings.target = ""; drawTarget(e.target.value); } },
-      option("none", t("Без принтера"), settings.kind), option("windows", t("Принтер Windows (USB)"), settings.kind), option("network", t("По сети"), settings.kind), option("serial", t("COM-порт"), settings.kind))),
-    target,
-    h("div", { class: "field" },
-      h("div", { class: "pair" }, h("label", { class: "field" }, h("span", {}, t("Ширина ленты")), h("select", { name: "width" }, option(48, t("80 мм"), settings.width), option(32, t("58 мм"), settings.width))), codepage.field),
-      problem,
-      hint,
-      h("small", {}, t("Қ, Ғ, Ҳ печатаются как К, Г, Х."))),
-    h("div", { class: "switches" },
-      switchRow(t("Печатать чек сразу после продажи"), null, { name: "auto", checked: settings.auto }),
-      switchRow(t("Открывать денежный ящик при оплате наличными"), null, { name: "drawer", checked: settings.drawer })),
-    h("div", { class: "row" }, test));
+    // Слева — куда и чем печатать, справа — когда печатать и проверка.
+    h("div", { class: "card-cols" },
+      h("div", { class: "form" },
+        h("label", { class: "field" }, h("span", {}, t("Подключение")), h("select", { name: "kind", onchange: (e) => { settings.target = ""; drawTarget(e.target.value); } },
+          option("none", t("Без принтера"), settings.kind), option("windows", t("Принтер Windows (USB)"), settings.kind), option("network", t("По сети"), settings.kind), option("serial", t("COM-порт"), settings.kind))),
+        target,
+        h("div", { class: "field" },
+          h("div", { class: "pair" }, h("label", { class: "field" }, h("span", {}, t("Ширина ленты")), h("select", { name: "width" }, option(48, t("80 мм"), settings.width), option(32, t("58 мм"), settings.width))), codepage.field),
+          problem,
+          hint,
+          h("small", {}, t("Қ, Ғ, Ҳ печатаются как К, Г, Х.")))),
+      h("div", { class: "form" },
+        h("div", { class: "switches" },
+          switchRow(t("Печатать чек сразу после продажи"), null, { name: "auto", checked: settings.auto }),
+          switchRow(t("Открывать денежный ящик при оплате наличными"), null, { name: "drawer", checked: settings.drawer })),
+        h("div", { class: "row" }, test))));
   drawTarget(settings.kind);
   last = JSON.stringify(read());
   return form;
@@ -2102,7 +2113,7 @@ async function drawReceive() {
     await refresh();
     show("receive");
   }) }, t("Провести приход"));
-  const clear = h("button", { class: "link", type: "button", onclick: () => openDialog(h("div", { class: "form" },
+  const clear = h("button", { class: "btn small", type: "button", onclick: () => openDialog(h("div", { class: "form" },
     h("h2", {}, t("Очистить приход?")),
     h("p", {}, t("Все отсканированные строки удалятся.")),
     h("div", { class: "row" },
@@ -2163,7 +2174,7 @@ async function drawDocs() {
         h("td", { class: "num" }, String(d.lines)),
         h("td", {}, h("span", { class: "tag " + tag(d) }, status(d))),
         h("td", {}, d.state === "refused"
-          ? h("button", { class: "link", type: "button", onclick: () => invoke("doc_reopen", { uuid: d.uuid }).then(() => show("receive")).catch(fail) }, t("Исправить"))
+          ? h("button", { class: "btn small", type: "button", onclick: () => invoke("doc_reopen", { uuid: d.uuid }).then(() => show("receive")).catch(fail) }, t("Исправить"))
           : null)))))
     : h("div", { class: "blank" }, h("p", {}, t("Проведённые приходы появятся здесь.")))));
 }

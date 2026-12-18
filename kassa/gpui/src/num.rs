@@ -81,6 +81,40 @@ pub fn line_total(price: i64, amount: i64) -> i64 {
     kassa::num::line_total(price, amount)
 }
 
+/// Количество из поля строки чека, окна «Количество» или цифр «Ленты»: больше нуля, у штучного —
+/// целое. None — не годится («Нужно целое число больше нуля» / «Нужно число больше нуля»).
+pub fn checked_qty(text: &str, whole: bool) -> Option<i64> {
+    parse(text, QTY).filter(|value| *value > 0 && !(whole && value % 1000 != 0))
+}
+
+/// − и + у строки чека: штучный товар по одной штуке, весовой по 0,1. Меньше шага не бывает:
+/// убрать строку — кнопкой (step в drawCart app.js).
+pub fn step(qty: i64, whole: bool, sign: i64) -> i64 {
+    let by = if whole { 1000 } else { 100 };
+    (qty + sign * by).max(by)
+}
+
+/// Клавиша на цифрах «Ленты» (drawTape в app.js): «⌫» стирает знак, «,» — одна запятая и только у
+/// весового товара (пусто — «0,»), цифра дописывается, ведущий ноль перед цифрой пропадает.
+pub fn pad_key(pad: &str, key: &str, whole: bool) -> String {
+    match key {
+        "⌫" => {
+            let mut pad = pad.to_string();
+            pad.pop();
+            pad
+        }
+        "," if pad.contains(',') || whole => pad.to_string(),
+        "," => format!("{},", if pad.is_empty() { "0" } else { pad }),
+        digit => {
+            let joined = format!("{pad}{digit}");
+            match joined.strip_prefix('0') {
+                Some(rest) if rest.starts_with(|c: char| c.is_ascii_digit()) => rest.to_string(),
+                _ => joined,
+            }
+        }
+    }
+}
+
 /// Строка сканера: «3*код» добавляет сразу три штуки. (количество, текст); без множителя
 /// количества нет (добавится одна штука). Как split() в app.js: число, «*», остальное как есть.
 pub fn split_scan(input: &str) -> (Option<i64>, String) {
@@ -218,6 +252,31 @@ pub fn receipt_number(text: &str) -> Option<i64> {
 #[allow(clippy::inconsistent_digit_grouping)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steps_and_keypad_like_the_tauri_screen() {
+        // Штучный по одной, весовой по 0,1; меньше шага не бывает.
+        assert_eq!(step(3000, true, 1), 4000);
+        assert_eq!(step(1000, true, -1), 1000);
+        assert_eq!(step(1500, false, -1), 1400);
+        assert_eq!(step(100, false, -1), 100);
+        assert_eq!(step(50, false, 1), 150);
+        // Цифры «Ленты».
+        assert_eq!(pad_key("", "0", false), "0");
+        assert_eq!(pad_key("0", "5", false), "5");
+        assert_eq!(pad_key("", ",", false), "0,");
+        assert_eq!(pad_key("1,5", ",", false), "1,5");
+        assert_eq!(pad_key("12", ",", true), "12");
+        assert_eq!(pad_key("0,", "5", false), "0,5");
+        assert_eq!(pad_key("12", "⌫", false), "1");
+        assert_eq!(pad_key("", "⌫", false), "");
+        // Количество: больше нуля, у штучного целое.
+        assert_eq!(checked_qty("2", true), Some(2000));
+        assert_eq!(checked_qty("1,5", true), None);
+        assert_eq!(checked_qty("1,5", false), Some(1500));
+        assert_eq!(checked_qty("0", false), None);
+        assert_eq!(checked_qty("", false), None);
+    }
 
     #[test]
     fn parses_like_the_tauri_screen() {

@@ -5,6 +5,7 @@ use crate::bridge::{self, Net, Status};
 use crate::docs::DocsView;
 use crate::goods::GoodsView;
 use crate::history::HistoryView;
+use crate::icons;
 use crate::login::{LoggedIn, LoginView};
 use crate::look::{self, Glass, Look, Spring1D};
 use crate::order::OrderView;
@@ -15,7 +16,7 @@ use crate::settings::SettingsView;
 use crate::supply::SupplyView;
 use crate::toast::{self, Toasts};
 use crate::update;
-use gpui_kit::component::{ActiveTheme as _, StyledExt as _, WindowExt as _, h_flex, tooltip::Tooltip, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Colorize as _, StyledExt as _, WindowExt as _, h_flex, tooltip::Tooltip, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kassa::app::Event;
@@ -248,7 +249,7 @@ impl GlassTabs {
         }
         self.selected = ix;
         if let Some((c, w)) = self.geometry(ix) {
-            let animate = Look::get(cx).motion && self.placed;
+            let animate = Look::get(cx).moving() && self.placed;
             self.center.set_target(c, animate);
             self.width.set_target(w, animate);
         }
@@ -256,25 +257,168 @@ impl GlassTabs {
     }
 }
 
+/// Как выглядит меню оформления (looks.css): стеклянная полоса с каплей (обычное), вкладки с чертой
+/// снизу (Риштан), плоские вкладки в белой шапке (Деловая), колонка слева со значками над подписями
+/// (Графит, Лента) и тёмный «док» внизу (Витрина).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TabsKind {
+    Glass,
+    Underline,
+    Flat,
+    Rail,
+    Dock,
+}
+
+fn tabs_kind(skin: look::Skin) -> TabsKind {
+    match skin {
+        look::Skin::Rishtan => TabsKind::Underline,
+        look::Skin::Business => TabsKind::Flat,
+        look::Skin::Graphite | look::Skin::Tape => TabsKind::Rail,
+        look::Skin::Showcase => TabsKind::Dock,
+        _ => TabsKind::Glass,
+    }
+}
+
+/// Значок вкладки в стеклянной полосе (Полночь, Ледяная витрина): ширина значка и промежуток до подписи.
+fn inline_icon(skin: look::Skin) -> Option<(f32, f32)> {
+    skin.tab_icons().then_some((20., if skin == look::Skin::Midnight { 6. } else { 8. }))
+}
+
 impl Render for GlassTabs {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *look::colors(cx);
+        match tabs_kind(p.skin) {
+            TabsKind::Glass => self.render_glass(window, cx).into_any_element(),
+            kind => self.render_plain(kind, window, &p, cx).into_any_element(),
+        }
+    }
+}
+
+impl GlassTabs {
+    /// Вкладки без капли: ширина по содержимому, выбранная — своим цветом (looks.css).
+    fn render_plain(&self, kind: TabsKind, window: &Window, p: &look::Palette, cx: &mut Context<Self>) -> Div {
+        let narrow = f32::from(window.viewport_size().width) < NARROW;
+        let side = if narrow { TAB_SIDE_NARROW } else { TAB_SIDE };
+        let (rail, dock) = (look::rail(p), look::dock(p));
+        let items = tabs_of(self.warehouse).iter().enumerate().map(|(ix, (tab, label))| {
+            let active = ix == self.selected;
+            let tab = *tab;
+            let label = i18n::t(label);
+            let icon = move |size: f32, color: Hsla| svg().path(icons::tab(tab)).flex_none().size(px(size)).text_color(color);
+            let el = div()
+                .id(("tab", ix))
+                .role(Role::Tab)
+                .aria_label(label.clone())
+                .aria_selected(active)
+                .cursor_pointer()
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(TabSelected(tab))));
+            match kind {
+                // Риштан: черта снизу цвета отметок, подпись тем же цветом.
+                TabsKind::Underline => {
+                    let color = if active { p.accent_2 } else { p.ink_2 };
+                    el.h(px(TAB_H))
+                        .px(px(2.))
+                        .flex()
+                        .items_center()
+                        .whitespace_nowrap()
+                        .border_b(px(3.))
+                        .border_color(if active { p.accent_2 } else { hsla(0., 0., 0., 0.) })
+                        .text_color(color)
+                        .when(active, |el| el.font_bold())
+                        .child(label)
+                }
+                // Деловая: выбранная на светло-серой плашке, полужирная.
+                TabsKind::Flat => el
+                    .h(px(TAB_H))
+                    .px(px(side))
+                    .flex()
+                    .items_center()
+                    .rounded(px(12.))
+                    .whitespace_nowrap()
+                    .text_color(if active { p.ink } else { p.ink_2 })
+                    .when(active, |el| el.bg(p.paper_2).font_bold())
+                    .when(!active, |el| el.hover(|el| el.bg(p.glass_hover)))
+                    .child(label),
+                // Колонка слева: значок 24 над подписью, подпись переносится.
+                TabsKind::Rail => {
+                    let color = if active { rail.on } else { rail.ink };
+                    el.w_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(6.))
+                        .py(px(10.))
+                        .px(px(2.))
+                        .rounded(px(14.))
+                        .text_size(px(12.))
+                        .line_height(px(15.))
+                        .text_color(color)
+                        .when(active, |el| el.bg(rail.on_bg).font_semibold())
+                        .when(!active, |el| el.hover(|el| el.bg(rail.on_bg.opacity(rail.on_bg.a * 0.6))))
+                        .child(icon(24., color))
+                        .child(div().w_full().text_center().child(label))
+                }
+                // Док: значок и подпись в строку, выбранная — коралловая плашка.
+                TabsKind::Dock | TabsKind::Glass => {
+                    let color = if active { dock.on_ink } else { dock.ink };
+                    el.h(px(46.))
+                        .px(px(side))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .rounded(px(16.))
+                        .whitespace_nowrap()
+                        .text_color(color)
+                        .when(active, |el| el.bg(dock.on).font_bold())
+                        .when(!active, |el| el.hover(|el| el.bg(hsla(0., 0., 1., 0.08))))
+                        .child(icon(20., color))
+                        .child(label)
+                }
+            }
+        });
+        match kind {
+            TabsKind::Underline => h_flex().flex_none().gap(px(24.)).children(items),
+            TabsKind::Flat => h_flex().flex_none().gap(px(TAB_GAP)).children(items),
+            TabsKind::Rail => v_flex().w_full().p(px(8.)).gap(px(4.)).children(items),
+            TabsKind::Dock | TabsKind::Glass => h_flex()
+                .flex_none()
+                .p(px(6.))
+                .gap(px(TAB_GAP))
+                .rounded(px(22.))
+                .bg(dock.bg)
+                .shadow(vec![look::shadow(hsla(80. / 360., 0.15, 0.12, 0.25), 0., 10., 30., 0., false)])
+                .children(items),
+        }
+    }
+
+    /// Стеклянная полоса с каплей под выбранной вкладкой (обычное и большинство оформлений).
+    fn render_glass(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let tabs = tabs_of(self.warehouse);
         let narrow = f32::from(window.viewport_size().width) < NARROW;
+        let p = *look::colors(cx);
+        let icon = inline_icon(p.skin);
+        // Полночь: поля 10 и значок; витрины: вкладки выше (46).
+        let side = match p.skin {
+            look::Skin::Midnight => 10.,
+            _ if narrow => TAB_SIDE_NARROW,
+            _ => TAB_SIDE,
+        };
+        let tab_h = if p.skin == look::Skin::IceShowcase { 46. } else { TAB_H };
         // Ширина зависит и от шрифта оформления.
-        let measure = (i18n::locale(), narrow, Look::get(cx).skin);
+        let measure = (i18n::locale(), narrow, p.skin);
         if self.widths.len() != tabs.len() || self.measured != Some(measure) {
-            // Ширина вкладки = ширина её текста шрифтом окна + поля. Язык сменили или окно стало
-            // уже: капля встаёт под новую ширину сразу, без пружины.
+            // Ширина вкладки = ширина её текста шрифтом окна + поля (+ значок). Язык сменили или окно
+            // стало уже: капля встаёт под новую ширину сразу, без пружины.
             let style = window.text_style();
             let size = style.font_size.to_pixels(window.rem_size());
-            let side = if narrow { TAB_SIDE_NARROW } else { TAB_SIDE };
+            let extra = icon.map_or(0., |(w, gap)| w + gap);
             self.widths = tabs
                 .iter()
                 .map(|(_, label)| {
                     let label = i18n::t(label);
                     let runs = [style.to_run(label.len())];
                     let line = window.text_system().shape_line(SharedString::from(label), size, &runs, None);
-                    (f32::from(line.width) + 2. * side).ceil()
+                    (f32::from(line.width) + 2. * side + extra).ceil()
                 })
                 .collect();
             self.measured = Some(measure);
@@ -296,8 +440,7 @@ impl Render for GlassTabs {
         }
         let stretch = (velocity.abs() * 0.045).min(width * 0.55);
         let pill_w = width + stretch;
-        let pill_h = TAB_H - (stretch * 0.05).min(6.);
-        let p = *look::colors(cx);
+        let pill_h = tab_h - (stretch * 0.05).min(6.);
 
         // Капля под выбранной вкладкой (.tab-knob): в покое плотная, с ободком и тенью. В простом
         // виде — тёмная плашка со светлым текстом (--plain-tab-on).
@@ -321,37 +464,44 @@ impl Render for GlassTabs {
         let pill = div()
             .absolute()
             .left(px(center - pill_w / 2.))
-            .top(px(TAB_PAD + (TAB_H - pill_h) / 2.))
+            .top(px(TAB_PAD + (tab_h - pill_h) / 2.))
             .w(px(pill_w))
             .h(px(pill_h))
             .rounded_full()
-            .map(|el| if p.glass { el.child(look::glass_layer(p.knob, knob, px(TAB_H / 2.))) } else { el.bg(p.tab_on) });
+            .map(|el| if p.glass { el.child(look::glass_layer(p.knob, knob, px(tab_h / 2.))) } else { el.bg(p.tab_on) });
+        // Короб: выбранная вкладка в рамке цвета текста.
+        let boxed = p.skin == look::Skin::Box;
 
         let items = tabs.iter().enumerate().map(|(ix, (tab, label))| {
             let active = ix == self.selected;
             let tab = *tab;
             let label = i18n::t(label);
+            let color = if !active {
+                p.ink_2
+            } else if p.glass {
+                p.ink
+            } else {
+                p.tab_on_ink
+            };
             div()
                 .id(("tab", ix))
                 .role(Role::Tab)
                 .aria_label(label.clone())
                 .aria_selected(active)
                 .w(px(self.widths.get(ix).copied().unwrap_or(96.)))
-                .h(px(TAB_H))
+                .h(px(tab_h))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded_full()
                 .cursor_pointer()
                 .whitespace_nowrap()
-                .text_color(if !active {
-                    p.ink_2
-                } else if p.glass {
-                    p.ink
-                } else {
-                    p.tab_on_ink
-                })
+                .text_color(color)
                 .when(!active, |el| el.hover(|el| el.bg(p.glass_hover)))
+                .when(active && boxed, |el| el.shadow(vec![look::shadow(p.ink, 0., 0., 0., 2., true)]))
+                .when_some(icon, |el, (size, gap)| {
+                    el.gap(px(gap)).child(svg().path(icons::tab(tab)).flex_none().size(px(size)).text_color(color))
+                })
                 .child(label)
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(TabSelected(tab))))
         });
@@ -830,28 +980,116 @@ impl KassaApp {
         );
     }
 
-    /// Правый край верхней строки, как в окне на Tauri: [значок] магазин / касса · [кружок] кассир ·
-    /// ● связь. Всё в одну строку: длинные названия сжимаются с многоточием (первым место, до одного
-    /// значка, потом имя кассира), связь не сжимается никогда.
-    fn top_bar(&self, status: &Status, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Шапка и меню вокруг экрана вкладки, как в оформлении (looks.css, «Раскладка оформлений»):
+    /// строка вверху, колонка слева (Графит, Лента) или док внизу (витрины).
+    fn frame(&self, status: &Status, body: AnyElement, window: &Window, cx: &mut Context<Self>) -> Div {
+        let p = *look::colors(cx);
+        let body = div().flex_1().min_h_0().min_w_0().child(body);
+        match p.skin.nav() {
+            look::Nav::Top => v_flex().size_full().child(self.top_bar(status, window, cx)).child(body),
+            look::Nav::Rail => {
+                // Колонка: название сверху (высотой со строку справа), под ним вкладки значками.
+                let rail = look::rail(&p);
+                let column = v_flex()
+                    .flex_none()
+                    .w(px(92.))
+                    .h_full()
+                    .bg(rail.bg)
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(px(60.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(16.8))
+                            .font_bold()
+                            .text_color(rail.brand)
+                            .child("Ombor"),
+                    )
+                    .child(self.tabs.clone());
+                let right = self.right_side(status, true, window, cx).px(px(16.)).py(px(12.)).gap(px(16.));
+                h_flex()
+                    .size_full()
+                    .items_start()
+                    .child(column)
+                    .child(v_flex().flex_1().min_w_0().h_full().child(right).child(body))
+            }
+            look::Nav::Dock => {
+                // Сверху название и место, кассир, связь; меню — док внизу по центру.
+                let top = h_flex()
+                    .flex_none()
+                    .items_center()
+                    .child(brand(&p).pl(px(20.)).pt(px(12.)))
+                    .child(self.right_side(status, true, window, cx).flex_1().min_w_0().px(px(16.)).pt(px(12.)).gap(px(12.)));
+                let dock = h_flex().flex_none().justify_center().px(px(16.)).pt(px(2.)).pb(px(14.)).child(self.tabs.clone());
+                v_flex().size_full().child(top).child(body).child(dock)
+            }
+        }
+    }
+
+    /// Верхняя строка: [Ombor] вкладки … [значок] магазин / касса · [кружок] кассир · ● связь. Всё в
+    /// одну строку: длинные названия сжимаются с многоточием (первым место, до одного значка, потом имя
+    /// кассира), связь не сжимается никогда. У Льда всё по центру; у Деловой вся строка — белая капсула,
+    /// места в ней нет (оно над чеком), кассир цвета оплаты.
+    fn top_bar(&self, status: &Status, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = *look::colors(cx);
         let look = Look::get(cx);
         // «Обновить до …», пока обновление не обязательное (обязательное закрывает экран само).
         let upd = status.update.as_ref().filter(|offer| offer.stage != "must").map(|offer| update::top_button(offer, cx));
+        let mark = p.skin.brand().then(|| brand(&p));
+        if p.skin == look::Skin::Business {
+            let capsule = h_flex()
+                .pl(px(20.))
+                .pr(px(6.))
+                .py(px(6.))
+                .gap(px(12.))
+                .items_center()
+                .rounded(px(28.))
+                .bg(p.surface)
+                .shadow(vec![
+                    look::shadow(p.rule, 0., 0., 0., 1., false),
+                    look::shadow(hsla(221. / 360., 0.39, 0.11, 0.05), 0., 6., 24., 0., false),
+                ])
+                .children(mark)
+                .child(self.tabs.clone())
+                .child(div().flex_1())
+                .child(self.who(status, window, &p, true, cx))
+                .children(upd)
+                .child(self.net(status, &p, look, cx));
+            return div().px(px(16.)).pt(px(12.)).child(capsule);
+        }
+        let centered = p.skin == look::Skin::Ice;
         h_flex()
             .px(px(12.))
             .pt(px(10.))
             .gap(px(12.))
             .items_center()
+            .when(centered, |el| el.justify_center())
+            .children(mark)
             .child(self.tabs.clone())
-            .child(place(status, &p))
-            .child(self.who(status, window, &p, cx))
+            .child(place(status, &p, !centered))
+            .child(self.who(status, window, &p, false, cx))
+            .children(upd)
+            .child(self.net(status, &p, look, cx))
+    }
+
+    /// Место, кассир, обновление и связь одним блоком (.top-right у оформлений с меню сбоку или внизу).
+    fn right_side(&self, status: &Status, push: bool, window: &Window, cx: &mut Context<Self>) -> Div {
+        let p = *look::colors(cx);
+        let look = Look::get(cx);
+        let upd = status.update.as_ref().filter(|offer| offer.stage != "must").map(|offer| update::top_button(offer, cx));
+        h_flex()
+            .items_center()
+            .child(place(status, &p, push))
+            .child(self.who(status, window, &p, false, cx))
             .children(upd)
             .child(self.net(status, &p, look, cx))
     }
 
     /// Кто вошёл: кружок с буквами имени и имя (.who). Щелчок, Enter или пробел открывают профиль.
-    fn who(&self, status: &Status, window: &Window, p: &look::Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    /// accent: кассир цвета оплаты (Деловая).
+    fn who(&self, status: &Status, window: &Window, p: &look::Palette, accent: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let asking = cx.try_global::<profile::Asking>().is_some_and(|a| a.0);
         let name = status.cashier.clone();
         let label = if name.is_empty() { t!("Профиль") } else { t!("{name}: профиль", name = name) };
@@ -860,7 +1098,12 @@ impl KassaApp {
         if self.who_focus.is_focused(window) && window.last_input_was_keyboard() {
             shadows.push(look::shadow(p.focus, 0., 0., 0., 2., false));
         }
-        let fill = if self.who_hovered { p.top_hover } else { p.regular };
+        let fill = match (accent, self.who_hovered) {
+            (true, false) => p.accent,
+            (true, true) => p.accent.mix_oklab(p.accent_ink, 0.88),
+            (false, true) => p.top_hover,
+            (false, false) => p.regular,
+        };
         h_flex()
             .id("who")
             .track_focus(&self.who_focus)
@@ -879,7 +1122,7 @@ impl KassaApp {
             .cursor_pointer()
             .text_size(px(15.))
             .font_medium()
-            .text_color(p.ink)
+            .text_color(if accent { p.accent_ink } else { p.ink })
             .when(asking, |el| el.opacity(0.6))
             .child(crate::ui::avatar(&name, 30.))
             .child(div().min_w_0().truncate().child(name))
@@ -902,7 +1145,7 @@ impl KassaApp {
     /// Щелчок — обмен сейчас.
     fn net(&self, status: &Status, p: &look::Palette, look: Look, cx: &mut Context<Self>) -> impl IntoElement {
         let (net, text) = bridge::net(status);
-        let sending = bridge::sending(status) && look.motion;
+        let sending = bridge::sending(status) && look.moving();
         let (dot, fill) = match net {
             Net::Good => (p.dot_ok, p.regular),
             Net::Off => (p.dot_warn, if p.glass { p.tint_warn.opacity(0.86) } else { p.tint_warn }),
@@ -964,13 +1207,26 @@ impl KassaApp {
     }
 }
 
+/// «Ombor» в шапке (.brand в looks.css): шрифт, размер, насыщенность и цвет оформления.
+fn brand(p: &look::Palette) -> Div {
+    let fonts = p.fonts;
+    let el = div().flex_none().whitespace_nowrap().text_color(p.ink).font_bold().child("Ombor");
+    match p.skin {
+        look::Skin::Midnight | look::Skin::Box => el.font_family(fonts.display).text_size(px(19.2)),
+        look::Skin::Rishtan => el.font_family(fonts.total).text_size(px(18.4)).text_color(p.accent_2),
+        look::Skin::Business => el.text_size(px(22.4)).font_extrabold().text_color(p.accent).mr(px(8.)),
+        look::Skin::Showcase | look::Skin::IceShowcase => el.text_size(px(21.6)).font_extrabold(),
+        _ => el.text_size(px(19.2)),
+    }
+}
+
 /// Значки места, линии 24×24, как PLACE_ICONS в app.js: магазин с навесом и склад с воротами.
 pub const STORE_ICON: &str = "kassa/store.svg";
 pub const WAREHOUSE_ICON: &str = "kassa/warehouse.svg";
 
 /// Где работает касса (.place): значок магазина или склада, название и касса под ним. Сжимается
-/// первым, до одного значка.
-fn place(status: &Status, p: &look::Palette) -> impl IntoElement {
+/// первым, до одного значка. push: прижать вправо (margin-inline-start: auto).
+fn place(status: &Status, p: &look::Palette, push: bool) -> impl IntoElement {
     let warehouse = status.warehouse();
     let hint = [
         if warehouse {
@@ -1011,7 +1267,7 @@ fn place(status: &Status, p: &look::Palette) -> impl IntoElement {
         });
     h_flex()
         .id("place")
-        .ml_auto()
+        .when(push, |el| el.ml_auto())
         .flex_shrink(4.)
         .min_w(px(32.))
         .max_w(px(300.))
@@ -1043,7 +1299,7 @@ impl Render for KassaApp {
                 Tab::Docs => self.docs.clone().into_any_element(),
             }
         };
-        let top = (known && status.logged_in).then(|| self.top_bar(&status, window, cx).into_any_element());
+        let framed = known && status.logged_in;
         // Обязательное обновление или ход установки: поверх всего, кроме тостов (и на входе тоже).
         let blocked = known && self.blocking(window, cx);
         let update = blocked.then(|| update::screen(&status, &self.update_focus, self.installing, window, cx)).flatten();
@@ -1061,7 +1317,7 @@ impl Render for KassaApp {
             .text_color(cx.theme().foreground)
             .map(|el| look::with_fallback(el, cx))
             .child(look::backdrop(window, cx))
-            .child(v_flex().size_full().children(top).child(div().flex_1().min_h_0().child(body)))
+            .child(if framed { self.frame(&status, body, window, cx) } else { v_flex().size_full().child(body) })
             .children(update)
             // Тосты рисуются поверх всего, включая окна.
             .child(deferred(self.toasts.clone()).with_priority(100))

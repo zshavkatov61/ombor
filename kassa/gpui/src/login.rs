@@ -7,7 +7,7 @@ use crate::look::{self, Glass};
 use crate::{server, toast, ui};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
+    button::Button,
     h_flex,
     input::{Input, InputEvent, InputState},
     v_flex,
@@ -155,7 +155,8 @@ impl Render for LoginView {
                         .child(t!("Сервер {server}", server = status.server))
                         .child(
                             Button::new("login-change-server")
-                                .link()
+                                .h(px(32.))
+                                .px_2()
                                 .label(t!("сменить"))
                                 .on_click(move |_, window, cx| server::ask(typed.clone(), window, cx)),
                         ),
@@ -170,10 +171,14 @@ impl Render for LoginView {
                             .gap_3()
                             .flex_wrap()
                             .child(div().text_color(cx.theme().foreground).child(status.device_uuid.clone()))
-                            .child(Button::new("login-copy-number").link().label(t!("скопировать")).on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(number.clone()));
-                                toast::show(t!("Номер скопирован"), cx);
-                            })),
+                            .child(
+                                Button::new("login-copy-number").h(px(32.)).px_2().text_sm().label(t!("скопировать")).on_click(
+                                    move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(number.clone()));
+                                        toast::show(t!("Номер скопирован"), cx);
+                                    },
+                                ),
+                            ),
                     ),
                 )
             })

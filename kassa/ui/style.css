@@ -154,13 +154,25 @@ input[aria-invalid=true] { border-color: var(--color-error); background: var(--t
 .bar select { max-width: 280px; }
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: var(--space-2xs) var(--space-lg); margin: var(--space-sm) 0 var(--space-md); }
 .facts dt { color: var(--color-muted); } .facts dd { margin: 0; }
-/* Настройки: три колонки сверху вниз — Экран, Чековый принтер, Касса; у склада две, принтера нет.
-   В окне уже 1180 px две колонки: Экран и Касса одна под другой, принтер рядом. */
+/* Настройки: слева широкие «Экран» и под ним «Чековый принтер» (у склада принтера нет), каждая
+   в две колонки; справа колонкой «Касса». В окне уже 1180 px «Экран» на всю ширину, под ним
+   принтер и «Касса» рядом. */
 .settings { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-sm); padding: var(--space-sm); align-items: start; }
-.settings:not(.shop) { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 1240px; }
+.settings > .screen, .settings > .printer { grid-column: 1 / span 2; }
+.settings > .kassa { grid-column: 3; grid-row: 1 / span 2; }
+.card-cols { display: grid; grid-template-columns: minmax(310px, 2fr) minmax(0, 3fr); gap: var(--space-md) var(--space-lg); align-items: start; }
+.card-cols > * { min-width: 0; }
+.printer .card-cols { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+/* Оформления по три в ряд; если панель «Экран» узкая (меню колонкой слева, маленькое окно) — по два. */
+.screen { container-type: inline-size; }
+.screen .looks { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@container (max-width: 760px) { .screen .looks { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 1179.98px) {
-  .settings.shop { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto 1fr; }
-  .settings.shop > .printer { grid-column: 2; grid-row: 1 / span 2; }
+  .settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .settings > .screen { grid-column: 1 / -1; }
+  .settings > .printer { grid-column: 1; }
+  .settings > .kassa { grid-column: 2; grid-row: auto; }
+  .printer .card-cols { grid-template-columns: minmax(0, 1fr); }
 }
 /* Заголовок панели и короткое «Сохранено» справа от него (принтер сохраняется сам). */
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); }
@@ -180,7 +192,7 @@ input[aria-invalid=true] { border-color: var(--color-error); background: var(--t
 .look { display: flex; align-items: center; gap: var(--space-xs); min-height: 48px; padding: 6px var(--space-xs) 6px 6px; border: 1px solid var(--color-rule-2); border-radius: 12px; background: var(--color-surface); color: var(--color-ink); font: inherit; text-align: start; cursor: pointer; }
 .look:hover { background: var(--color-paper-3); }
 .look[aria-pressed=true] { border-color: var(--color-accent-2); box-shadow: inset 0 0 0 1px var(--color-accent-2); font-weight: 600; }
-.look > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.look > span:last-child { min-width: 0; line-height: 1.2; overflow-wrap: anywhere; }
 .look-swatch { flex: none; position: relative; width: 36px; height: 36px; border-radius: 9px; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.12); overflow: hidden; }
 .look-swatch span:first-child { position: absolute; inset: 9px 5px 5px 9px; border-radius: 4px; }
 .look-swatch span:last-child { position: absolute; right: 4px; bottom: 4px; width: 12px; height: 12px; border-radius: 50%; }
@@ -278,10 +290,15 @@ tbody tr.hit { animation: hit 900ms var(--ease-out); }
 #totals.tape-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 24px; padding: 20px 24px; border-radius: var(--radius-panel, 24px); background: var(--color-accent-2); color: #FFFFFF; }
 #totals.tape-bar .due { margin: 0; flex: 1 1 260px; }
 #totals.tape-bar .due b { color: #FFFFFF; font-size: 3.5rem; }
-#totals.tape-bar :is(.muted, .link) { color: rgb(255 255 255 / 0.85); }
+#totals.tape-bar .muted { color: rgb(255 255 255 / 0.85); }
 .tape-pay { flex: 0 1 340px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .tape-pay #pay { grid-column: 1 / -1; }
-#totals.tape-bar .tape-pay .btn:not(.primary) { min-height: 48px; border: 1.5px solid rgb(255 255 255 / 0.55); background: none; box-shadow: none; color: #FFFFFF; }
+#totals.tape-bar .btn:not(.primary) { border: 1.5px solid rgb(255 255 255 / 0.55); background: none; box-shadow: none; color: #FFFFFF; }
+#totals.tape-bar .btn:not(.primary):hover:not(:disabled) { background: rgb(255 255 255 / 0.12); }
+#totals.tape-bar .btn:not(.primary):disabled { opacity: 0.5; }
+#totals.tape-bar .tape-pay .btn:not(.primary) { min-height: 48px; }
+#totals.tape-bar .due .row { margin-top: 8px; gap: 8px; }
+#totals.tape-bar .due .btn.small { min-height: 40px; padding: 0 16px; font-size: 0.9375rem; }
 
 /* ===== Экран продажи «Витрина»: категории и плитки слева, короткий чек справа ===== */
 .showcase-till > .left { display: flex; flex-direction: column; gap: 12px; min-height: 0; }

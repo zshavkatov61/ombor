@@ -171,6 +171,19 @@ pub fn switch_row(
     toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> Div {
+    switch_row_in(id, label, hint, on, false, toggle, cx)
+}
+
+/// То же, но переключатель может быть недоступен (disabled): тогда ни он, ни подпись не переключают.
+pub fn switch_row_in(
+    id: &'static str,
+    label: String,
+    hint: Option<String>,
+    on: bool,
+    disabled: bool,
+    toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
     let muted = cx.theme().muted_foreground;
     let toggle = Rc::new(toggle);
     let by_text = toggle.clone();
@@ -185,16 +198,16 @@ pub fn switch_row(
                 .flex_1()
                 .min_w_0()
                 .gap(px(2.))
-                .cursor_pointer()
+                .when(!disabled, |el| el.cursor_pointer().on_click(move |_, window, cx| by_text(!on, window, cx)))
                 .child(div().child(label.clone()))
-                .when_some(hint, |el, hint| el.child(div().text_xs().text_color(muted).child(hint)))
-                .on_click(move |_, window, cx| by_text(!on, window, cx)),
+                .when_some(hint, |el, hint| el.child(div().text_xs().text_color(muted).child(hint))),
         )
         .child(
             Switch::new(id)
                 .large()
                 .flex_none()
                 .checked(on)
+                .disabled(disabled)
                 .accessibility_label(label)
                 .on_click(move |checked: &bool, window, cx| toggle(*checked, window, cx)),
         )

@@ -1367,7 +1367,9 @@ impl Render for CheckView {
                     .items_center()
                     .child(
                         Button::new("check-back")
-                            .link()
+                            .h(px(32.))
+                            .px_2()
+                            .text_sm()
                             .label(t!("← Все поставки"))
                             .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
                     )
@@ -1419,7 +1421,9 @@ impl Render for CheckView {
             .child(
                 h_flex().child(
                     Button::new("check-restart")
-                        .link()
+                        .h(px(32.))
+                        .px_2()
+                        .text_sm()
                         .label(t!("Начать заново"))
                         .disabled(self.sending)
                         .on_click(cx.listener(|this, _, window, cx| this.ask_restart(window, cx))),

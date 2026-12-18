@@ -23,6 +23,7 @@ use kassa::db::Product;
 use kassa::receive::Draft;
 use kassa::{msg, t};
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const ROW_H: f32 = 56.;
@@ -486,7 +487,15 @@ impl ReceiveView {
             Looked::Similar(mut similar) if similar.len() == 1 => self.pick(similar.remove(0), amount, window, cx),
             Looked::Similar(similar) if similar.is_empty() => {
                 let code = if is_code(&text) { text } else { String::new() };
-                NewProductForm::open(code, amount, cx.entity().downgrade(), window, cx);
+                let (receive, back) = (cx.entity().downgrade(), cx.entity().downgrade());
+                // Заведённый товар сразу уходит в приход с количеством из «N*».
+                let then = move |product: Product, window: &mut Window, cx: &mut App| {
+                    receive.update(cx, |r, cx| r.pick(product, amount.clone(), window, cx)).ok();
+                };
+                let back = move |window: &mut Window, cx: &mut App| {
+                    back.update(cx, |r, cx| r.focus_scan(window, cx)).ok();
+                };
+                NewProductForm::open(code, false, then, back, window, cx);
             }
             Looked::Similar(similar) => {
                 if self.scan.read(cx).value().is_empty() {
@@ -773,7 +782,9 @@ impl ReceiveView {
                 el.child(
                     h_flex().child(
                         Button::new("receive-clear")
-                            .link()
+                            .h(px(32.))
+                            .px_2()
+                            .text_sm()
                             .label(t!("Очистить"))
                             .on_click(cx.listener(|this, _, window, cx| this.ask_clear(window, cx))),
                     ),
@@ -920,30 +931,47 @@ impl Render for AmountForm {
 
 // ---------------------------------------------------------------------- новый товар
 
-/// Штрихкода нет в каталоге: товар заводится прямо на складе (askNewProduct). Нужна связь.
+/// Что сделать с заведённым товаром (окно уже закрыто).
+type Created = Rc<dyn Fn(Product, &mut Window, &mut App)>;
+/// Окно закрыли без товара.
+type Back = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Новый товар прямо с кассы или склада (askNewProduct): штрихкода нет в каталоге или нажата кнопка
+/// «Новый товар» в «Товарах». Нужна связь с сервером.
 pub struct NewProductForm {
     name: Entity<InputState>,
     unit: &'static str,
     price: Entity<InputState>,
     barcode: Entity<InputState>,
-    /// «N*» из скана: после заведения товар сразу уходит в приход с этим количеством.
-    amount: Option<String>,
+    /// Открыто кнопкой «Новый товар», а не после неузнанного штрихкода: заголовок другой.
+    fresh: bool,
     problem: String,
     busy: bool,
-    receive: WeakEntity<ReceiveView>,
+    then: Created,
+    /// Курсор обратно в поле экрана.
+    back: Back,
 }
 
 impl NewProductForm {
-    fn open(code: String, amount: Option<String>, receive: WeakEntity<ReceiveView>, window: &mut Window, cx: &mut App) {
+    pub fn open(
+        code: String,
+        fresh: bool,
+        then: impl Fn(Product, &mut Window, &mut App) + 'static,
+        back: impl Fn(&mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let back: Back = Rc::new(back);
         let form = cx.new(|cx| NewProductForm {
             name: cx.new(|cx| InputState::new(window, cx).validate(|text, _| text.chars().count() <= 250)),
             unit: UNITS[0].0,
             price: cx.new(|cx| InputState::new(window, cx).placeholder(t!("можно позже"))),
             barcode: cx.new(|cx| InputState::new(window, cx).default_value(code).validate(|text, _| text.chars().count() <= 64)),
-            amount,
+            fresh,
             problem: String::new(),
             busy: false,
-            receive: receive.clone(),
+            then: Rc::new(then),
+            back: back.clone(),
         });
         let focus = form.read(cx).name.read(cx).focus_handle(cx);
         let (locked, ok) = (form.downgrade(), form.downgrade());
@@ -957,9 +985,7 @@ impl NewProductForm {
                 ok.update(cx, |form, cx| form.submit(window, cx)).ok();
                 false
             },
-            move |window, cx| {
-                receive.update(cx, |r, cx| r.focus_scan(window, cx)).ok();
-            },
+            move |window, cx| back(window, cx),
         );
     }
 
@@ -990,11 +1016,9 @@ impl NewProductForm {
                     Ok(found) => {
                         window.close_dialog(cx);
                         toast::show(t!("Товар «{name}» заведён", name = found.product.name), cx);
-                        let (receive, amount) = (this.receive.clone(), this.amount.take());
-                        // Окно «Пришло» открывается после того, как это закрылось.
-                        window.defer(cx, move |window, cx| {
-                            receive.update(cx, |r, cx| r.pick(found.product, amount, window, cx)).ok();
-                        });
+                        // Следующее окно («Пришло») открывается после того, как это закрылось.
+                        let then = this.then.clone();
+                        window.defer(cx, move |window, cx| then(found.product, window, cx));
                     }
                     Err(problem) => this.problem = problem,
                 }
@@ -1010,7 +1034,7 @@ impl Render for NewProductForm {
         let busy = self.busy;
         v_flex()
             .gap_3()
-            .child(ui::title(t!("Такого товара ещё нет"), cx))
+            .child(ui::title(if self.fresh { t!("Новый товар") } else { t!("Такого товара ещё нет") }, cx))
             .child(ui::muted(t!("Заведите его, остальное можно дополнить в кабинете. Нужна связь с сервером."), cx))
             .child(ui::field(t!("Название"), look::input(Input::new(&self.name), cx).id("new-name"), None, cx))
             .child(ui::field(
@@ -1048,7 +1072,7 @@ impl Render for NewProductForm {
                     .child(Button::new("new-cancel").label(t!("Отмена")).disabled(busy).on_click(cx.listener(
                         |this, _, window, cx| {
                             window.close_dialog(cx);
-                            this.receive.update(cx, |r, cx| r.focus_scan(window, cx)).ok();
+                            (this.back)(window, cx);
                         },
                     ))),
             )

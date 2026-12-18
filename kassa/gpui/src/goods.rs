@@ -5,6 +5,7 @@
 
 use crate::bridge::{self, Status};
 use crate::look;
+use crate::receive::NewProductForm;
 use crate::{num, shell, toast, ui};
 use gpui_kit::base::input::{Escape, MoveDown, MoveUp};
 use gpui_kit::component::{
@@ -303,6 +304,29 @@ impl GoodsView {
         );
     }
 
+    /// «Новый товар» (askNewProduct с кассы и со склада): после заведения список показывает его по
+    /// названию и открывает карточку.
+    fn ask_new_product(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.text(cx).trim().to_string();
+        let code = if typed.len() >= 6 && typed.chars().all(|c| c.is_ascii_digit()) { typed } else { String::new() };
+        let (goods, back) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let then = move |product: Product, window: &mut Window, cx: &mut App| {
+            goods
+                .update(cx, |goods, cx| {
+                    goods.search.update(cx, |s, cx| s.set_value(product.name.clone(), window, cx));
+                    goods.typed += 1;
+                    goods.load(false, window, cx);
+                    goods.open(product.id, window, cx);
+                    goods.focus_scan(window, cx);
+                })
+                .ok();
+        };
+        let back = move |window: &mut Window, cx: &mut App| {
+            back.update(cx, |goods, cx| goods.focus_scan(window, cx)).ok();
+        };
+        NewProductForm::open(code, true, then, back, window, cx);
+    }
+
     // ------------------------------------------------------------------ добавить и списать
 
     fn ask_adjust(&mut self, kind: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -484,7 +508,17 @@ impl Render for GoodsView {
                     this.load(false, window, cx);
                 }
             }))
+            .flex_1()
+            .min_w_0()
             .child(look::field(Input::new(&self.search).large().id("goods-search").aria_label(t!("Поиск товара")), cx));
+        // «Новый товар»: окно как на складе; цифры из поиска — готовый штрихкод.
+        let create = Button::new("goods-new")
+            .flex_none()
+            .h(px(44.))
+            .px_4()
+            .label(t!("Новый товар"))
+            .on_click(cx.listener(|this, _, window, cx| this.ask_new_product(window, cx)));
+        let finder = h_flex().gap_2().child(finder).child(create);
         let head = ui::head(cx)
             .child(div().flex_1().child(t!("Товар")))
             .when(shop, |el| el.child(div().w(px(110.)).text_right().child(t!("Цена"))))

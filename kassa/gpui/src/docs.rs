@@ -5,11 +5,7 @@
 use crate::bridge;
 use crate::shell::{self, Tab};
 use crate::{num, toast, ui};
-use gpui_kit::component::{
-    ActiveTheme as _,
-    button::{Button, ButtonVariants as _},
-    h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, button::Button, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kassa::receive::Doc;
@@ -142,7 +138,9 @@ impl Render for DocsView {
                 .child(div().w(px(100.)).flex_none().flex().justify_end().when(doc.state == "refused", |el| {
                     el.child(
                         Button::new(("doc-fix", ix))
-                            .link()
+                            .h(px(32.))
+                            .px_2()
+                            .text_sm()
                             .label(t!("Исправить"))
                             .on_click(cx.listener(move |this, _, window, cx| this.reopen(uuid.clone(), window, cx))),
                     )

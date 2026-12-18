@@ -2,10 +2,13 @@
 //! открытие смены, строка сканера с подсказками, чек, скидка, оплата, итог продажи, закрытие смены.
 //! Всё считает и хранит kassa/core; здесь только то, что видит кассир.
 
+mod showcase;
+mod tape;
+
 use crate::bridge::{self, Status};
-use crate::look::{self, Glass};
-use crate::num::{self, QTY, Way};
-use crate::{shell, toast, ui};
+use crate::look::{self, Glass, Look, SaleLayout, Skin};
+use crate::num::{self, Way};
+use crate::{icons, shell, toast, ui};
 use gpui_kit::base::input::{Escape, MoveDown, MoveUp};
 use gpui_kit::component::{
     ActiveTheme as _, Colorize as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _,
@@ -16,15 +19,20 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kassa::db::{Cart, CartLine, Found, Product};
+use kassa::db::{Cart, CartLine, Category, Found, Product};
 use kassa::t;
 use serde::Deserialize;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
+/// Высота строки чека Ombor и Бумаги (таблица).
 const ROW_H: f32 = 60.;
 /// Колонка с кнопкой «Убрать»: «Olib tashlash» и «Олиб ташлаш» длиннее русского.
 const REMOVE_W: f32 = 118.;
+/// Строка чека списком (min-height 62 в looks.css).
+const LIST_ROW_H: f32 = 62.;
+/// Колонка «Количество» у Бумаги: − поле + и единица.
+const PAPER_QTY_W: f32 = 184.;
 
 /// Строка чека. id не меняется, пока строка в чеке: по нему находят её поле количества.
 struct Line {
@@ -86,6 +94,20 @@ pub struct SaleView {
     opening_busy: bool,
     /// Сканы по Enter уходят в кассу по очереди и возвращаются в том же порядке.
     lookups: std::sync::mpsc::Sender<(String, Option<i64>)>,
+    /// Способ оплаты, выбранный на экране (наличные; после чека снова они): окно оплаты открывается
+    /// с ним (payWay в app.js).
+    pay_way: Way,
+    /// «Лента»: строка, показанная крупно (None — последняя), набранное на цифрах, прокрутка ленты.
+    focus_line: Option<u64>,
+    pad: String,
+    tape_scroll: ScrollHandle,
+    /// Витрины: категории, выбранная категория (None — все), плитки, номер последнего чтения.
+    categories: Vec<Category>,
+    category: Option<i64>,
+    shelf: Vec<Product>,
+    shelf_turn: u64,
+    /// Как нарисован экран продажи: витрина при смене оформления перечитывает плитки.
+    drawn: SaleLayout,
     _subs: Vec<Subscription>,
 }
 
@@ -107,6 +129,8 @@ impl SaleView {
                 this.open_shift(window, cx);
             }
         }));
+        // Новое оформление может менять раскладку экрана продажи: чек остаётся, витрина читает плитки.
+        subs.push(cx.observe_global_in::<Look>(window, |this, window, cx| this.look_changed(window, cx)));
         let lookups = Self::start_lookups(window, cx);
         Self {
             scan,
@@ -126,7 +150,29 @@ impl SaleView {
             opening,
             opening_busy: false,
             lookups,
+            pay_way: Way::Cash,
+            focus_line: None,
+            pad: String::new(),
+            tape_scroll: ScrollHandle::new(),
+            categories: Vec::new(),
+            category: None,
+            shelf: Vec::new(),
+            shelf_turn: 0,
+            drawn: Look::get(cx).skin.sale(),
             _subs: subs,
+        }
+    }
+
+    /// Оформление сменили (в настройках): витрине нужны категории и плитки.
+    fn look_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let layout = Look::get(cx).skin.sale();
+        if layout != self.drawn {
+            self.drawn = layout;
+            self.pad.clear();
+            if layout == SaleLayout::Showcase {
+                self.load_shelf(window, cx);
+            }
+            cx.notify();
         }
     }
 
@@ -181,6 +227,9 @@ impl SaleView {
         } else {
             self.reset_scan(window, cx);
             self.focus_scan(window, cx);
+            if Look::get(cx).skin.sale() == SaleLayout::Showcase {
+                self.load_shelf(window, cx);
+            }
         }
         cx.notify();
     }
@@ -222,6 +271,8 @@ impl SaleView {
         self.lines.clear();
         self.discount = 0;
         self.pulse = None;
+        self.focus_line = None;
+        self.pad.clear();
         cx.notify();
     }
 
@@ -431,8 +482,12 @@ impl SaleView {
     fn touched(&mut self, id: u64) {
         self.pulses += 1;
         self.pulse = Some((id, self.pulses, Instant::now()));
+        // «Лента» показывает крупно последний тронутый товар.
+        self.focus_line = Some(id);
         if let Some(ix) = self.lines.iter().position(|l| l.id == id) {
             self.list.scroll_to_item(ix, ScrollStrategy::Center);
+            // Первый ребёнок ленты — шапка с магазином.
+            self.tape_scroll.scroll_to_item(ix + 1);
         }
     }
 
@@ -493,9 +548,9 @@ impl SaleView {
         if text == num::qty(line.qty) {
             return;
         }
-        match num::parse(&text, QTY) {
-            Some(value) if value != 0 && !(line.product.whole && value % 1000 != 0) => line.qty = value,
-            _ => toast::fail(
+        match num::checked_qty(&text, line.product.whole) {
+            Some(value) => line.qty = value,
+            None => toast::fail(
                 if line.product.whole {
                     t!("Нужно целое число больше нуля")
                 } else {
@@ -520,8 +575,35 @@ impl SaleView {
         }
     }
 
+    /// − и + у строки: количество на шаг, набранное в поле принимается до этого. Маркированный товар
+    /// не меняется (кнопки недоступны).
+    fn step(&mut self, id: u64, sign: i64, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_all(window, cx);
+        let Some(line) = self.lines.iter().find(|l| l.id == id) else { return };
+        if !line.mark.is_empty() {
+            return;
+        }
+        let qty = num::step(line.qty, line.product.whole, sign);
+        self.set_qty(id, qty, window, cx);
+    }
+
+    /// Новое количество строки (−/+, цифры «Ленты», окно «Количество» у витрины).
+    fn set_qty(&mut self, id: u64, qty: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(line) = self.lines.iter_mut().find(|l| l.id == id) else { return };
+        line.qty = qty;
+        let text = num::qty(qty);
+        line.input.update(cx, |input, cx| input.set_value(text, window, cx));
+        self.pad.clear();
+        self.touched(id);
+        self.settle_discount();
+        cx.notify();
+    }
+
     fn remove(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.lines.retain(|l| l.id != id);
+        if self.focus_line == Some(id) {
+            self.focus_line = None;
+        }
         self.settle_discount();
         self.focus_scan(window, cx);
         cx.notify();
@@ -578,8 +660,14 @@ impl SaleView {
         self.press_pay_button(cx);
         let due = self.total();
         let sale = cx.entity().downgrade();
-        let form = cx.new(|cx| PaymentForm::new(due, sale.clone(), window, cx));
-        let focus = form.read(cx).cash.read(cx).focus_handle(cx);
+        let way = self.pay_way;
+        let form = cx.new(|cx| PaymentForm::new(due, way, sale.clone(), window, cx));
+        // Курсор как в app.js: наличные — в «Получено», вместе — в «Картой», карта — на «Пробить чек».
+        let focus = match way {
+            Way::Cash => form.read(cx).cash.read(cx).focus_handle(cx),
+            Way::Mixed => form.read(cx).card.read(cx).focus_handle(cx),
+            Way::Card => form.read(cx).submit_focus.clone(),
+        };
         let (locked, ok, closed) = (form.downgrade(), form.downgrade(), sale);
         ui::open(
             window,
@@ -600,8 +688,19 @@ impl SaleView {
     /// Продажа прошла: чек пуст, окно итога (showDone), состояние кассы перечитывается.
     fn sold(&mut self, sold: Sold, window: &mut Window, cx: &mut Context<Self>) {
         self.clear(cx);
+        self.pay_way = Way::Cash;
         shell::refresh(window, cx);
+        // Остатки на плитках витрины после продажи другие.
+        if Look::get(cx).skin.sale() == SaleLayout::Showcase {
+            self.load_shelf(window, cx);
+        }
         show_done(sold, window, cx);
+    }
+
+    /// Открыть оплату сразу нужным способом (кнопки «Наличными», «Картой», «Вместе» у «Ленты»).
+    fn pay_with(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
+        self.pay_way = way;
+        self.ask_payment(window, cx);
     }
 
     /// F9 «нажимает» кнопку: пружина PRESS вниз и обратно.
@@ -621,113 +720,361 @@ impl SaleView {
 
     // ------------------------------------------------------------------ вид
 
+    /// Строки чека (uniform_list, drawCart в app.js): у Ombor таблица с полем количества и «Убрать», у
+    /// Бумаги та же таблица с − и + и значком ×, у остальных оформлений строки списком (looks.css,
+    /// «Раскладка оформлений»).
     fn render_rows(&mut self, range: Range<usize>, _: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let theme = cx.theme();
-        let (danger, muted) = (theme.danger, theme.muted_foreground);
-        let (rule, flash) = (look::colors(cx).row_rule, look::colors(cx).row_flash);
-        // Короб: черты между строками чека пунктиром (.till tbody td в looks.css).
-        let dashed = look::colors(cx).skin == look::Skin::Box;
+        let p = *look::colors(cx);
+        let last = self.lines.len().saturating_sub(1);
         range
             .filter_map(|ix| self.lines.get(ix).map(|line| (ix, line)))
-            .map(|(_, line)| {
-                let p = &line.product;
-                let id = line.id;
-                let short = p.stock < line.qty;
-                let name = v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().truncate().child(p.name.clone()))
-                    .when(short, |el| {
-                        el.child(
-                            div()
-                                .text_xs()
-                                .text_color(danger)
-                                .child(t!("По учёту осталось {qty}", qty = num::with_unit(p.stock, &p.unit))),
-                        )
-                    })
-                    .when(!line.mark.is_empty(), |el| {
-                        el.child(div().text_xs().text_color(muted).child(t!("Маркировка отсканирована")))
-                    });
-                let row = h_flex()
-                    .id(("line", id))
-                    .w_full()
-                    .h(px(ROW_H))
-                    .px_3()
-                    .gap_3()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(rule)
-                    .when(dashed, |row| row.border_dashed())
-                    .child(name)
-                    .child(div().w(px(110.)).text_right().child(num::money(p.price)))
-                    .child(
-                        h_flex()
-                            .w(px(170.))
-                            .gap_2()
-                            .justify_end()
-                            .child(
-                                div()
-                                    .w(px(96.))
-                                    .capture_action(cx.listener(move |this, _: &Escape, window, cx| {
-                                        this.commit_qty(id, window, cx);
-                                        this.focus_scan(window, cx);
-                                        cx.stop_propagation();
-                                    }))
-                                    .child(
-                                        look::input(Input::new(&line.input), cx)
-                                            .id(("qty", id))
-                                            .aria_label(t!("Количество: {name}", name = p.name)),
-                                    ),
-                            )
-                            .child(div().w(px(48.)).text_color(muted).child(kassa::i18n::unit(&p.unit))),
-                    )
-                    .child(div().w(px(130.)).text_right().child(num::money(num::line_total(p.price, line.qty))))
-                    .child(
-                        div().w(px(REMOVE_W)).flex().justify_end().child(
-                            Button::new(("remove", id))
-                                // Обычная кнопка, как .btn.small.remove: у outline тёмная тема заливает фон цветом рамки.
-                                .small()
-                                .label(t!("Убрать"))
-                                .on_click(cx.listener(move |this, _, window, cx| this.remove(id, window, cx))),
-                        ),
-                    );
-                match self.pulse {
-                    // Новая строка или новое количество вспыхивает и гаснет по пружине SMOOTH.
-                    Some((pulse, n, at)) if pulse == id && at.elapsed() < Duration::from_millis(1500) => {
-                        let (duration, ease) = look::spring_easing(look::SMOOTH);
-                        row.with_animation(("pulse", n), Animation::new(duration * 2).with_easing(ease), move |row, t| {
-                            row.bg(flash.opacity((1.0 - t).clamp(0., 1.)))
-                        })
-                        .into_any_element()
-                    }
-                    _ => row.into_any_element(),
+            .map(|(ix, line)| {
+                if !p.skin.steppers() {
+                    self.table_row(line, &p, cx)
+                } else if !p.skin.listed() {
+                    self.paper_row(line, &p, cx)
+                } else {
+                    self.list_row(line, ix == last, &p, cx)
                 }
             })
             .collect()
     }
 
+    /// Новая строка или новое количество вспыхивает и гаснет по пружине SMOOTH (поверх своей заливки).
+    fn flash<E: Styled + IntoElement + 'static>(&self, id: u64, el: E, base: Option<Hsla>, p: &look::Palette) -> AnyElement {
+        let flash = p.row_flash;
+        match self.pulse {
+            Some((pulse, n, at)) if pulse == id && at.elapsed() < Duration::from_millis(1500) => {
+                let (duration, ease) = look::spring_easing(look::SMOOTH);
+                el.with_animation(("pulse", n), Animation::new(duration * 2).with_easing(ease), move |el, t| {
+                    let glow = flash.opacity((1.0 - t).clamp(0., 1.));
+                    el.bg(base.map_or(glow, |base| base.blend(glow)))
+                })
+                .into_any_element()
+            }
+            _ => el.into_any_element(),
+        }
+    }
+
+    /// Название и пометки под ним: «По учёту осталось …», «Маркировка отсканирована».
+    fn line_notes(line: &Line, p: &look::Palette) -> impl Iterator<Item = Div> {
+        let product = &line.product;
+        let short = (product.stock < line.qty).then(|| {
+            div()
+                .text_xs()
+                .text_color(p.error)
+                .child(t!("По учёту осталось {qty}", qty = num::with_unit(product.stock, &product.unit)))
+        });
+        let marked = (!line.mark.is_empty()).then(|| div().text_xs().text_color(p.muted).child(t!("Маркировка отсканирована")));
+        short.into_iter().chain(marked)
+    }
+
+    /// Поле количества строки. Esc принимает набранное и возвращает курсор в сканер.
+    fn qty_field(&self, line: &Line, width: f32, cx: &mut Context<Self>) -> Div {
+        let id = line.id;
+        div().w(px(width)).flex_none().capture_action(cx.listener(move |this, _: &Escape, window, cx| {
+            this.commit_qty(id, window, cx);
+            this.focus_scan(window, cx);
+            cx.stop_propagation();
+        }))
+    }
+
+    /// Ombor: таблица — название, цена, поле количества и единица, сумма, «Убрать».
+    fn table_row(&self, line: &Line, p: &look::Palette, cx: &mut Context<Self>) -> AnyElement {
+        let product = &line.product;
+        let id = line.id;
+        let name =
+            v_flex().flex_1().min_w_0().child(div().truncate().child(product.name.clone())).children(Self::line_notes(line, p));
+        let row = h_flex()
+            .id(("line", id))
+            .w_full()
+            .h(px(ROW_H))
+            .px_3()
+            .gap_3()
+            .items_center()
+            .border_b_1()
+            .border_color(p.row_rule)
+            .child(name)
+            .child(div().w(px(110.)).text_right().child(num::money(product.price)))
+            .child(
+                h_flex()
+                    .w(px(170.))
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        self.qty_field(line, 96., cx).child(
+                            look::input(Input::new(&line.input), cx)
+                                .id(("qty", id))
+                                .aria_label(t!("Количество: {name}", name = product.name)),
+                        ),
+                    )
+                    .child(div().w(px(48.)).text_color(p.muted).child(kassa::i18n::unit(&product.unit))),
+            )
+            .child(div().w(px(130.)).text_right().child(num::money(num::line_total(product.price, line.qty))))
+            .child(
+                div().w(px(REMOVE_W)).flex().justify_end().child(
+                    Button::new(("remove", id))
+                        // Обычная кнопка, как .btn.small.remove: у outline тёмная тема заливает фон цветом рамки.
+                        .small()
+                        .label(t!("Убрать"))
+                        .on_click(cx.listener(move |this, _, window, cx| this.remove(id, window, cx))),
+                ),
+            );
+        self.flash(id, row, None, p)
+    }
+
+    /// Бумага: та же таблица, но − и + у количества и «Убрать» значком.
+    fn paper_row(&self, line: &Line, p: &look::Palette, cx: &mut Context<Self>) -> AnyElement {
+        let product = &line.product;
+        let id = line.id;
+        let name =
+            v_flex().flex_1().min_w_0().child(div().truncate().child(product.name.clone())).children(Self::line_notes(line, p));
+        let row = h_flex()
+            .id(("line", id))
+            .w_full()
+            .h(px(ROW_H))
+            .px_3()
+            .gap_3()
+            .items_center()
+            .border_b_1()
+            .border_color(p.row_rule)
+            .child(name)
+            .child(div().w(px(110.)).text_right().child(num::money(product.price)))
+            .child(
+                h_flex()
+                    .w(px(PAPER_QTY_W))
+                    .gap_1()
+                    .justify_center()
+                    .child(self.stepper(line, p, cx))
+                    .child(div().w(px(36.)).text_color(p.muted).child(kassa::i18n::unit(&product.unit))),
+            )
+            .child(div().w(px(130.)).text_right().child(num::money(num::line_total(product.price, line.qty))))
+            .child(div().w(px(40.)).flex().justify_end().child(self.remove_icon(line, p, cx)));
+        self.flash(id, row, None, p)
+    }
+
+    /// Строка списком (все оформления, кроме Ombor и Бумаги): [плитка] название и цена за единицу
+    /// под ним, − количество +, сумма, ×. Графит и Мята — карточками, у Графита последняя строка
+    /// подсвечена; Короб — пунктир снизу.
+    fn list_row(&self, line: &Line, last: bool, p: &look::Palette, cx: &mut Context<Self>) -> AnyElement {
+        let product = &line.product;
+        let id = line.id;
+        let name = v_flex()
+            .flex_1()
+            .min_w_0()
+            .child(div().truncate().text_size(px(16.8)).line_height(px(21.)).font_medium().child(product.name.clone()))
+            .child(div().truncate().text_size(px(13.)).text_color(p.muted).child(per_unit(product)))
+            .children(Self::line_notes(line, p));
+        let row = h_flex()
+            .id(("line", id))
+            .w_full()
+            .h(px(LIST_ROW_H))
+            .pl(px(14.))
+            .pr(px(8.))
+            .gap(px(12.))
+            .items_center()
+            .children(line_tile(&product.name, p))
+            .child(name)
+            .child(self.stepper(line, p, cx))
+            .child(
+                div()
+                    .w(px(110.))
+                    .flex_none()
+                    .text_right()
+                    .text_size(px(17.6))
+                    .font_semibold()
+                    .child(num::money(num::line_total(product.price, line.qty))),
+            )
+            .child(self.remove_icon(line, p, cx));
+        match p.skin {
+            Skin::Graphite => {
+                let fill = if last { p.paper_3 } else { p.surface };
+                let card = row.rounded(px(14.)).bg(fill);
+                div().w_full().h(px(LIST_ROW_H + 8.)).pb(px(8.)).child(self.flash(id, card, Some(fill), p)).into_any_element()
+            }
+            Skin::Mint => {
+                let card = row.rounded(px(18.)).bg(p.surface).shadow(vec![
+                    look::shadow(hsla(222. / 360., 0.47, 0.11, 0.04), 0., 1., 2., 0., false),
+                    look::shadow(hsla(161. / 360., 0.94, 0.30, 0.06), 0., 4., 14., 0., false),
+                ]);
+                div()
+                    .w_full()
+                    .h(px(LIST_ROW_H + 10.))
+                    .pb(px(10.))
+                    .child(self.flash(id, card, Some(p.surface), p))
+                    .into_any_element()
+            }
+            Skin::Box => self.flash(id, row.border_b(px(1.5)).border_dashed().border_color(p.rule_2), None, p),
+            _ => self.flash(id, row.border_b_1().border_color(p.row_rule), None, p),
+        }
+    }
+
+    /// − количество + (.stepper): у каждого оформления свои кнопки — круглые, квадратные, в капсуле,
+    /// одним брусом у Короба. У маркированного товара кнопки недоступны.
+    fn stepper(&self, line: &Line, p: &look::Palette, cx: &mut Context<Self>) -> Div {
+        let skin = p.skin;
+        let id = line.id;
+        let name = &line.product.name;
+        // Поле количества: у Бумаги, Графита, Полночи и Риштана в рамке, у остальных — просто число.
+        let framed = matches!(skin, Skin::Paper | Skin::Graphite | Skin::Midnight | Skin::Rishtan);
+        let input = Input::new(&line.input).id(("qty", id)).aria_label(t!("Количество: {name}", name = name)).text_center();
+        let input = if framed {
+            look::input(input, cx).h(px(if skin == Skin::Paper { 36. } else { 40. }))
+        } else {
+            input.appearance(false).when(skin == Skin::Business, |input| input.font_extrabold())
+        };
+        let field = self.qty_field(line, 58., cx).child(input);
+        // Короб: число между кнопками в чёрных стенках.
+        let field =
+            if skin == Skin::Box { field.h(px(36.)).flex().items_center().border_x_2().border_color(p.ink) } else { field };
+        let track = h_flex().flex_none().items_center().gap(px(2.));
+        let track = match skin {
+            Skin::Dusk => track.p(px(3.)).rounded_full().bg(p.ink.opacity(0.07)).shadow(vec![look::shadow(
+                p.ink.opacity(0.1),
+                0.,
+                0.,
+                0.,
+                1.,
+                true,
+            )]),
+            Skin::Mint => track.p(px(4.)).rounded_full().bg(p.paper_2),
+            Skin::Box => track.gap_0().border_2().border_color(p.ink).rounded(px(6.)).overflow_hidden(),
+            Skin::Ice => track.p(px(3.)).rounded_full().bg(p.surface.opacity(0.6)).shadow(vec![
+                look::shadow(hsla(0., 0., 1., 0.6), 0., 1., 0., 0., true),
+                look::shadow(hsla(219. / 360., 0.26, 0.15, 0.08), 0., 4., 14., 0., false),
+            ]),
+            Skin::Business => track.p(px(3.)).border_1().border_color(p.rule).rounded(px(12.)).bg(p.surface),
+            _ => track,
+        };
+        track.child(self.step_button(id, -1, name, !line.mark.is_empty(), p, cx)).child(field).child(self.step_button(
+            id,
+            1,
+            name,
+            !line.mark.is_empty(),
+            p,
+            cx,
+        ))
+    }
+
+    fn step_button(&self, id: u64, sign: i64, name: &str, off: bool, p: &look::Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (key, label, glyph) = if sign < 0 {
+            ("less", t!("Меньше: {name}", name = name), "−")
+        } else {
+            ("more", t!("Больше: {name}", name = name), "+")
+        };
+        let hover = p.paper_3;
+        let el = div()
+            .id((key, id))
+            .role(Role::Button)
+            .aria_label(label)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(18.4))
+            .line_height(px(18.4))
+            .text_color(p.ink)
+            .child(glyph);
+        let el = match p.skin {
+            Skin::Graphite => el.size(px(40.)).rounded_full().bg(p.paper_3).text_size(px(20.)),
+            Skin::Dusk => el.size(px(34.)).rounded_full().hover(|el| el.bg(p.ink.opacity(0.08))),
+            Skin::Ice => el.size(px(36.)).rounded_full().hover(|el| el.bg(p.ink.opacity(0.06))),
+            Skin::Midnight => el.size(px(44.)).rounded(px(10.)).bg(p.paper_3).font_bold(),
+            Skin::Mint => el
+                .size(px(38.))
+                .rounded_full()
+                .bg(p.surface)
+                .text_color(p.accent_2)
+                .font_bold()
+                .shadow(vec![look::shadow(hsla(222. / 360., 0.47, 0.11, 0.1), 0., 1., 3., 0., false)]),
+            Skin::Rishtan => el
+                .size(px(40.))
+                .rounded_full()
+                .border(px(1.5))
+                .border_color(p.rule_2)
+                .bg(p.surface)
+                .text_color(p.accent_2)
+                .hover(|el| el.bg(hover)),
+            Skin::Box => el.size(px(36.)).bg(p.surface).hover(|el| el.bg(hover)),
+            Skin::Business => el.size(px(36.)).rounded(px(9.)).bg(p.paper_2).hover(|el| el.bg(hover)),
+            _ => {
+                el.size(px(36.)).rounded(p.radius_input).border_1().border_color(p.rule_2).bg(p.surface).hover(|el| el.bg(hover))
+            }
+        };
+        if off {
+            return el.opacity(0.4);
+        }
+        el.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
+            this.step(id, sign, window, cx);
+            this.focus_scan(window, cx);
+        }))
+    }
+
+    /// «Убрать» значком × (подпись — для экранного диктора: «Убрать {name}»).
+    fn remove_icon(&self, line: &Line, p: &look::Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = line.id;
+        let (size, radius, fill, color) = match p.skin {
+            Skin::Midnight => (44., px(10.), Some(p.tint_error), p.error),
+            Skin::Dusk => (40., px(20.), Some(p.ink.opacity(0.06)), p.muted),
+            Skin::Mint | Skin::Business => (40., p.radius_input, None, p.error),
+            Skin::Box => (40., p.radius_input, None, p.accent_2),
+            _ => (40., p.radius_input, None, p.muted),
+        };
+        div()
+            .id(("remove", id))
+            .role(Role::Button)
+            .aria_label(t!("Убрать {name}", name = line.product.name))
+            .flex_none()
+            .size(px(size))
+            .rounded(radius)
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .when_some(fill, |el, fill| el.bg(fill))
+            .when(fill.is_none(), |el| el.hover(|el| el.bg(p.ink.opacity(0.06))))
+            .child(svg().path(icons::REMOVE).size(px(20.)).text_color(color))
+            .on_click(cx.listener(move |this, _, window, cx| this.remove(id, window, cx)))
+    }
+
     fn render_cart(&self, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
+        let p = *look::colors(cx);
         if self.lines.is_empty() {
             return v_flex()
                 .size_full()
                 .p_8()
                 .gap_2()
-                .text_color(muted)
+                .text_color(p.muted)
                 .child(div().text_lg().child(t!("Чек пуст. Отсканируйте первый товар.")))
                 .child(t!("Чтобы пробить несколько штук, введите 3* и отсканируйте."))
                 .into_any_element();
         }
-        let header = ui::head(cx)
-            .h(px(37.))
-            .child(div().flex_1().child(t!("Товар")))
-            .child(div().w(px(110.)).text_right().child(t!("Цена")))
-            .child(div().w(px(170.)).text_right().child(t!("Количество")))
-            .child(div().w(px(130.)).text_right().child(t!("Сумма")))
-            .child(div().w(px(REMOVE_W)));
+        // Шапка таблицы только у Ombor и Бумаги; у остальных строки списком.
+        let header = match p.skin {
+            _ if p.skin.listed() => None,
+            Skin::Ombor => Some(
+                ui::head(cx)
+                    .h(px(37.))
+                    .child(div().flex_1().child(t!("Товар")))
+                    .child(div().w(px(110.)).text_right().child(t!("Цена")))
+                    .child(div().w(px(170.)).text_right().child(t!("Количество")))
+                    .child(div().w(px(130.)).text_right().child(t!("Сумма")))
+                    .child(div().w(px(REMOVE_W))),
+            ),
+            Skin::Paper => Some(
+                ui::head(cx)
+                    .h(px(37.))
+                    .child(div().flex_1().child(t!("Товар")))
+                    .child(div().w(px(110.)).text_right().child(t!("Цена")))
+                    .child(div().w(px(PAPER_QTY_W)).text_center().child(t!("Количество")))
+                    .child(div().w(px(130.)).text_right().child(t!("Сумма")))
+                    .child(div().w(px(40.))),
+            ),
+            _ => None,
+        };
         v_flex()
             .size_full()
-            .child(header)
+            .children(header)
             .child(
                 uniform_list("cart", self.lines.len(), cx.processor(Self::render_rows))
                     .track_scroll(&self.list)
@@ -789,8 +1136,8 @@ impl SaleView {
     }
 
     /// Большая кнопка «Оплата F9» (.btn.primary.huge): коралловый акцент с тёмным текстом в обеих
-    /// темах, нажатие на пружине PRESS.
-    fn pay_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// темах, нажатие на пружине PRESS. way: сразу этим способом («Наличными F9» у «Ленты»).
+    fn pay_button(&self, label: String, way: Option<Way>, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *look::colors(cx);
         let enabled = !self.lines.is_empty();
         let face = div()
@@ -804,7 +1151,7 @@ impl SaleView {
             .text_color(p.accent_ink)
             .when(enabled, |el| el.shadow(look::primary_shadow(&p)).hover(|el| el.bg(p.accent.mix_oklab(p.accent_ink, 0.88))))
             .when(!enabled, |el| el.opacity(0.55))
-            .child(div().text_size(px(19.2)).font_medium().child(t!("Оплата")))
+            .child(div().text_size(px(19.2)).font_medium().child(label))
             .child(div().text_size(px(19.2)).opacity(0.7).child("F9"));
         div()
             .id("pay")
@@ -832,7 +1179,10 @@ impl SaleView {
                             cx.notify();
                         }
                     }))
-                    .on_click(cx.listener(|this, _, window, cx| this.ask_payment(window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| match way {
+                        Some(way) => this.pay_with(way, window, cx),
+                        None => this.ask_payment(window, cx),
+                    }))
             })
             .child(face.with_spring("pay-press", look::spring_animation(look::PRESS).to(self.pressed), |face, phase| {
                 // Трансформаций у элементов GPUI нет, поэтому «сжатие» — отступами.
@@ -871,13 +1221,20 @@ impl Render for SaleView {
             return self.render_shift_open(cx);
         };
         ui::placeholder(&self.scan, t!("Сканируйте товар или введите название"), window, cx);
-        let gross = self.gross();
-        let total = self.total();
-        let cart = self.render_cart(cx);
-        let pay = self.pay_button(cx).into_any_element();
-        let hits = self.hits_shown.then(|| self.render_hits(cx).into_any_element());
+        // Экран продажи по оформлению: чек остаётся тем же, меняется только вид.
+        match look::colors(cx).skin.sale() {
+            SaleLayout::Standard => self.render_standard(shift.number, cx),
+            SaleLayout::Tape => self.render_tape(shift.number, cx),
+            SaleLayout::Showcase => self.render_showcase(shift.number, window, cx),
+        }
+    }
+}
 
-        let finder = div()
+impl SaleView {
+    /// Поле сканера с подсказками (.finder).
+    fn finder(&self, cx: &mut Context<Self>) -> Div {
+        let hits = self.hits_shown.then(|| self.render_hits(cx).into_any_element());
+        div()
             .relative()
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
                 if this.move_hit(true, cx) {
@@ -894,10 +1251,28 @@ impl Render for SaleView {
                 cx.notify();
             }))
             .child(look::field(Input::new(&self.scan).large().id("scan").aria_label(t!("Товар")), cx))
-            .children(hits);
+            .children(hits)
+    }
 
-        // Как .till в app.js: слева панель со сканером и чеком, справа итоги и оплата.
+    /// Обычный экран (.till в app.js): слева панель со сканером и чеком, справа итоги и оплата. У
+    /// Деловой над сканером магазин и касса (.cart-head).
+    fn render_standard(&mut self, shift: i64, cx: &mut Context<Self>) -> AnyElement {
         let p = *look::colors(cx);
+        let gross = self.gross();
+        let total = self.total();
+        let cart = self.render_cart(cx);
+        let pay = self.pay_button(t!("Оплата"), None, cx).into_any_element();
+        let head = (p.skin == Skin::Business).then(|| {
+            let status = Status::get(cx);
+            h_flex()
+                .items_baseline()
+                .justify_between()
+                .gap_3()
+                .px(px(6.))
+                .pt(px(2.))
+                .child(div().min_w_0().truncate().text_size(px(20.)).font_extrabold().child(status.store.clone()))
+                .child(div().flex_none().text_color(p.muted).child(status.device.clone()))
+        });
         h_flex()
             .id("sale")
             .size_full()
@@ -906,102 +1281,198 @@ impl Render for SaleView {
             .items_start()
             .child(
                 look::glass(v_flex().flex_1().h_full().min_w_0().p_4().gap_3(), Glass::Thick, p.radius_panel, cx)
-                    .child(finder)
+                    .children(head)
+                    .child(self.finder(cx))
                     .child(div().flex_1().min_h_0().child(cart)),
             )
-            .child(self.render_totals(shift.number, gross, total, pay, cx))
+            .child(self.render_totals(shift, gross, total, pay, cx))
             .into_any_element()
     }
-}
 
-impl SaleView {
-    /// Итоги и оплата справа (#totals в app.js). Сверху смена и «Закрыть смену», под чертой суммы,
+    /// Смена и «Закрыть смену» (.shift-row): наверху, подальше от «Оплаты», промахнуться нельзя. У
+    /// Короба слева штрихкод. Цвета — панели, где строка стоит (кобальт Риштана, лента «Ленты»).
+    fn shift_row(&self, shift: i64, t: &look::Palette, cobalt: bool, cx: &mut Context<Self>) -> Div {
+        h_flex()
+            .gap_3()
+            .items_center()
+            .when(t.skin == Skin::Box, |el| el.child(barcode(t.ink)))
+            .child(div().flex_1().min_w_0().truncate().text_color(t.muted).child(t!("Смена №{number}", number = shift)))
+            .child(on_panel(
+                Button::new("shift-close")
+                    .flex_none()
+                    .h(px(32.))
+                    .px_2()
+                    .label(t!("Закрыть смену"))
+                    .on_click(cx.listener(|this, _, window, cx| this.ask_shift_close(window, cx))),
+                cobalt,
+                false,
+                t,
+                cx,
+            ))
+    }
+
+    /// Итоги и оплата справа (#totals в app.js). Сверху смена и «Закрыть смену», под чертой суммы
+    /// (у Деловой — тремя карточками), «Скидка» и «Очистить чек», у Полночи и Мяты способ оплаты,
     /// внизу «Оплата». У Риштана панель кобальтовая с полосой розеток сверху, у Деловой сумма к оплате
     /// на голубой подложке (look::totals).
     fn render_totals(&self, shift: i64, gross: i64, total: i64, pay: AnyElement, cx: &mut Context<Self>) -> Div {
         let empty = self.lines.is_empty();
         let look::Totals { palette: t, cobalt, due } = look::totals(look::colors(cx));
-        // Кнопка панели: на кобальте — полупрозрачная белая с белой рамкой и белой подписью.
-        let side = |button: Button, disabled: bool, cx: &App| {
-            if !cobalt {
-                return button;
-            }
-            button
-                .custom(
-                    ButtonCustomVariant::new(cx).color(t.btn_border).foreground(t.ink).hover(t.btn_hover).active(t.btn_active),
-                )
-                .bg(t.btn)
-                .border_1()
-                .border_color(t.btn_border)
-                .text_color(t.ink)
-                .when(disabled, |b| b.opacity(0.55))
-        };
         let amount = ui::due_in(t!("К оплате, сум"), num::money(total), t.muted, cx);
         let amount = match due {
             Some((fill, ink)) => div().p_4().rounded(px(16.)).bg(fill).text_color(ink).child(amount),
             None => amount,
         };
+        let discount = if self.discount > 0 { format!("−{}", num::money(self.discount)) } else { "0".into() };
+        let sums =
+            vec![(t!("Позиций"), self.lines.len().to_string()), (t!("Сумма"), num::money(gross)), (t!("Скидка"), discount)];
+        let sums = if t.skin == Skin::Business {
+            // Деловая: три карточки — число крупно, подпись под ним; сумма шире остальных.
+            let card = |(name, value): (String, String), width: Option<f32>| {
+                v_flex()
+                    .map(|el| match width {
+                        Some(width) => el.w(px(width)).flex_none(),
+                        None => el.flex_1().min_w_0(),
+                    })
+                    .gap_1()
+                    .p(px(10.))
+                    .rounded(px(14.))
+                    .bg(t.surface)
+                    .shadow(vec![look::shadow(t.rule, 0., 0., 0., 1., false)])
+                    .child(div().truncate().text_size(px(18.4)).font_extrabold().child(value))
+                    .child(div().truncate().text_sm().text_color(t.muted).child(name))
+            };
+            let mut sums = sums.into_iter();
+            h_flex()
+                .gap_2()
+                .children(sums.next().map(|s| card(s, Some(84.))))
+                .children(sums.next().map(|s| card(s, None)))
+                .children(sums.next().map(|s| card(s, Some(84.))))
+        } else {
+            ui::facts_in(sums, t.muted)
+        };
+        let sale = cx.entity().downgrade();
+        let way = t.skin.pay_way().then(|| {
+            // Способ оплаты прямо на экране: в окне оплаты он уже выбран.
+            ui::choice(
+                "pay-way-screen",
+                vec![(Way::Cash, t!("Наличные")), (Way::Card, t!("Карта")), (Way::Mixed, t!("Вместе"))],
+                self.pay_way,
+                move |way, _, cx| {
+                    sale.update(cx, |sale, cx| {
+                        sale.pay_way = way;
+                        cx.notify();
+                    })
+                    .ok();
+                },
+                cx,
+            )
+        });
         look::glass_in(v_flex().relative().w(px(360.)).h_full().gap_4().p_6(), Glass::Thick, t.radius_panel, &t)
             .text_color(t.ink)
             .when(cobalt, |el| el.pt(px(46.)).child(look::rosettes()))
-            // Смена и её закрытие — наверху, подальше от «Оплаты»: промахнуться нельзя (.shift-row).
-            .child(
-                h_flex()
-                    .gap_3()
-                    .items_center()
-                    .justify_between()
-                    .pb_3()
-                    .border_b_1()
-                    .border_color(t.hairline)
-                    .child(div().min_w_0().truncate().text_color(t.muted).child(t!("Смена №{number}", number = shift)))
-                    .child(side(
-                        Button::new("shift-close")
-                            .flex_none()
-                            .h(px(32.))
-                            .px_2()
-                            .label(t!("Закрыть смену"))
-                            .on_click(cx.listener(|this, _, window, cx| this.ask_shift_close(window, cx))),
-                        false,
-                        cx,
-                    )),
-            )
-            .child(ui::facts_in(
-                vec![
-                    (t!("Позиций"), self.lines.len().to_string()),
-                    (t!("Сумма"), num::money(gross)),
-                    (t!("Скидка"), if self.discount > 0 { format!("−{}", num::money(self.discount)) } else { "0".into() }),
-                ],
-                t.muted,
-            ))
+            .child(self.shift_row(shift, &t, cobalt, cx).pb_3().border_b_1().border_color(t.hairline))
+            .child(sums)
             .child(
                 h_flex()
                     .gap_2()
                     .flex_wrap()
-                    .child(side(
+                    .child(on_panel(
                         Button::new("discount")
                             .h(px(40.))
                             .px_4()
                             .label(t!("Скидка"))
                             .disabled(empty)
                             .on_click(cx.listener(|this, _, window, cx| this.ask_discount(window, cx))),
+                        cobalt,
                         empty,
+                        &t,
                         cx,
                     ))
-                    .child(side(
+                    .child(on_panel(
                         Button::new("clear")
                             .h(px(40.))
                             .px_4()
                             .label(t!("Очистить чек"))
                             .disabled(empty)
                             .on_click(cx.listener(|this, _, window, cx| this.clear_cart(window, cx))),
+                        cobalt,
                         empty,
+                        &t,
                         cx,
                     )),
             )
             .child(div().flex_1())
+            .children(way)
             .child(amount)
             .child(pay)
     }
+}
+
+/// Кнопка панели итогов: на кобальте Риштана — полупрозрачная белая с белой рамкой и белой подписью.
+fn on_panel(button: Button, cobalt: bool, disabled: bool, t: &look::Palette, cx: &App) -> Button {
+    if !cobalt {
+        return button;
+    }
+    button
+        .custom(ButtonCustomVariant::new(cx).color(t.btn_border).foreground(t.ink).hover(t.btn_hover).active(t.btn_active))
+        .bg(t.btn)
+        .border_1()
+        .border_color(t.btn_border)
+        .text_color(t.ink)
+        .when(disabled, |b| b.opacity(0.55))
+}
+
+/// «{price} сум за {unit}» под названием товара.
+fn per_unit(product: &Product) -> String {
+    t!("{price} сум за {unit}", price = num::money(product.price), unit = kassa::i18n::unit(&product.unit))
+}
+
+/// Плитка у строки чека: у Полночи — первая буква товара на цветном квадрате (оттенок как у кружка
+/// кассира), у Деловой — значок коробки в голубом кружке. У остальных её нет.
+fn line_tile(name: &str, p: &look::Palette) -> Option<Div> {
+    let tile = div().flex_none().size(px(44.)).flex().items_center().justify_center();
+    match p.skin {
+        Skin::Midnight => Some(
+            tile.rounded(px(10.))
+                .bg(look::letter_tile(ui::avatar_hue(name)))
+                .text_color(rgb(0x020617))
+                .font_family(p.fonts.display)
+                .text_size(px(17.6))
+                .font_bold()
+                .child(name.trim().chars().next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default()),
+        ),
+        Skin::Business => {
+            Some(tile.rounded_full().bg(p.tint_accent).child(svg().path(icons::PACKAGE).size(px(20.)).text_color(p.accent)))
+        }
+        _ => None,
+    }
+}
+
+/// Штрихкод у смены (Короб): полосы 2, 1 и 3 px через каждые 13 px, 80 × 32.
+fn barcode(ink: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let mut x = bounds.left();
+            while x < bounds.right() {
+                for (from, width) in [(0., 2.), (4., 1.), (8., 3.)] {
+                    let left = x + px(from);
+                    let width = px(width).min(bounds.right() - left);
+                    if width > px(0.) {
+                        window.paint_quad(gpui_kit::fill(
+                            Bounds::new(point(left, bounds.top()), size(width, bounds.size.height)),
+                            ink,
+                        ));
+                    }
+                }
+                x += px(13.);
+            }
+        },
+    )
+    .flex_none()
+    .w(px(80.))
+    .h(px(32.))
 }
 
 // ---------------------------------------------------------------------- скидка
@@ -1108,7 +1579,7 @@ pub struct PaymentForm {
 }
 
 impl PaymentForm {
-    fn new(due: i64, sale: WeakEntity<SaleView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(due: i64, way: Way, sale: WeakEntity<SaleView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let cash = cx.new(|cx| InputState::new(window, cx).placeholder(num::money(due)));
         let card = cx.new(|cx| InputState::new(window, cx));
         let changed = |_: &mut Self, _: Entity<InputState>, event: &InputEvent, cx: &mut Context<Self>| {
@@ -1117,7 +1588,7 @@ impl PaymentForm {
             }
         };
         let subs = vec![cx.subscribe(&cash, changed), cx.subscribe(&card, changed)];
-        Self { due, way: Way::Cash, cash, card, busy: false, sale, submit_focus: cx.focus_handle(), _subs: subs }
+        Self { due, way, cash, card, busy: false, sale, submit_focus: cx.focus_handle(), _subs: subs }
     }
 
     fn amounts(&self, cx: &App) -> Option<num::Amounts> {

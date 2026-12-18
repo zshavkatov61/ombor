@@ -466,7 +466,6 @@
   --color-accent: #9BC26A; --color-accent-ink: #11140D; --color-accent-2: #9BC26A; --color-focus: #9BC26A;
   --tint-accent: #2E3A1F;
   --dock-bg: #0B0D08; --dock-ink: #C9CFC0;
-  --tint-0: #3A3220; --tint-1: #1F3440; --tint-2: #3D2A22; --tint-3: #302A40; --tint-4: #26361D;
   --glass-base: #14170F;
   --glass-bg: radial-gradient(50% 60% at 100% 0%, rgb(242 119 79 / 0.08), transparent 70%), radial-gradient(55% 65% at 0% 100%, rgb(155 194 106 / 0.1), transparent 70%), linear-gradient(#14170F, #14170F);
   --glass-regular: rgb(31 36 26 / 0.6); --glass-thick: rgb(31 36 26 / 0.72); --glass-top-hover: rgb(50 58 42 / 0.8);
@@ -483,8 +482,16 @@
   --tint-0: rgb(246 210 150 / 0.45); --tint-1: rgb(170 215 240 / 0.45); --tint-2: rgb(240 190 165 / 0.45); --tint-3: rgb(215 200 245 / 0.5); --tint-4: rgb(190 228 170 / 0.45);
   --dot-0: #D9A441; --dot-1: #4B9CC4; --dot-2: #B5643C; --dot-3: #8A73C9; --dot-4: #5E8F3A;
 }
-:root[data-look="iceshowcase"][data-theme="dark"] {
-  --tint-0: rgb(246 210 150 / 0.16); --tint-1: rgb(130 190 240 / 0.18); --tint-2: rgb(240 160 130 / 0.16); --tint-3: rgb(180 160 245 / 0.18); --tint-4: rgb(160 220 140 / 0.16);
+/* Тёмная тема обеих витрин: светлые пастельные заливки на тёмном фоне мутнеют, поэтому плитки
+ * нейтральные, а цвет категории — полоска сверху, как точка у категорий. */
+:root:is([data-look="showcase"], [data-look="iceshowcase"])[data-theme="dark"] {
+  --dot-0: #F2B84B; --dot-1: #5AB0E6; --dot-2: #E9825A; --dot-3: #A48BF0; --dot-4: #7CC25A;
+}
+:root[data-look="showcase"][data-theme="dark"] { --tile-base: #20251B; }
+:root[data-look="iceshowcase"][data-theme="dark"] { --tile-base: rgb(255 255 255 / 0.06); }
+:root:is([data-look="showcase"], [data-look="iceshowcase"])[data-theme="dark"] .tile-card {
+  background: var(--tile-base);
+  box-shadow: inset 0 3px 0 var(--dot, transparent), inset 0 0 0 1px rgb(255 255 255 / 0.07), 0 8px 24px rgb(0 0 0 / 0.18);
 }
 :root[data-look="iceshowcase"] :is(.tile-card, .cat) { box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.5), 0 0 0 1px rgb(255 255 255 / 0.35), 0 8px 24px rgb(28 35 48 / 0.08); -webkit-backdrop-filter: blur(16px) saturate(170%); backdrop-filter: blur(16px) saturate(170%); }
 :root[data-look="iceshowcase"] .cat:not([aria-pressed=true]) { background: color-mix(in srgb, var(--color-surface) 60%, transparent); }
@@ -517,29 +524,30 @@
  * значок «Убрать», способ оплаты, штрихкод, заголовок над чеком), есть в разметке всегда и скрыты
  * в style.css; здесь оформление их показывает и раскладывает. */
 
-/* Все, кроме «Ombor»: − и + у количества, «Убрать» значком. */
-:root[data-look]:not([data-look="ombor"]) .stepper .step { display: inline-grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 1px solid var(--color-rule-2); border-radius: var(--radius-input); background: var(--color-surface); color: var(--color-ink); font: inherit; font-size: 1.15rem; line-height: 1; cursor: pointer; }
-:root[data-look]:not([data-look="ombor"]) .stepper .step:disabled { opacity: 0.4; cursor: not-allowed; }
-:root[data-look]:not([data-look="ombor"]) .stepper .step:hover:not(:disabled) { background: var(--color-paper-3); }
-:root[data-look]:not([data-look="ombor"]) #cart td input.qty { width: 58px; text-align: center; }
-:root[data-look]:not([data-look="ombor"]) .remove-label { display: none; }
-:root[data-look]:not([data-look="ombor"]) .remove-icon { display: inline-grid; }
-:root[data-look]:not([data-look="ombor"]) #cart .btn.small.remove { width: 40px; min-height: 40px; padding: 0; border-color: transparent; background: none; box-shadow: none; color: var(--color-muted); }
+/* Все, кроме «Ombor»: − и + у количества, «Убрать» значком. Общие правила раздела весят столько же,
+   сколько правила одного оформления ниже (:root и один атрибут), поэтому оформление их перекрывает. */
+:root:not([data-look="ombor"]) .stepper .step { display: inline-grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 1px solid var(--color-rule-2); border-radius: var(--radius-input); background: var(--color-surface); color: var(--color-ink); font: inherit; font-size: 1.15rem; line-height: 1; cursor: pointer; }
+:root:not([data-look="ombor"]) .stepper .step:disabled { opacity: 0.4; cursor: not-allowed; }
+:root:not([data-look="ombor"]) .stepper .step:hover:not(:disabled) { background: var(--color-paper-3); }
+:root:not([data-look="ombor"]) #cart td input.qty { width: 58px; text-align: center; }
+:root:not([data-look="ombor"]) .remove-label { display: none; }
+:root:not([data-look="ombor"]) .remove-icon { display: inline-grid; }
+:root:not([data-look="ombor"]) #cart .btn.small.remove { width: 40px; min-height: 40px; padding: 0; border-color: transparent; background: none; box-shadow: none; color: var(--color-muted); }
 
 /* Строки списком (все, кроме «Ombor» и «Бумаги», у которых таблица): без шапки таблицы,
    цена за единицу под названием, сумма справа. */
-:root[data-look]:not([data-look="ombor"]):not([data-look="paper"]) #cart :is(table, tbody) { display: block; }
-:root[data-look]:not([data-look="ombor"]):not([data-look="paper"]) #cart thead { display: none; }
-:root[data-look]:not([data-look="ombor"]):not([data-look="paper"]) #cart tr { display: flex; align-items: center; gap: var(--space-sm); min-height: 62px; padding: 6px 8px 6px 14px; border-bottom: 1px solid var(--row-rule, var(--color-rule)); }
-:root[data-look]:not([data-look="ombor"]):not([data-look="paper"]) #cart td { padding: 0; border: 0; }
-:root[data-look]:not([data-look="ombor"]):not([data-look="paper"]) #cart td:not(.tile-cell) { display: block; }
-:root[data-look]:not([data-look="ombor"]):not([data-look="paper"]) #cart td.price-cell { display: none; }
-:root[data-look]:not([data-look="ombor"]):not([data-look="paper"]) #cart .name-cell { flex: 1 1 auto; min-width: 0; }
-:root[data-look]:not([data-look="ombor"]):not([data-look="paper"]) #cart .line-name { display: block; font-size: 1.05rem; font-weight: 500; }
+:root:not([data-look="ombor"], [data-look="paper"]) #cart :is(table, tbody) { display: block; }
+:root:not([data-look="ombor"], [data-look="paper"]) #cart thead { display: none; }
+:root:not([data-look="ombor"], [data-look="paper"]) #cart tr { display: flex; align-items: center; gap: var(--space-sm); min-height: 62px; padding: 6px 8px 6px 14px; border-bottom: 1px solid var(--row-rule, var(--color-rule)); }
+:root:not([data-look="ombor"], [data-look="paper"]) #cart td { padding: 0; border: 0; }
+:root:not([data-look="ombor"], [data-look="paper"]) #cart td:not(.tile-cell) { display: block; }
+:root:not([data-look="ombor"], [data-look="paper"]) #cart td.price-cell { display: none; }
+:root:not([data-look="ombor"], [data-look="paper"]) #cart .name-cell { flex: 1 1 auto; min-width: 0; }
+:root:not([data-look="ombor"], [data-look="paper"]) #cart .line-name { display: block; font-size: 1.05rem; font-weight: 500; }
 
-:root[data-look]:not([data-look="ombor"]):not([data-look="paper"]) #cart td small.per { display: block; }
-:root[data-look]:not([data-look="ombor"]):not([data-look="paper"]) #cart .qty-cell .unit { display: none; }
-:root[data-look]:not([data-look="ombor"]):not([data-look="paper"]) #cart tr > td:nth-last-child(2) { width: 110px; font-size: 1.1rem; font-weight: 600; }
+:root:not([data-look="ombor"], [data-look="paper"]) #cart td small.per { display: block; }
+:root:not([data-look="ombor"], [data-look="paper"]) #cart .qty-cell .unit { display: none; }
+:root:not([data-look="ombor"], [data-look="paper"]) #cart tr > td:nth-last-child(2) { width: 110px; font-size: 1.1rem; font-weight: 600; }
 
 /* A · Бумага: название в шапке, таблица остаётся. */
 :root[data-look="paper"] .brand { display: block; font-size: 1.2rem; font-weight: 700; letter-spacing: -0.02em; }
