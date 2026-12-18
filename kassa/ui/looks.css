@@ -11,7 +11,8 @@
  *   box      Короб    (G, frontend-design): крафт-картон и белая наклейка в чёрной рамке, Golos Text и Unbounded;
  *   ice      Лёд      (H, liquid-glass-design): светлое стекло над пастельным фоном, капсулы;
  *   business Деловая  (I, по мотивам bito.uz): белые карточки, синий #084ED9, Manrope.
- * Тема (светлая или тёмная) у каждого своя (LOOKS в theme.js). «Стекло и анимации» работает у всех:
+ * У каждого две темы: родная (блоки ниже) и вторая (блоки с [data-theme] в конце файла); выбор «Тема»
+ * действует на любое оформление. «Стекло и анимации» работает у всех:
  * со стеклом панели — стекло над фоном оформления (--glass-bg), без него — плотные панели (--plain-*).
  * Селектор :root.glass[data-look] (0,3,0) сильнее .glass[data-theme] и .glass[data-glass="plain"]
  * из glass.css, а равные по силе .glass[data-glass="plain"][data-theme="dark"] идут раньше: побеждает
@@ -173,7 +174,7 @@
 :root.glass[data-look="box"] .till tbody td { border-bottom-style: dashed; }
 
 /* ---------- H · Лёд (Liquid Glass) ---------- */
-:root.glass[data-look="ice"] {
+:root.glass:is([data-look="ice"], [data-look="iceshowcase"]) {
   --color-paper: #EEF1F5; --color-paper-2: #F3F5F8; --color-paper-3: #E6EAF0; --color-surface: #FFFFFF;
   --color-ink: #1C2330; --color-ink-2: #3A4354; --color-muted: #4A5366;
   --color-rule: #DDE2EA; --color-rule-2: #C9D0DB;
@@ -189,7 +190,7 @@
   --plain-btn: #FFFFFF; --plain-btn-border: #DDE2EA; --plain-field: #FFFFFF; --plain-field-border: #C9D0DB;
   --plain-tab-on: #1C2330; --plain-tab-on-ink: #FFFFFF;
 }
-:root.glass[data-look="ice"] .finder input { border-radius: 999px; }
+:root.glass:is([data-look="ice"], [data-look="iceshowcase"]) .finder input { border-radius: 999px; }
 
 /* ---------- I · Деловая (по мотивам bito.uz) ---------- */
 :root.glass[data-look="business"] {
@@ -212,8 +213,430 @@
 /* Сумма к оплате на светло-голубой подложке. */
 :root.glass[data-look="business"] #totals .due { padding: var(--space-md); border-radius: 16px; background: #E5EEFF; color: #0B2A6B; }
 
+/* ================= Вторая тема каждого оформления =================
+ * Выше — родная тема оформления (в ней оно нарисовано на холсте). Ниже — вторая: тёмная у светлых,
+ * светлая у тёмных. Выбор «Тема» в настройках действует на любое оформление. Селектор с [data-theme]
+ * (0,4,0) сильнее родного блока. Тёмные варианты берут рамки, тени и прочее стекло из
+ * .glass[data-theme="dark"], светлые — из .glass; здесь только цвета самого оформления. */
+
+/* A · Бумага, тёмная: тёплый коричневый сумрак, та же коралловая оплата. */
+:root.glass[data-look="paper"][data-theme="dark"] {
+  --color-paper: #1A1614; --color-paper-2: #211C19; --color-paper-3: #2D2622; --color-surface: #241F1C;
+  --color-ink: #F3ECE7; --color-ink-2: #DCD2CB; --color-muted: #B3A59C;
+  --color-rule: #352D28; --color-rule-2: #4A3F38;
+  --color-accent: #EC8F7A; --color-accent-ink: #221A16; --color-accent-2: #F2A48F; --color-focus: #F2A48F;
+  --tint-accent: #3E2A24;
+  --glass-base: #1A1614;
+  --glass-bg: radial-gradient(50% 60% at 0% 0%, rgb(236 143 122 / 0.16), transparent 70%), radial-gradient(50% 60% at 100% 100%, rgb(200 160 110 / 0.12), transparent 70%), linear-gradient(160deg, #1D1816, #161210);
+  --glass-regular: rgb(36 31 28 / 0.6); --glass-thick: rgb(36 31 28 / 0.72); --glass-top-hover: rgb(60 52 47 / 0.78);
+  --btn-bg: rgb(50 43 39 / 0.92); --btn-hover: rgb(62 54 49 / 0.96); --btn-active: rgb(42 36 32 / 0.92);
+  --field-bg: rgb(18 15 13 / 0.55); --finder-bg: rgb(18 15 13 / 0.62); --choice-on: rgb(66 57 52 / 0.96);
+  --th-bg: #241F1C; --row-on: rgb(236 143 122 / 0.16); --row-flash: rgb(236 143 122 / 0.32); --hits-on: #3A2A24;
+  --dialog-solid: rgb(36 31 28 / 0.97); --ghost-fill: rgb(36 31 28 / 0.92); --place-icon-bg: rgb(255 255 255 / 0.07);
+  --plain-panel: #241F1C; --plain-ring: #352D28; --plain-shadow: 0 2px 10px rgb(0 0 0 / 0.35);
+  --plain-btn: #2D2622; --plain-btn-border: #4A3F38; --plain-field: #1A1614; --plain-field-border: #4A3F38;
+  --plain-tab-on: #F3ECE7; --plain-tab-on-ink: #1A1614;
+}
+
+/* B · Графит, светлая: нейтральный светло-серый без оттенка, янтарная оплата. */
+:root.glass[data-look="graphite"][data-theme="light"] {
+  --color-paper: #F4F4F2; --color-paper-2: #ECECE9; --color-paper-3: #E2E2DE; --color-surface: #FFFFFF;
+  --color-ink: #16181B; --color-ink-2: #2C2F34; --color-muted: #5F646B;
+  --color-rule: #E2E2DE; --color-rule-2: #CFCFCA;
+  --color-accent: #F4B64C; --color-accent-ink: #1A1408; --color-accent-2: #8F6210; --color-focus: #8F6210;
+  --tint-accent: #FBEBC8;
+  --glass-base: #F4F4F2;
+  --glass-bg: radial-gradient(50% 60% at 100% 0%, rgb(244 182 76 / 0.2), transparent 70%), radial-gradient(60% 70% at 0% 100%, rgb(90 110 140 / 0.14), transparent 70%), linear-gradient(160deg, #F6F6F4, #EEEEEB);
+  --glass-regular: rgb(255 255 255 / 0.62); --glass-thick: rgb(255 255 255 / 0.68); --glass-top-hover: rgb(255 255 255 / 0.8);
+  --btn-bg: rgb(255 255 255 / 0.92); --btn-hover: #FFFFFF; --btn-active: rgb(255 255 255 / 0.78);
+  --field-bg: rgb(255 255 255 / 0.94); --finder-bg: #FFFFFF; --choice-on: #FFFFFF;
+  --dialog-solid: rgb(255 255 255 / 0.96); --ghost-fill: rgb(255 255 255 / 0.9); --place-icon-bg: rgb(255 255 255 / 0.55);
+  --th-bg: #FBFBFA; --row-on: #FBEBC8; --row-flash: #F8DDA0; --hits-on: #FBEFD5;
+  --plain-panel: #FFFFFF; --plain-ring: #E2E2DE; --plain-shadow: 0 2px 10px rgb(0 0 0 / 0.06);
+  --plain-btn: #FFFFFF; --plain-btn-border: #CFCFCA; --plain-field: #FFFFFF; --plain-field-border: #CFCFCA;
+  --plain-tab-on: #16181B; --plain-tab-on-ink: #FFFFFF;
+}
+
+/* C · Сумерки, светлая: лавандовый день, индиго и коралл. */
+:root.glass[data-look="dusk"][data-theme="light"] {
+  --color-paper: #F4F2FA; --color-paper-2: #ECE9F5; --color-paper-3: #E2DEEF; --color-surface: #FFFFFF;
+  --color-ink: #1E1B33; --color-ink-2: #36325A; --color-muted: #5D587A;
+  --color-rule: #E2DEEF; --color-rule-2: #CFC9E3;
+  --color-accent: #F29483; --color-accent-ink: #1C1118; --color-accent-2: #4B47B8; --color-focus: #4B47B8;
+  --tint-accent: #FCE3DD;
+  --glass-base: #F4F2FA;
+  --glass-bg: radial-gradient(45% 55% at 0% 0%, rgb(110 108 220 / 0.28), transparent 70%), radial-gradient(45% 55% at 100% 100%, rgb(242 148 131 / 0.26), transparent 70%), linear-gradient(160deg, #F6F4FB, #F0EDF8);
+  --glass-regular: rgb(255 255 255 / 0.62); --glass-thick: rgb(255 255 255 / 0.68); --glass-top-hover: rgb(255 255 255 / 0.8);
+  --btn-bg: rgb(255 255 255 / 0.92); --btn-hover: #FFFFFF; --btn-active: rgb(255 255 255 / 0.78);
+  --field-bg: rgb(255 255 255 / 0.94); --finder-bg: #FFFFFF; --choice-on: #FFFFFF;
+  --dialog-solid: rgb(255 255 255 / 0.96); --ghost-fill: rgb(255 255 255 / 0.9); --place-icon-bg: rgb(255 255 255 / 0.55);
+  --th-bg: #FBFAFD; --row-on: #FCE6E0; --row-flash: #F9D3CA; --hits-on: #FCEAE5;
+  --plain-panel: #FFFFFF; --plain-ring: #E2DEEF; --plain-shadow: 0 2px 10px rgb(30 27 51 / 0.06);
+  --plain-btn: #FFFFFF; --plain-btn-border: #CFC9E3; --plain-field: #FFFFFF; --plain-field-border: #CFC9E3;
+  --plain-tab-on: #1E1B33; --plain-tab-on-ink: #FFFFFF;
+}
+
+/* D · Полночь, светлая: та же плоская сетка, светлый сланец и зелёная оплата. */
+:root.glass[data-look="midnight"][data-theme="light"] {
+  --color-paper: #F8FAFC; --color-paper-2: #F1F5F9; --color-paper-3: #E2E8F0; --color-surface: #FFFFFF;
+  --color-ink: #0F172A; --color-ink-2: #334155; --color-muted: #475569;
+  --color-rule: #E2E8F0; --color-rule-2: #CBD5E1;
+  --color-accent: #10B981; --color-accent-ink: #000000; --color-accent-2: #047857; --color-focus: #0F172A;
+  --tint-accent: #D1FAE5; --tint-success: #D1FAE5; --tint-warn: #FEF3C7; --tint-error: #FEE2E2;
+  --glass-base: #F8FAFC;
+  --glass-bg: radial-gradient(50% 60% at 100% 0%, rgb(16 185 129 / 0.12), transparent 70%), radial-gradient(55% 65% at 0% 100%, rgb(59 130 246 / 0.12), transparent 70%), linear-gradient(#F8FAFC, #F8FAFC);
+  --glass-regular: rgb(255 255 255 / 0.62); --glass-thick: rgb(255 255 255 / 0.68); --glass-top-hover: rgb(255 255 255 / 0.8);
+  --btn-bg: rgb(255 255 255 / 0.92); --btn-hover: #FFFFFF; --btn-active: rgb(255 255 255 / 0.78);
+  --field-bg: rgb(255 255 255 / 0.94); --finder-bg: #FFFFFF; --choice-on: #FFFFFF;
+  --dialog-solid: rgb(255 255 255 / 0.96); --ghost-fill: rgb(255 255 255 / 0.9); --place-icon-bg: rgb(255 255 255 / 0.55);
+  --place-icon-bg: #F1F5F9;
+  --th-bg: #FFFFFF; --row-on: #D1FAE5; --row-flash: #A7F3D0; --hits-on: #ECFDF5;
+  --plain-panel: #FFFFFF; --plain-ring: #E2E8F0; --plain-shadow: 0 0 0 0 transparent;
+  --plain-btn: #F1F5F9; --plain-btn-border: #F1F5F9; --plain-field: #F1F5F9; --plain-field-border: #CBD5E1;
+  --plain-tab-on: #0F172A; --plain-tab-on-ink: #FFFFFF;
+}
+
+/* E · Мята, тёмная: глубокая зелень, янтарная оплата. */
+:root.glass[data-look="mint"][data-theme="dark"] {
+  --color-paper: #0B1A16; --color-paper-2: #0F221D; --color-paper-3: #183129; --color-surface: #12271F;
+  --color-ink: #E8F5EF; --color-ink-2: #C9E2D8; --color-muted: #9DB9AE;
+  --color-rule: #1D3A31; --color-rule-2: #2A5044;
+  --color-accent: #F59E0B; --color-accent-ink: #000000; --color-accent-2: #34D399; --color-focus: #34D399;
+  --tint-accent: #3A2A0B; --tint-success: #0F3B2A;
+  --glass-base: #0B1A16;
+  --glass-bg: radial-gradient(50% 60% at 0% 0%, rgb(16 185 129 / 0.2), transparent 70%), radial-gradient(45% 55% at 100% 100%, rgb(245 158 11 / 0.12), transparent 70%), linear-gradient(160deg, #0D1F1A, #091512);
+  --glass-regular: rgb(18 39 31 / 0.6); --glass-thick: rgb(18 39 31 / 0.72); --glass-top-hover: rgb(36 68 56 / 0.8);
+  --btn-bg: rgb(28 55 45 / 0.92); --btn-hover: rgb(36 68 56 / 0.96); --btn-active: rgb(22 45 37 / 0.92);
+  --field-bg: rgb(5 15 12 / 0.55); --finder-bg: rgb(5 15 12 / 0.62); --choice-on: rgb(40 75 62 / 0.96);
+  --th-bg: #12271F; --row-on: rgb(245 158 11 / 0.14); --row-flash: rgb(245 158 11 / 0.3); --hits-on: #1E3A2F;
+  --dialog-solid: rgb(18 39 31 / 0.97); --ghost-fill: rgb(18 39 31 / 0.92); --place-icon-bg: rgb(255 255 255 / 0.07);
+  --primary-shadow: 0 10px 24px rgb(245 158 11 / 0.22);
+  --plain-panel: #12271F; --plain-ring: #1D3A31; --plain-shadow: 0 2px 12px rgb(0 0 0 / 0.35);
+  --plain-btn: #183129; --plain-btn-border: #2A5044; --plain-field: #0B1A16; --plain-field-border: #2A5044;
+  --plain-tab-on: #D1FAE5; --plain-tab-on-ink: #065F46;
+}
+
+/* F · Риштан, тёмная: ночной кобальт, бирюза оплаты; кобальтовая панель итога остаётся. */
+:root.glass[data-look="rishtan"][data-theme="dark"] {
+  --color-paper: #0B1530; --color-paper-2: #0F1C3D; --color-paper-3: #1A2A52; --color-surface: #12204A;
+  --color-ink: #EEF3FB; --color-ink-2: #D3DCEE; --color-muted: #A7B6D3;
+  --color-rule: #1F3060; --color-rule-2: #2E4580;
+  --color-accent: #49C6C0; --color-accent-ink: #0E2240; --color-accent-2: #8FB0F5; --color-focus: #49C6C0;
+  --tint-accent: #123B44;
+  --glass-base: #0B1530;
+  --glass-bg: radial-gradient(45% 55% at 100% 0%, rgb(73 198 192 / 0.18), transparent 70%), radial-gradient(50% 60% at 0% 100%, rgb(27 63 143 / 0.5), transparent 70%), linear-gradient(160deg, #0D1936, #09122A);
+  --glass-regular: rgb(18 32 74 / 0.6); --glass-thick: rgb(18 32 74 / 0.72); --glass-top-hover: rgb(36 56 110 / 0.8);
+  --btn-bg: rgb(30 46 92 / 0.92); --btn-hover: rgb(40 58 110 / 0.96); --btn-active: rgb(24 38 78 / 0.92);
+  --field-bg: rgb(6 12 30 / 0.55); --finder-bg: rgb(6 12 30 / 0.62); --choice-on: rgb(46 69 128 / 0.96);
+  --th-bg: #12204A; --row-on: rgb(73 198 192 / 0.16); --row-flash: rgb(73 198 192 / 0.32); --hits-on: #163A55;
+  --dialog-solid: rgb(18 32 74 / 0.97); --ghost-fill: rgb(18 32 74 / 0.92); --place-icon-bg: rgb(255 255 255 / 0.07);
+  --plain-panel: #12204A; --plain-ring: #1F3060; --plain-shadow: 0 2px 12px rgb(0 0 0 / 0.35);
+  --plain-btn: #1A2A52; --plain-btn-border: #2E4580; --plain-field: #0B1530; --plain-field-border: #2E4580;
+  --plain-tab-on: #49C6C0; --plain-tab-on-ink: #0E2240;
+}
+
+/* G · Короб, тёмная: тёмный картон, наклейки тёмные в светлой рамке, оплата светлая. */
+:root.glass[data-look="box"][data-theme="dark"] {
+  --color-paper: #1F1913; --color-paper-2: #2A2219; --color-paper-3: #3A2F23; --color-surface: #1F1913;
+  --color-ink: #F4EAD9; --color-ink-2: #E0D2BC; --color-muted: #BFAE95;
+  --color-rule: #3A2F23; --color-rule-2: #F4EAD9;
+  --color-accent: #F4EAD9; --color-accent-ink: #1F1913; --color-accent-2: #F28B6C; --color-focus: #F4EAD9;
+  --tint-accent: #3A2F23;
+  --glass-base: #2A2118;
+  --glass-bg: repeating-linear-gradient(90deg, rgb(0 0 0 / 0.16) 0 2px, transparent 2px 10px), linear-gradient(#2A2118, #2A2118);
+  --glass-regular: rgb(31 25 19 / 0.62); --glass-thick: rgb(31 25 19 / 0.74); --glass-top-hover: rgb(58 47 35 / 0.8);
+  --btn-bg: rgb(42 34 25 / 0.92); --btn-hover: rgb(58 47 35 / 0.96); --btn-active: rgb(35 28 20 / 0.92);
+  --field-bg: rgb(20 16 12 / 0.6); --finder-bg: rgb(20 16 12 / 0.66); --choice-on: rgb(66 54 40 / 0.96);
+  --th-bg: #1F1913; --row-on: rgb(244 234 217 / 0.1); --row-flash: rgb(244 234 217 / 0.2); --hits-on: #3A2F23;
+  --dialog-solid: rgb(31 25 19 / 0.97); --ghost-fill: rgb(31 25 19 / 0.92); --place-icon-bg: rgb(255 255 255 / 0.07);
+  --primary-shadow: 0 0 0 1px #F4EAD9;
+  --plain-panel: #1F1913; --plain-ring: #F4EAD9; --plain-shadow: 0 0 0 1px #F4EAD9, 4px 4px 0 rgb(0 0 0 / 0.35);
+  --plain-btn: #2A2219; --plain-btn-border: #F4EAD9; --plain-field: #2A2219; --plain-field-border: #F4EAD9;
+  --plain-tab-on: #F4EAD9; --plain-tab-on-ink: #1F1913;
+}
+
+/* H · Лёд, тёмная: ночное стекло над приглушёнными пятнами, коралловая капсула оплаты. */
+:root.glass:is([data-look="ice"], [data-look="iceshowcase"])[data-theme="dark"] {
+  --color-paper: #0E1320; --color-paper-2: #141A2A; --color-paper-3: #1F2740; --color-surface: #182033;
+  --color-ink: #EEF2F8; --color-ink-2: #D2D9E6; --color-muted: #A3AEC2;
+  --color-rule: #232C42; --color-rule-2: #33405E;
+  --color-accent: #FF9476; --color-accent-ink: #1C1210; --color-accent-2: #7FA6FF; --color-focus: #7FA6FF;
+  --tint-accent: #3B2622;
+  --glass-base: #0E1320;
+  --glass-bg: radial-gradient(40% 45% at 85% 25%, rgb(255 148 118 / 0.22), transparent 70%), radial-gradient(45% 40% at 40% 105%, rgb(90 130 230 / 0.3), transparent 70%), radial-gradient(40% 40% at 0% 0%, rgb(80 180 150 / 0.2), transparent 70%), linear-gradient(#0E1320, #0E1320);
+  --glass-regular: rgb(24 32 51 / 0.5); --glass-thick: rgb(24 32 51 / 0.46); --glass-top-hover: rgb(45 56 84 / 0.75);
+  --btn-bg: rgb(40 50 75 / 0.85); --btn-hover: rgb(52 64 94 / 0.92); --btn-active: rgb(32 40 62 / 0.88);
+  --field-bg: rgb(10 14 24 / 0.5); --finder-bg: rgb(10 14 24 / 0.58); --choice-on: rgb(60 72 100 / 0.92);
+  --th-bg: #182033; --row-on: rgb(255 148 118 / 0.16); --row-flash: rgb(255 148 118 / 0.32); --hits-on: #3A2A2C;
+  --dialog-solid: rgb(24 32 51 / 0.97); --ghost-fill: rgb(24 32 51 / 0.92); --place-icon-bg: rgb(255 255 255 / 0.07);
+  --primary-shadow: inset 0 1px 0 rgb(255 255 255 / 0.5), 0 12px 30px rgb(255 120 90 / 0.3);
+  --plain-panel: #182033; --plain-ring: #232C42; --plain-shadow: 0 8px 30px rgb(0 0 0 / 0.35);
+  --plain-btn: #1F2740; --plain-btn-border: #33405E; --plain-field: #0E1320; --plain-field-border: #33405E;
+  --plain-tab-on: #EEF2F8; --plain-tab-on-ink: #0E1320;
+}
+
+/* I · Деловая, тёмная: ночной синий, белые цифры, синяя оплата. */
+:root.glass[data-look="business"][data-theme="dark"] {
+  --color-paper: #0B1220; --color-paper-2: #0F172A; --color-paper-3: #1E293B; --color-surface: #111827;
+  --color-ink: #F3F4F6; --color-ink-2: #E5E7EB; --color-muted: #9CA3AF;
+  --color-rule: #1F2937; --color-rule-2: #374151;
+  --color-accent: #2563EB; --color-accent-ink: #FFFFFF; --color-accent-2: #60A5FA; --color-focus: #60A5FA;
+  --tint-accent: #172554;
+  --glass-base: #0B1220;
+  --glass-bg: radial-gradient(50% 60% at 100% 0%, rgb(37 99 235 / 0.22), transparent 70%), radial-gradient(50% 60% at 0% 100%, rgb(91 46 232 / 0.15), transparent 70%), linear-gradient(#0B1220, #0B1220);
+  --glass-regular: rgb(17 24 39 / 0.6); --glass-thick: rgb(17 24 39 / 0.72); --glass-top-hover: rgb(31 41 55 / 0.8);
+  --btn-bg: rgb(31 41 55 / 0.92); --btn-hover: #374151; --btn-active: #1F2937;
+  --field-bg: rgb(3 7 18 / 0.55); --finder-bg: rgb(3 7 18 / 0.62); --choice-on: #374151;
+  --th-bg: #111827; --row-on: rgb(37 99 235 / 0.18); --row-flash: rgb(37 99 235 / 0.35); --hits-on: #1E2A4A;
+  --dialog-solid: rgb(17 24 39 / 0.97); --ghost-fill: rgb(17 24 39 / 0.92); --place-icon-bg: rgb(255 255 255 / 0.07);
+  --primary-shadow: 0 10px 24px rgb(37 99 235 / 0.3);
+  --plain-panel: #111827; --plain-ring: #1F2937; --plain-shadow: 0 6px 24px rgb(0 0 0 / 0.35);
+  --plain-btn: #1F2937; --plain-btn-border: #374151; --plain-field: #0B1220; --plain-field-border: #374151;
+  --plain-tab-on: #1F2937; --plain-tab-on-ink: #F3F4F6;
+}
+:root.glass[data-look="business"][data-theme="dark"] #totals .due { background: #172554; color: #DBEAFE; }
+
+/* ================= J · Лента, K · Витрина, L · Ледяная витрина =================
+ * Свой экран продажи (app.js, saleLayout): «Лента» — чек лентой, карточка товара и цифры, меню
+ * колонкой слева; «Витрина» и «Ледяная витрина» — плитки по категориям, меню-«док» снизу.
+ * «Ледяная витрина» берёт цвета «Льда» (блоки ice выше); плитки у неё стеклянные. */
+
+/* J · Лента: серо-зелёный фон, тёмная бирюза, шафран оплаты; лента чека — белая бумага. */
+:root.glass[data-look="tape"] {
+  --color-paper: #E8EDEB; --color-paper-2: #DFE6E3; --color-paper-3: #D3DCD9; --color-surface: #FFFFFF;
+  --color-ink: #10201F; --color-ink-2: #24403D; --color-muted: #4E5F5D;
+  --color-rule: #D6DFDC; --color-rule-2: #B9C9C5;
+  --color-accent: #F5A524; --color-accent-ink: #10201F; --color-accent-2: #0D4D4A; --color-focus: #0D4D4A;
+  --tint-accent: #FFF1D6;
+  --radius-panel: 24px; --radius-input: 14px;
+  --rail-bg: #0D4D4A; --rail-ink: #CFE3DF; --rail-on: #FFFFFF; --rail-on-bg: rgb(255 255 255 / 0.14);
+  --tape-bg: #FFFFFF; --tape-ink: #1B1F1E; --tape-muted: #4E5A57; --tape-rule: #BFCBC7; --tape-on: #FFF1D6;
+  --glass-base: #E8EDEB;
+  --glass-bg: radial-gradient(50% 60% at 100% 0%, rgb(245 165 36 / 0.14), transparent 70%), radial-gradient(55% 65% at 0% 100%, rgb(13 77 74 / 0.12), transparent 70%), linear-gradient(160deg, #EBF0EE, #E4EAE7);
+  --row-on: #FFF1D6; --row-flash: #FDE3AE; --hits-on: #FFF1D6;
+  --primary-shadow: 0 10px 24px rgb(245 165 36 / 0.3);
+  --plain-panel: #FFFFFF; --plain-ring: #D6DFDC; --plain-shadow: 0 2px 10px rgb(16 32 31 / 0.06);
+  --plain-btn: #FFFFFF; --plain-btn-border: #B9C9C5; --plain-field: #FFFFFF; --plain-field-border: #B9C9C5;
+  --plain-tab-on: #FFFFFF; --plain-tab-on-ink: #0D4D4A;
+}
+:root.glass[data-look="tape"][data-theme="dark"] {
+  --color-paper: #0B1615; --color-paper-2: #0F1E1C; --color-paper-3: #183230; --color-surface: #122624;
+  --color-ink: #E7F1EE; --color-ink-2: #C9DDD8; --color-muted: #9CB5B0;
+  --color-rule: #1E3A37; --color-rule-2: #2C524E;
+  --color-accent: #F5A524; --color-accent-ink: #10201F; --color-accent-2: #14706B; --color-focus: #5FC9BF;
+  --tint-accent: #3A2C0E;
+  --rail-bg: #061110; --rail-ink: #9CB5B0; --rail-on: #FFFFFF; --rail-on-bg: rgb(255 255 255 / 0.1);
+  --tape-bg: #EDE9E0; --tape-on: #F7E2B3;
+  --glass-base: #0B1615;
+  --glass-bg: radial-gradient(50% 60% at 100% 0%, rgb(245 165 36 / 0.1), transparent 70%), radial-gradient(55% 65% at 0% 100%, rgb(20 112 107 / 0.25), transparent 70%), linear-gradient(160deg, #0D1A19, #091312);
+  --glass-regular: rgb(18 38 36 / 0.6); --glass-thick: rgb(18 38 36 / 0.72); --glass-top-hover: rgb(30 60 57 / 0.8);
+  --btn-bg: rgb(28 56 53 / 0.92); --btn-hover: rgb(36 70 66 / 0.96); --btn-active: rgb(22 46 43 / 0.92);
+  --field-bg: rgb(5 12 11 / 0.55); --finder-bg: rgb(5 12 11 / 0.62); --choice-on: rgb(40 78 74 / 0.96);
+  --th-bg: #122624; --row-on: rgb(245 165 36 / 0.14); --row-flash: rgb(245 165 36 / 0.3); --hits-on: #1E3A37;
+  --dialog-solid: rgb(18 38 36 / 0.97); --ghost-fill: rgb(18 38 36 / 0.92); --place-icon-bg: rgb(255 255 255 / 0.07);
+  --plain-panel: #122624; --plain-ring: #1E3A37; --plain-shadow: 0 2px 12px rgb(0 0 0 / 0.35);
+  --plain-btn: #183230; --plain-btn-border: #2C524E; --plain-field: #0B1615; --plain-field-border: #2C524E;
+  --plain-tab-on: #E7F1EE; --plain-tab-on-ink: #0B1615;
+}
+
+/* K · Витрина: оливково-серый фон, пастельные плитки по категориям, оливковая оплата, тёмный док. */
+:root.glass[data-look="showcase"] {
+  --font-body: "Golos Text", "Onest", ui-sans-serif, system-ui, sans-serif; --font-display: var(--font-body);
+  --color-paper: #F1F3ED; --color-paper-2: #E8ECE2; --color-paper-3: #DDE3D4; --color-surface: #FFFFFF;
+  --color-ink: #1E2219; --color-ink-2: #343A2D; --color-muted: #555C50;
+  --color-rule: #E3E7DC; --color-rule-2: #C9CFC0;
+  --color-accent: #3D5A1E; --color-accent-ink: #FFFFFF; --color-accent-2: #3D5A1E; --color-focus: #3D5A1E;
+  --tint-accent: #E6EFD9;
+  --radius-panel: 24px; --radius-input: 14px;
+  --dock-bg: #1E2219; --dock-ink: #E7EBE0; --dock-on: #F2774F; --dock-on-ink: #1E2219;
+  --tint-0: #F6E3C2; --tint-1: #D3EAF4; --tint-2: #F3DCCF; --tint-3: #ECE6F6; --tint-4: #DCEBD0;
+  --dot-0: #D9A441; --dot-1: #4B9CC4; --dot-2: #B5643C; --dot-3: #8A73C9; --dot-4: #5E8F3A;
+  --glass-base: #F1F3ED;
+  --glass-bg: radial-gradient(50% 60% at 100% 0%, rgb(242 119 79 / 0.1), transparent 70%), radial-gradient(55% 65% at 0% 100%, rgb(61 90 30 / 0.1), transparent 70%), linear-gradient(#F1F3ED, #F1F3ED);
+  --row-on: #FFF0E9; --row-flash: #FBD5C6; --hits-on: #E6EFD9;
+  --primary-shadow: 0 10px 24px rgb(30 34 25 / 0.22);
+  --plain-panel: #FFFFFF; --plain-ring: #E3E7DC; --plain-shadow: 0 2px 10px rgb(30 34 25 / 0.05);
+  --plain-btn: #F1F3ED; --plain-btn-border: #E3E7DC; --plain-field: #FFFFFF; --plain-field-border: #C9CFC0;
+  --plain-tab-on: #F2774F; --plain-tab-on-ink: #1E2219;
+}
+:root.glass[data-look="showcase"][data-theme="dark"] {
+  --color-paper: #14170F; --color-paper-2: #1A1E14; --color-paper-3: #262B1E; --color-surface: #1F241A;
+  --color-ink: #EEF0EA; --color-ink-2: #D6DBCC; --color-muted: #A9B09F;
+  --color-rule: #2C3324; --color-rule-2: #3D4632;
+  --color-accent: #9BC26A; --color-accent-ink: #11140D; --color-accent-2: #9BC26A; --color-focus: #9BC26A;
+  --tint-accent: #2E3A1F;
+  --dock-bg: #0B0D08; --dock-ink: #C9CFC0;
+  --tint-0: #3A3220; --tint-1: #1F3440; --tint-2: #3D2A22; --tint-3: #302A40; --tint-4: #26361D;
+  --glass-base: #14170F;
+  --glass-bg: radial-gradient(50% 60% at 100% 0%, rgb(242 119 79 / 0.08), transparent 70%), radial-gradient(55% 65% at 0% 100%, rgb(155 194 106 / 0.1), transparent 70%), linear-gradient(#14170F, #14170F);
+  --glass-regular: rgb(31 36 26 / 0.6); --glass-thick: rgb(31 36 26 / 0.72); --glass-top-hover: rgb(50 58 42 / 0.8);
+  --btn-bg: rgb(44 51 36 / 0.92); --btn-hover: rgb(56 64 46 / 0.96); --btn-active: rgb(36 42 30 / 0.92);
+  --field-bg: rgb(10 12 8 / 0.55); --finder-bg: rgb(10 12 8 / 0.62); --choice-on: rgb(61 70 50 / 0.96);
+  --th-bg: #1F241A; --row-on: rgb(242 119 79 / 0.16); --row-flash: rgb(242 119 79 / 0.3); --hits-on: #2E3A1F;
+  --dialog-solid: rgb(31 36 26 / 0.97); --ghost-fill: rgb(31 36 26 / 0.92); --place-icon-bg: rgb(255 255 255 / 0.07);
+  --plain-panel: #1F241A; --plain-ring: #2C3324; --plain-shadow: 0 2px 12px rgb(0 0 0 / 0.35);
+  --plain-btn: #262B1E; --plain-btn-border: #3D4632; --plain-field: #14170F; --plain-field-border: #3D4632;
+}
+
+/* L · Ледяная витрина: плитки — стекло, подкрашенное цветом категории. */
+:root[data-look="iceshowcase"] {
+  --tint-0: rgb(246 210 150 / 0.45); --tint-1: rgb(170 215 240 / 0.45); --tint-2: rgb(240 190 165 / 0.45); --tint-3: rgb(215 200 245 / 0.5); --tint-4: rgb(190 228 170 / 0.45);
+  --dot-0: #D9A441; --dot-1: #4B9CC4; --dot-2: #B5643C; --dot-3: #8A73C9; --dot-4: #5E8F3A;
+}
+:root[data-look="iceshowcase"][data-theme="dark"] {
+  --tint-0: rgb(246 210 150 / 0.16); --tint-1: rgb(130 190 240 / 0.18); --tint-2: rgb(240 160 130 / 0.16); --tint-3: rgb(180 160 245 / 0.18); --tint-4: rgb(160 220 140 / 0.16);
+}
+:root[data-look="iceshowcase"] :is(.tile-card, .cat) { box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.5), 0 0 0 1px rgb(255 255 255 / 0.35), 0 8px 24px rgb(28 35 48 / 0.08); -webkit-backdrop-filter: blur(16px) saturate(170%); backdrop-filter: blur(16px) saturate(170%); }
+:root[data-look="iceshowcase"] .cat:not([aria-pressed=true]) { background: color-mix(in srgb, var(--color-surface) 60%, transparent); }
+:root[data-look="iceshowcase"][data-glass="plain"] :is(.tile-card, .cat) { -webkit-backdrop-filter: none; backdrop-filter: none; }
+
+/* Меню-«док» внизу по центру у обеих витрин; шапка сверху — место, кассир, связь. */
+:root:is([data-look="showcase"], [data-look="iceshowcase"]) body:has(> .top:not([hidden])) { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; }
+:root:is([data-look="showcase"], [data-look="iceshowcase"]) body:has(> .top:not([hidden])) > .top { display: contents; }
+:root:is([data-look="showcase"], [data-look="iceshowcase"]) .brand { display: block; grid-row: 1; grid-column: 1; align-self: center; padding: 12px 0 0 20px; font-size: 1.35rem; font-weight: 800; letter-spacing: -0.02em; }
+:root:is([data-look="showcase"], [data-look="iceshowcase"]) body:has(> .top:not([hidden])) .top-right { display: flex; grid-row: 1; grid-column: 2; align-items: center; justify-content: flex-end; gap: var(--space-sm); padding: 12px 16px 0; }
+:root:is([data-look="showcase"], [data-look="iceshowcase"]) body:has(> .top:not([hidden])) > main { grid-row: 2; grid-column: 1 / -1; }
+:root:is([data-look="showcase"], [data-look="iceshowcase"]) .tabbar { grid-row: 3; grid-column: 1 / -1; justify-self: center; margin: 2px 16px 14px; }
+:root:is([data-look="showcase"], [data-look="iceshowcase"]) .top nav button { display: inline-flex; align-items: center; gap: 8px; min-height: 46px; }
+:root:is([data-look="showcase"], [data-look="iceshowcase"]) .top nav button .tab-icon { display: inline-grid; }
+:root[data-look="showcase"] .tabbar { padding: 6px; border-radius: 22px; background: var(--dock-bg); box-shadow: 0 10px 30px rgb(30 34 25 / 0.25); }
+:root[data-look="showcase"] :is(.tab-glass, .tab-knob, .tab-lens) { display: none !important; }
+:root[data-look="showcase"] .top nav button { border-radius: 16px; color: var(--dock-ink); }
+:root[data-look="showcase"] .top nav button:hover { background: rgb(255 255 255 / 0.08); }
+:root[data-look="showcase"] .top nav button[aria-current] { background: var(--dock-on); color: var(--dock-on-ink); font-weight: 700; }
+
 /* Программная отрисовка (стекло без размытия): заливки почти плотные, цвета панелей оформления. */
 :root.glass[data-glass="lite"][data-look]:not([data-look="ombor"]) {
   --glass-regular: color-mix(in srgb, var(--plain-panel) 84%, transparent);
   --glass-thick: color-mix(in srgb, var(--plain-panel) 90%, transparent);
 }
+
+/* ================= Раскладка оформлений, как на холсте =================
+ * Не только цвета: у каждого оформления своя шапка, строки чека и правая панель. Части, которых
+ * нет в обычном «Ombor» (название в шапке, значки вкладок, плитка товара, цена за единицу, − и +,
+ * значок «Убрать», способ оплаты, штрихкод, заголовок над чеком), есть в разметке всегда и скрыты
+ * в style.css; здесь оформление их показывает и раскладывает. */
+
+/* Все, кроме «Ombor»: − и + у количества, «Убрать» значком. */
+:root[data-look]:not([data-look="ombor"]) .stepper .step { display: inline-grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 1px solid var(--color-rule-2); border-radius: var(--radius-input); background: var(--color-surface); color: var(--color-ink); font: inherit; font-size: 1.15rem; line-height: 1; cursor: pointer; }
+:root[data-look]:not([data-look="ombor"]) .stepper .step:disabled { opacity: 0.4; cursor: not-allowed; }
+:root[data-look]:not([data-look="ombor"]) .stepper .step:hover:not(:disabled) { background: var(--color-paper-3); }
+:root[data-look]:not([data-look="ombor"]) #cart td input.qty { width: 58px; text-align: center; }
+:root[data-look]:not([data-look="ombor"]) .remove-label { display: none; }
+:root[data-look]:not([data-look="ombor"]) .remove-icon { display: inline-grid; }
+:root[data-look]:not([data-look="ombor"]) #cart .btn.small.remove { width: 40px; min-height: 40px; padding: 0; border-color: transparent; background: none; box-shadow: none; color: var(--color-muted); }
+
+/* Строки списком (все, кроме «Ombor» и «Бумаги», у которых таблица): без шапки таблицы,
+   цена за единицу под названием, сумма справа. */
+:root[data-look]:not([data-look="ombor"]):not([data-look="paper"]) #cart :is(table, tbody) { display: block; }
+:root[data-look]:not([data-look="ombor"]):not([data-look="paper"]) #cart thead { display: none; }
+:root[data-look]:not([data-look="ombor"]):not([data-look="paper"]) #cart tr { display: flex; align-items: center; gap: var(--space-sm); min-height: 62px; padding: 6px 8px 6px 14px; border-bottom: 1px solid var(--row-rule, var(--color-rule)); }
+:root[data-look]:not([data-look="ombor"]):not([data-look="paper"]) #cart td { padding: 0; border: 0; }
+:root[data-look]:not([data-look="ombor"]):not([data-look="paper"]) #cart td:not(.tile-cell) { display: block; }
+:root[data-look]:not([data-look="ombor"]):not([data-look="paper"]) #cart td.price-cell { display: none; }
+:root[data-look]:not([data-look="ombor"]):not([data-look="paper"]) #cart .name-cell { flex: 1 1 auto; min-width: 0; }
+:root[data-look]:not([data-look="ombor"]):not([data-look="paper"]) #cart .line-name { display: block; font-size: 1.05rem; font-weight: 500; }
+
+:root[data-look]:not([data-look="ombor"]):not([data-look="paper"]) #cart td small.per { display: block; }
+:root[data-look]:not([data-look="ombor"]):not([data-look="paper"]) #cart .qty-cell .unit { display: none; }
+:root[data-look]:not([data-look="ombor"]):not([data-look="paper"]) #cart tr > td:nth-last-child(2) { width: 110px; font-size: 1.1rem; font-weight: 600; }
+
+/* A · Бумага: название в шапке, таблица остаётся. */
+:root[data-look="paper"] .brand { display: block; font-size: 1.2rem; font-weight: 700; letter-spacing: -0.02em; }
+
+/* B · Графит: меню колонкой слева со значками, строки чека карточками, крупные круглые − и +. */
+:root[data-look="graphite"] { --rail-bg: #0C0D0F; }
+:root[data-look="graphite"][data-theme="light"] { --rail-bg: #E7E7E4; }
+:root:is([data-look="graphite"], [data-look="tape"]) body:has(> .top:not([hidden])) { display: grid; grid-template-columns: 92px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+:root:is([data-look="graphite"], [data-look="tape"]) body:has(> .top:not([hidden])) > .top { display: contents; }
+:root:is([data-look="graphite"], [data-look="tape"]) .brand { color: var(--rail-on, inherit); display: grid; grid-column: 1; grid-row: 1; place-items: center; align-self: stretch; padding: 14px 4px; background: var(--rail-bg); font-size: 1.05rem; font-weight: 700; letter-spacing: -0.02em; }
+:root:is([data-look="graphite"], [data-look="tape"]) .tabbar { grid-column: 1; grid-row: 2; display: flex; flex-direction: column; padding: 8px; border-radius: 0; background: var(--rail-bg); box-shadow: none; }
+:root:is([data-look="graphite"], [data-look="tape"]) :is(.tab-glass, .tab-knob, .tab-lens) { display: none !important; }
+:root:is([data-look="graphite"], [data-look="tape"]) .top nav { flex-direction: column; gap: 4px; }
+:root:is([data-look="graphite"], [data-look="tape"]) .top nav button { display: grid; justify-items: center; gap: 6px; min-height: 0; padding: 10px 2px; border-radius: 14px; color: var(--rail-ink, var(--color-ink-2)); font-size: 0.75rem; text-align: center; white-space: normal; }
+:root:is([data-look="graphite"], [data-look="tape"]) .top nav button[aria-current] { background: var(--rail-on-bg, var(--color-paper-3)); color: var(--rail-on, var(--color-accent)); font-weight: 600; }
+:root:is([data-look="graphite"], [data-look="tape"]) .top nav button .tab-icon { display: block; }
+:root:is([data-look="graphite"], [data-look="tape"]) .tab-icon svg { width: 24px; height: 24px; }
+:root:is([data-look="graphite"], [data-look="tape"]) body:has(> .top:not([hidden])) .top-right { display: flex; grid-column: 2; grid-row: 1; align-items: center; gap: var(--space-md); padding: 12px 16px; }
+:root:is([data-look="graphite"], [data-look="tape"]) body:has(> .top:not([hidden])) > main { grid-column: 2; grid-row: 2; }
+:root[data-look="graphite"] #cart tr { margin-bottom: 8px; border: 0; border-radius: 14px; background: var(--color-surface); }
+:root[data-look="graphite"] #cart tr.last { background: var(--color-paper-3); }
+:root[data-look="graphite"] .stepper .step { width: 40px; height: 40px; border: 0; border-radius: 50%; background: var(--color-paper-3); font-size: 1.25rem; }
+
+/* C · Сумерки: строки с тонкими линиями, − и + в капсуле, «Убрать» в кружке. */
+:root[data-look="dusk"] .stepper { padding: 3px; border-radius: 999px; background: color-mix(in srgb, var(--color-ink) 7%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-ink) 10%, transparent); }
+:root[data-look="dusk"] .stepper .step { width: 34px; height: 34px; border: 0; border-radius: 50%; background: none; }
+:root[data-look="dusk"] #cart td input.qty { border: 0; background: none; box-shadow: none; }
+:root[data-look="dusk"] #cart .btn.small.remove { border-radius: 50%; background: color-mix(in srgb, var(--color-ink) 6%, transparent); }
+
+/* D · Полночь: название и значки в меню, цветная плитка с первой буквой, квадратные − и +,
+   способ оплаты на экране. */
+:root[data-look="midnight"] .brand { display: block; font-family: var(--font-display); font-size: 1.2rem; font-weight: 700; }
+:root[data-look="midnight"] .top nav button { display: inline-flex; align-items: center; gap: 6px; padding-inline: 10px; }
+:root[data-look="midnight"] .top nav button .tab-icon { display: inline-grid; }
+:root[data-look="midnight"] #cart .tile-cell { display: block; }
+:root[data-look="midnight"] .tile { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 10px; background: oklch(80% 0.12 var(--tile-hue, 265)); color: #020617; font-family: var(--font-display); font-size: 1.1rem; font-weight: 700; }
+:root[data-look="midnight"] .stepper .step { width: 44px; height: 44px; border: 0; border-radius: 10px; background: var(--color-paper-3); font-weight: 700; }
+:root[data-look="midnight"] #cart .btn.small.remove { width: 44px; min-height: 44px; border-radius: 10px; background: var(--tint-error); color: var(--color-error); }
+:root[data-look="midnight"] .choice.pay-way, :root[data-look="mint"] .choice.pay-way { display: grid; margin-top: auto; }
+:root[data-look="midnight"] .pay-way + .due, :root[data-look="mint"] .pay-way + .due { margin-top: 0; }
+
+/* E · Мята: строки белыми карточками с мягкой тенью, круглые − и + на мятной дорожке, способ оплаты. */
+:root[data-look="mint"] #cart tr { margin-bottom: 10px; border: 0; border-radius: 18px; background: var(--color-surface); box-shadow: 0 1px 2px rgb(15 23 42 / 0.04), 0 4px 14px rgb(5 150 105 / 0.06); }
+:root[data-look="mint"] .stepper { padding: 4px; border-radius: 999px; background: var(--color-paper-2); }
+:root[data-look="mint"] .stepper .step { width: 38px; height: 38px; border: 0; border-radius: 50%; background: var(--color-surface); color: var(--color-accent-2); box-shadow: 0 1px 3px rgb(15 23 42 / 0.1); font-weight: 700; }
+:root[data-look="mint"] #cart td input.qty { border: 0; background: none; box-shadow: none; }
+:root[data-look="mint"] #cart .btn.small.remove { color: var(--color-error); }
+
+/* F · Риштан: название шрифтом итога, вкладки с чертой снизу, строки в белой карточке,
+   круглые − и + с рамкой. */
+:root[data-look="rishtan"] .brand { display: block; font-family: var(--font-total); font-size: 1.15rem; font-weight: 700; color: var(--color-accent-2); }
+:root[data-look="rishtan"] .tabbar { padding: 0; border-radius: 0; background: none; box-shadow: none; }
+:root[data-look="rishtan"] :is(.tab-glass, .tab-knob, .tab-lens) { display: none !important; }
+:root[data-look="rishtan"] .top nav { gap: var(--space-lg); }
+:root[data-look="rishtan"] .top nav button, :root.glass[data-look="rishtan"] .top nav button { padding: 0 2px; border-radius: 0; border-bottom: 3px solid transparent; background: none; color: var(--color-ink-2); }
+:root[data-look="rishtan"] .top nav button[aria-current], :root.glass[data-look="rishtan"][data-glass] .top nav button[aria-current] { border-bottom-color: var(--color-accent-2); background: none; color: var(--color-accent-2); font-weight: 700; }
+:root[data-look="rishtan"] .stepper .step { width: 40px; height: 40px; border: 1.5px solid var(--color-rule-2); border-radius: 50%; background: var(--color-surface); color: var(--color-accent-2); }
+
+/* G · Короб: название шрифтом итога, выбранная вкладка в рамке, строки пунктиром,
+   − количество + одним брусом в рамке, штрихкод у смены. */
+:root[data-look="box"] .brand { display: block; font-family: var(--font-display); font-size: 1.2rem; font-weight: 700; }
+:root[data-look="box"] .top nav button[aria-current], :root.glass[data-look="box"][data-glass] .top nav button[aria-current] { box-shadow: inset 0 0 0 2px var(--color-ink); }
+:root[data-look="box"] #cart tr { border-bottom: 1.5px dashed var(--color-rule-2); }
+:root[data-look="box"] .stepper { gap: 0; border: 2px solid var(--color-ink); border-radius: 6px; overflow: hidden; }
+:root[data-look="box"] .stepper .step { border: 0; border-radius: 0; background: var(--color-surface); }
+:root[data-look="box"] #cart td input.qty { min-height: 36px; border: 0; border-inline: 2px solid var(--color-ink); border-radius: 0; box-shadow: none; }
+:root[data-look="box"] #cart .btn.small.remove { color: var(--color-accent-2); }
+:root[data-look="box"] .barcode { display: block; flex: none; width: 80px; height: 32px; background: repeating-linear-gradient(90deg, var(--color-ink) 0 2px, transparent 2px 4px, var(--color-ink) 4px 5px, transparent 5px 8px, var(--color-ink) 8px 11px, transparent 11px 13px); }
+:root[data-look="box"] .shift-row .muted { margin-inline-end: auto; }
+
+/* H · Лёд: шапка по центру, строки прямо на фоне, − и + в стеклянной капсуле. */
+:root[data-look="ice"] .top { justify-content: center; }
+:root[data-look="ice"] .place { margin-inline-start: 0; }
+:root[data-look="ice"] .stepper { padding: 3px; border-radius: 999px; background: color-mix(in srgb, var(--color-surface) 60%, transparent); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.6), 0 4px 14px rgb(28 35 48 / 0.08); }
+:root[data-look="ice"] .stepper .step { width: 36px; height: 36px; border: 0; border-radius: 50%; background: none; }
+:root[data-look="ice"] #cart td input.qty { border: 0; background: none; box-shadow: none; }
+
+/* I · Деловая: вся шапка — белая капсула с названием, магазин над чеком, плитка-значок у товара,
+   три карточки с цифрами в итоге. */
+:root[data-look="business"] .top, :root.glass[data-look="business"] .top { margin: 12px 16px 0; padding: 6px 6px 6px 20px; border-radius: 28px; background: var(--color-surface); box-shadow: 0 0 0 1px var(--color-rule), 0 6px 24px rgb(17 24 39 / 0.05); }
+:root[data-look="business"] .brand { display: block; margin-inline-end: var(--space-xs); font-size: 1.4rem; font-weight: 800; letter-spacing: -0.03em; color: var(--color-accent); }
+:root[data-look="business"] .tabbar { padding: 0; background: none; box-shadow: none; }
+:root[data-look="business"] :is(.tab-glass, .tab-knob, .tab-lens) { display: none !important; }
+:root[data-look="business"] .top nav button[aria-current], :root.glass[data-look="business"][data-glass] .top nav button[aria-current] { background: var(--color-paper-2); color: var(--color-ink); font-weight: 700; border-radius: 12px; }
+:root[data-look="business"] .top nav button { border-radius: 12px; }
+:root[data-look="business"] .place { display: none; }
+:root[data-look="business"] .top .who, :root.glass[data-look="business"] .top .who { margin-inline-start: auto; background: var(--color-accent); color: var(--color-accent-ink); border-color: transparent; }
+:root[data-look="business"] .cart-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-sm); padding: 2px 6px 0; }
+:root[data-look="business"] .cart-head strong { font-size: 1.25rem; font-weight: 800; letter-spacing: -0.01em; }
+:root[data-look="business"] #cart .tile-cell { display: block; }
+:root[data-look="business"] .tile { display: block; width: 44px; height: 44px; border-radius: 50%; background: var(--tint-accent); color: transparent; font-size: 0; position: relative; }
+:root[data-look="business"] .tile::before { content: ""; position: absolute; inset: 12px; background: var(--color-accent); -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 8l-9-5-9 5 9 5 9-5zM3 8v8l9 5 9-5V8M12 13v8'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 8l-9-5-9 5 9 5 9-5zM3 8v8l9 5 9-5V8M12 13v8'/%3E%3C/svg%3E") center / contain no-repeat; }
+:root[data-look="business"] .stepper { padding: 3px; border: 1px solid var(--color-rule); border-radius: 12px; background: var(--color-surface); }
+:root[data-look="business"] .stepper .step { border: 0; border-radius: 9px; background: var(--color-paper-2); }
+:root[data-look="business"] #cart td input.qty { border: 0; background: none; box-shadow: none; font-weight: 800; }
+:root[data-look="business"] #cart .btn.small.remove { color: var(--color-error); }
+:root[data-look="business"] #totals .sum { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.4fr) minmax(0, 0.8fr); gap: var(--space-xs); }
+:root[data-look="business"] #totals .sum div { flex-direction: column-reverse; justify-content: flex-end; gap: 4px; padding: 12px; border-radius: 14px; background: var(--color-surface); box-shadow: 0 0 0 1px var(--color-rule); }
+:root[data-look="business"] #totals .sum dd { font-size: 1.15rem; font-weight: 800; }
+:root[data-look="business"] #totals .sum dt { font-size: var(--text-sm); }

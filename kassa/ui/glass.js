@@ -16,12 +16,15 @@
  *   lite    — программная отрисовка (нет WebGL без потери скорости): без backdrop-filter вовсе,
  *             те же полупрозрачные заливки и ободок.
  * Для проверки уровень можно задать: localStorage["ombor.glass.tier"] = "refract" | "blur" | "lite".
- * Выключатель «Стекло и анимации» даёт уровень "plain": непрозрачные панели без размытия и движения.
+ * Выключатель «Стекло» даёт уровень "plain": непрозрачные панели без размытия и преломления.
+ * Движение — отдельный выключатель «Анимации» (localStorage["ombor.motion"], <html data-motion="off">):
+ * пружины, переходы экранов и свет нажатия; системное «уменьшить движение» выключает их всегда.
  * Тему (светлая или тёмная) ставит theme.js на <html data-theme>; цвета материалов обеих тем в glass.css.
  */
 
 const root = document.documentElement;
 const KEY = "ombor.glass";
+const MOTION_KEY = "ombor.motion";
 const TIER_KEY = "ombor.glass.tier";
 
 /** Ошибка во внешнем виде не должна остановить кассу. */
@@ -151,12 +154,20 @@ let detected = null;
 
 /** Стекло включено в настройках (по умолчанию да). */
 export const enabled = () => safe(() => localStorage.getItem(KEY) !== "off") ?? true;
-/** Система просит меньше движения: стекло остаётся, движения нет. */
+/** Анимации включены в настройках (по умолчанию да). */
+export const animated = () => safe(() => localStorage.getItem(MOTION_KEY) !== "off") ?? true;
+/** Система просит меньше движения: анимаций нет, что бы ни стояло в настройках. */
 export const calm = () => still;
-const moving = () => on && !still;
+let motionOn = true;
+const moving = () => motionOn && !still;
 
 export function enable(value) {
   safe(() => localStorage.setItem(KEY, value ? "on" : "off"));
+  safe(apply);
+}
+
+export function setAnimated(value) {
+  safe(() => localStorage.setItem(MOTION_KEY, value ? "on" : "off"));
   safe(apply);
 }
 
@@ -187,11 +198,14 @@ function detect() {
 
 function apply() {
   on = enabled();
-  // Выключено — простой вид: та же раскладка и мягкий фон, но непрозрачные белые панели без
-  // размытия, преломления и движения (уровень plain). Плоский вид без .glass больше не нужен.
+  motionOn = animated();
+  // Стекло выключено — простой вид: та же раскладка и мягкий фон, но непрозрачные панели без
+  // размытия и преломления (уровень plain). Плоский вид без .glass больше не нужен.
   tier = on ? detect() : "plain";
   root.classList.add("glass");
   root.dataset.glass = tier;
+  if (motionOn) delete root.dataset.motion;
+  else root.dataset.motion = "off";
   stopAll();
   for (const [el, r] of refractors) attach(el, r);
   placeTabs(false);

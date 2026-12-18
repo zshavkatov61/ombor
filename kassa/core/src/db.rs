@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS products (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, search TEXT NOT NULL, sku TEXT NOT NULL, unit TEXT NOT NULL,
   whole INTEGER NOT NULL, price INTEGER NOT NULL, mxik TEXT NOT NULL, package_code TEXT NOT NULL,
-  vat INTEGER NOT NULL, is_marked INTEGER NOT NULL, active INTEGER NOT NULL);
+  vat INTEGER NOT NULL, is_marked INTEGER NOT NULL, active INTEGER NOT NULL, category INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS categories (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS barcodes (code TEXT PRIMARY KEY, product INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS barcodes_product ON barcodes(product);
 CREATE TABLE IF NOT EXISTS warehouses (id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT NOT NULL);
@@ -60,6 +61,15 @@ pub struct Product {
     pub price: i64,
     pub is_marked: bool,
     pub stock: i64,
+    /// Категория из кабинета (0 — без категории): по ней витрина раскладывает плитки.
+    pub category: i64,
+}
+
+/// Категория каталога для витрины.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Category {
+    pub id: i64,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -151,7 +161,7 @@ pub struct Db {
     pub(crate) conn: Connection,
 }
 
-pub(crate) const PRODUCT: &str = "SELECT p.id, p.name, p.sku, p.unit, p.whole, p.price, p.is_marked, COALESCE(s.qty, 0)
+pub(crate) const PRODUCT: &str = "SELECT p.id, p.name, p.sku, p.unit, p.whole, p.price, p.is_marked, COALESCE(s.qty, 0), p.category
   FROM products p LEFT JOIN stock s ON s.product = p.id AND s.place = 0";
 
 pub(crate) fn product(row: &Row) -> rusqlite::Result<Product> {
@@ -164,6 +174,7 @@ pub(crate) fn product(row: &Row) -> rusqlite::Result<Product> {
         price: row.get(5)?,
         is_marked: row.get(6)?,
         stock: row.get(7)?,
+        category: row.get(8)?,
     })
 }
 
@@ -207,6 +218,16 @@ impl Db {
         // synchronous=FULL: пробитый чек не пропадёт, даже если выключат свет.
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;").map_err(sql)?;
         conn.execute_batch(SCHEMA).map_err(sql)?;
+        // Касса до категорий: столбца нет. Добавляем и забываем курсор каталога, чтобы следующий
+        // обмен загрузил каталог целиком уже с категориями.
+        let has_category = conn
+            .prepare("SELECT 1 FROM pragma_table_info('products') WHERE name = 'category'")
+            .and_then(|mut found| found.exists([]))
+            .map_err(sql)?;
+        if !has_category {
+            conn.execute_batch("ALTER TABLE products ADD COLUMN category INTEGER NOT NULL DEFAULT 0; DELETE FROM settings WHERE key = 'cursor';")
+                .map_err(sql)?;
+        }
         conn.execute_batch(crate::receive::SCHEMA).map_err(sql)?;
         conn.execute_batch(crate::supply::SCHEMA).map_err(sql)?;
         let db = Db { conn };
@@ -273,7 +294,8 @@ impl Db {
             // LOWER() в SQLite не знает кириллицу, поэтому строка поиска готовится здесь.
             let search = format!("{name} {sku}").to_lowercase();
             tx.execute(
-                "INSERT OR REPLACE INTO products VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO products (id, name, search, sku, unit, whole, price, mxik, package_code, vat, is_marked, active, category)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 params![
                     id,
                     name,
@@ -286,7 +308,8 @@ impl Db {
                     text("package_code"),
                     p["vat"].as_i64().unwrap_or(0),
                     p["is_marked"].as_bool().unwrap_or(false),
-                    p["active"].as_bool().unwrap_or(true)
+                    p["active"].as_bool().unwrap_or(true),
+                    p["category"].as_i64().unwrap_or(0)
                 ],
             )
             .map_err(sql)?;
@@ -339,6 +362,40 @@ impl Db {
         .map_err(sql)?;
         tx.execute(crate::receive::QUEUED_STOCK, []).map_err(sql)?;
         tx.commit().map_err(sql)
+    }
+
+    /// Категории каталога целиком (сервер присылает их при каждом обмене).
+    pub fn save_categories(&mut self, rows: &[Value]) -> Res<()> {
+        let tx = self.conn.transaction().map_err(sql)?;
+        tx.execute("DELETE FROM categories", []).map_err(sql)?;
+        for c in rows {
+            let (Some(id), Some(name)) = (c["id"].as_i64(), c["name"].as_str()) else { continue };
+            tx.execute("INSERT OR REPLACE INTO categories VALUES (?, ?)", params![id, name]).map_err(sql)?;
+        }
+        tx.commit().map_err(sql)
+    }
+
+    /// Категории витрины: только те, где есть продаваемые товары, по алфавиту.
+    pub fn categories(&self) -> Res<Vec<Category>> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT c.id, c.name FROM categories c WHERE EXISTS (SELECT 1 FROM products p WHERE p.category = c.id AND p.active = 1) ORDER BY c.name")
+            .map_err(sql)?;
+        let rows = statement.query_map([], |r| Ok(Category { id: r.get(0)?, name: r.get(1)? })).map_err(sql)?;
+        rows.collect::<Result<_, _>>().map_err(sql)
+    }
+
+    /// Плитки витрины: продаваемые товары категории (None — все), по алфавиту, не больше 120.
+    pub fn shelf(&self, category: Option<i64>) -> Res<Vec<Product>> {
+        let filter = if category.is_some() { " AND p.category = ?1" } else { "" };
+        let query = format!("{PRODUCT} WHERE p.active = 1{filter} ORDER BY p.name LIMIT 120");
+        let mut statement = self.conn.prepare(&query).map_err(sql)?;
+        let rows = match category {
+            Some(id) => statement.query_map([id], product),
+            None => statement.query_map([], product),
+        }
+        .map_err(sql)?;
+        rows.collect::<Result<_, _>>().map_err(sql)
     }
 
     pub fn search(&self, text: &str) -> Res<Vec<Product>> {
@@ -1008,6 +1065,49 @@ mod tests {
         assert!(db.search("").unwrap().is_empty());
         assert_eq!((db.unsent().unwrap().0, db.unsent_shifts().unwrap()), (0, 0));
         assert!(db.current_shift().unwrap().is_none());
+    }
+
+    #[test]
+    fn shelf_follows_categories_from_the_server() {
+        let mut db = shop();
+        let goods = json!([
+            {"id": 1, "name": "Чай Зелёный", "sku": "T-1", "unit": "шт", "whole": true, "price": "15000.00", "barcodes": [], "active": true, "category": 7},
+            {"id": 2, "name": "Сахар", "sku": "", "unit": "кг", "whole": false, "price": "13333.00", "barcodes": [], "active": true, "category": 8},
+            {"id": 3, "name": "Вода", "sku": "", "unit": "шт", "whole": true, "price": "4000.00", "barcodes": [], "active": true, "category": 7},
+        ]);
+        db.save_catalog(goods.as_array().unwrap(), "c2").unwrap();
+        db.save_categories(json!([{"id": 7, "name": "Напитки"}, {"id": 8, "name": "Бакалея"}, {"id": 9, "name": "Пусто"}]).as_array().unwrap()).unwrap();
+        // Пустая категория на витрине не нужна; порядок — по алфавиту.
+        let names: Vec<String> = db.categories().unwrap().into_iter().map(|c| c.name).collect();
+        assert_eq!(names, ["Бакалея", "Напитки"]);
+        let drinks: Vec<String> = db.shelf(Some(7)).unwrap().into_iter().map(|p| p.name).collect();
+        assert_eq!(drinks, ["Вода", "Чай Зелёный"]);
+        assert_eq!(db.shelf(None).unwrap().len(), 3);
+        // Переименование категории приходит со следующим обменом целиком.
+        db.save_categories(json!([{"id": 7, "name": "Вода и чай"}, {"id": 8, "name": "Бакалея"}]).as_array().unwrap()).unwrap();
+        assert_eq!(db.categories().unwrap()[1].name, "Вода и чай");
+    }
+
+    #[test]
+    fn old_base_gets_categories_and_reloads_the_catalog() {
+        let dir = std::env::temp_dir().join(format!("kassa-old-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("kassa.db");
+        {
+            // База кассы до категорий: products без столбца category, каталог уже загружен.
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, search TEXT NOT NULL, sku TEXT NOT NULL, unit TEXT NOT NULL,
+                  whole INTEGER NOT NULL, price INTEGER NOT NULL, mxik TEXT NOT NULL, package_code TEXT NOT NULL,
+                  vat INTEGER NOT NULL, is_marked INTEGER NOT NULL, active INTEGER NOT NULL);
+                INSERT INTO products VALUES (1, 'Чай', 'чай', '', 'шт', 1, 1500000, '', '', 0, 0, 1);
+                INSERT INTO settings VALUES ('cursor', 'c9');").unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.text("cursor").unwrap(), "", "каталог загрузится заново, уже с категориями");
+        assert_eq!(db.shelf(None).unwrap()[0].category, 0);
+        drop(db);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

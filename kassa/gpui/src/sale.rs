@@ -685,7 +685,7 @@ impl SaleView {
                     .child(
                         div().w(px(REMOVE_W)).flex().justify_end().child(
                             Button::new(("remove", id))
-                                .outline()
+                                // Обычная кнопка, как .btn.small.remove: у outline тёмная тема заливает фон цветом рамки.
                                 .small()
                                 .label(t!("Убрать"))
                                 .on_click(cx.listener(move |this, _, window, cx| this.remove(id, window, cx))),
@@ -915,8 +915,9 @@ impl Render for SaleView {
 }
 
 impl SaleView {
-    /// Итоги и оплата справа (#totals в app.js). У Риштана панель кобальтовая с полосой розеток
-    /// сверху, у Деловой сумма к оплате на голубой подложке (look::totals).
+    /// Итоги и оплата справа (#totals в app.js). Сверху смена и «Закрыть смену», под чертой суммы,
+    /// внизу «Оплата». У Риштана панель кобальтовая с полосой розеток сверху, у Деловой сумма к оплате
+    /// на голубой подложке (look::totals).
     fn render_totals(&self, shift: i64, gross: i64, total: i64, pay: AnyElement, cx: &mut Context<Self>) -> Div {
         let empty = self.lines.is_empty();
         let look::Totals { palette: t, cobalt, due } = look::totals(look::colors(cx));
@@ -943,6 +944,27 @@ impl SaleView {
         look::glass_in(v_flex().relative().w(px(360.)).h_full().gap_4().p_6(), Glass::Thick, t.radius_panel, &t)
             .text_color(t.ink)
             .when(cobalt, |el| el.pt(px(46.)).child(look::rosettes()))
+            // Смена и её закрытие — наверху, подальше от «Оплаты»: промахнуться нельзя (.shift-row).
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .justify_between()
+                    .pb_3()
+                    .border_b_1()
+                    .border_color(t.hairline)
+                    .child(div().min_w_0().truncate().text_color(t.muted).child(t!("Смена №{number}", number = shift)))
+                    .child(side(
+                        Button::new("shift-close")
+                            .flex_none()
+                            .h(px(32.))
+                            .px_2()
+                            .label(t!("Закрыть смену"))
+                            .on_click(cx.listener(|this, _, window, cx| this.ask_shift_close(window, cx))),
+                        false,
+                        cx,
+                    )),
+            )
             .child(ui::facts_in(
                 vec![
                     (t!("Позиций"), self.lines.len().to_string()),
@@ -979,16 +1001,6 @@ impl SaleView {
             .child(div().flex_1())
             .child(amount)
             .child(pay)
-            .child(side(
-                Button::new("shift-close")
-                    .h(px(40.))
-                    .px_4()
-                    .label(t!("Закрыть смену №{number}", number = shift))
-                    .w_full()
-                    .on_click(cx.listener(|this, _, window, cx| this.ask_shift_close(window, cx))),
-                false,
-                cx,
-            ))
     }
 }
 

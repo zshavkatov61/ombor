@@ -163,8 +163,32 @@ const TABS = () => ({
 const isWarehouse = () => state.role === "warehouse";
 const home = () => (isWarehouse() ? "receive" : "sale");
 
+/** Значки вкладок: видны в оформлениях с меню из значков (looks.css), в обычном скрыты. */
+const TAB_ICONS = {
+  sale: ["M6 3h12v18l-3-2-3 2-3-2-3 2z", "M9 8h6M9 12h6"],
+  order: ["M3 7h11v9H3z", "M14 10h4l3 3v3h-7", "M5.4 18a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0-3.2 0", "M15.4 18a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0-3.2 0"],
+  supply: ["M4 13l2-8h12l2 8v6H4z", "M4 13h5l1 2h4l1-2h5"],
+  goods: ["M3 12V4h8l10 10-8 8z", "M7.5 8.5h.01"],
+  history: ["M4 3h16v18H4z", "M8 8h8M8 12h8M8 16h4"],
+  settings: ["M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6", "M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"],
+  receive: ["M21 8l-9-5-9 5 9 5 9-5z", "M3 8v8l9 5 9-5V8", "M12 13v8"],
+  docs: ["M7 3h8l4 4v14H7z", "M15 3v4h4", "M10 12h6M10 16h6"],
+};
+function lineIcon(paths) {
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of paths) {
+    const path = document.createElementNS(SVG, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
+
 function drawTabs() {
-  $("tabs").replaceChildren(...TABS()[isWarehouse() ? "warehouse" : "store"].map(([key, label]) => h("button", { type: "button", "data-tab": key }, label)));
+  $("tabs").replaceChildren(...TABS()[isWarehouse() ? "warehouse" : "store"].map(([key, label]) =>
+    h("button", { type: "button", "data-tab": key }, h("span", { class: "tab-icon" }, lineIcon(TAB_ICONS[key] || [])), h("span", { class: "tab-label" }, label))));
   markTab();
 }
 
@@ -433,8 +457,19 @@ function deviceNumber() {
 
 // --- Касса ---
 
+/**
+ * Раскладка экрана продажи по оформлению: «Лента» — чек лентой, карточка товара и цифры;
+ * «Витрина» и «Ледяная витрина» — плитки товаров по категориям и короткий чек; остальные — таблица.
+ */
+const SALE_LAYOUTS = { tape: "tape", showcase: "showcase", iceshowcase: "showcase" };
+const saleLayout = () => SALE_LAYOUTS[document.documentElement.dataset.look] || "standard";
+/** Как нарисован экран продажи сейчас: при смене оформления он перерисовывается, чек остаётся. */
+let saleDrawnAs = null;
+
 let cart = [];
 let discount = 0;
+/** Способ оплаты, выбранный на экране продажи (наличные по умолчанию, после чека снова они). */
+let payWay = "cash";
 
 const gross = () => cart.reduce((sum, line) => sum + lineTotal(line.product.price, line.qty), 0);
 const total = () => Math.max(gross() - discount, 0);
@@ -526,15 +561,201 @@ function drawSale() {
     } catch (error) { fail(error); }
   });
 
-  screen.replaceChildren(
-    h("div", { class: "till" },
-      h("div", { class: "left" }, h("div", { class: "finder" }, input, list), h("div", { class: "list", id: "cart" })),
+  const layout = saleLayout();
+  saleDrawnAs = layout;
+  const finder = h("div", { class: "finder" }, input, list);
+  if (layout === "tape") {
+    screen.replaceChildren(h("div", { class: "till tape-till" }, finder,
+      h("div", { class: "tape-body" }, h("aside", { class: "tape", id: "cart" }), h("section", { class: "focus", id: "focus" })),
+      h("section", { class: "tape-bar", id: "totals" })));
+  } else if (layout === "showcase") {
+    screen.replaceChildren(h("div", { class: "till showcase-till" },
+      h("div", { class: "left" }, finder, h("div", { class: "cats", id: "cats", role: "group", "aria-label": t("Категории") }), h("div", { class: "shelf", id: "shelf" })),
       h("aside", { class: "right", id: "totals" })));
+    drawShelf().catch(fail);
+  } else {
+    screen.replaceChildren(
+      h("div", { class: "till" },
+        h("div", { class: "left" },
+          h("div", { class: "cart-head" }, h("strong", {}, state.store), h("span", { class: "muted" }, state.device)),
+          finder, h("div", { class: "list", id: "cart" })),
+        h("aside", { class: "right", id: "totals" })));
+  }
   drawCart();
   input.focus();
 }
 
+// --- Витрина: категории и плитки товаров («Витрина», «Ледяная витрина») ---
+
+/** Выбранная категория витрины (null — все). */
+let shelfCategory = null;
+
+async function drawShelf() {
+  const [categories, products] = await Promise.all([invoke("categories"), invoke("shelf", { category: shelfCategory })]);
+  const cats = $("cats");
+  const box = $("shelf");
+  if (!cats || !box) return;
+  // Цвет плитки — по категории (место в списке, а не номер): так полку видно издалека.
+  const tint = new Map(categories.map((c, i) => [c.id, i % 5]));
+  const chip = (id, label) => h("button", { type: "button", class: "cat", "aria-pressed": String(shelfCategory === id), "data-tint": id === null ? "" : String(tint.get(id)),
+    onclick: () => { shelfCategory = id; drawShelf().catch(fail); } }, h("span", { class: "dot", "aria-hidden": "true" }), label);
+  cats.replaceChildren(chip(null, t("Все")), ...categories.map((c) => chip(c.id, c.name)));
+  box.replaceChildren(...products.map((p) => h("button", { type: "button", class: "tile-card", "data-id": p.id, "data-tint": tint.has(p.category) ? String(tint.get(p.category)) : "",
+    onclick: () => pickTile(p) },
+    h("span", { class: "tile-name" }, p.name),
+    h("span", { class: "tile-foot" },
+      h("span", { class: "tile-price" }, p.whole ? money(p.price) : t("{price} сум за {unit}", { price: money(p.price), unit: unit(p.unit) })),
+      h("small", { class: p.stock <= 0 ? "minus" : "muted" }, t("Осталось {qty}", { qty: `${qty(p.stock)} ${unit(p.unit)}` }))),
+    h("span", { class: "tile-badge", "aria-hidden": "true" }))),
+    ...(products.length ? [] : [h("p", { class: "muted" }, t("Ничего не нашлось"))]));
+  markShelf();
+}
+
+/** Значок количества на плитках товаров, которые уже в чеке. */
+function markShelf() {
+  for (const tile of document.querySelectorAll("#shelf .tile-card")) {
+    const line = cart.find((l) => String(l.product.id) === tile.dataset.id);
+    const badge = tile.querySelector(".tile-badge");
+    badge.textContent = line ? `×${qty(line.qty)}` : "";
+    tile.classList.toggle("in-cart", !!line);
+  }
+}
+
+/** Плитка: штучный товар сразу в чек, весовой — сначала спросить сколько, маркированный — сканером. */
+function pickTile(product) {
+  if (product.is_marked) return toast(t("«{name}»: отсканируйте квадратный код маркировки", { name: product.name }), true);
+  if (product.whole) return addToCart(product);
+  askSaleAmount(product, (amount) => addToCart(product, "", amount));
+}
+
+function askSaleAmount(product, then, current = 1000) {
+  const field = h("input", { inputmode: "decimal", value: qty(current), autofocus: true, required: true, "aria-label": t("Количество, {unit}", { unit: unit(product.unit) }) });
+  const problem = h("p", { class: "problem", role: "alert" });
+  openDialog(h("form", { class: "form", onsubmit: (e) => {
+    e.preventDefault();
+    const amount = parse(field.value, 3);
+    if (!amount || (product.whole && amount % 1000)) {
+      problem.textContent = product.whole ? t("Нужно целое число больше нуля") : t("Нужно число больше нуля");
+      return field.select();
+    }
+    dialog.close();
+    then(amount);
+  } },
+    h("h2", {}, product.name),
+    h("label", { class: "field" }, h("span", {}, t("Количество, {unit}", { unit: unit(product.unit) })), field),
+    problem,
+    h("div", { class: "row" }, h("button", { class: "btn primary", type: "submit" }, t("Добавить")), h("button", { class: "btn", type: "button", onclick: () => dialog.close() }, t("Отмена")))));
+  field.select();
+}
+
+// --- Общие части итога: смена сверху, кнопки чека ---
+
+function shiftRow() {
+  return h("div", { class: "shift-row" },
+    h("span", { class: "barcode", "aria-hidden": "true" }),
+    h("span", { class: "muted" }, t("Смена №{number}", { number: state.shift.number })),
+    h("button", { class: "btn small", type: "button", onclick: askShiftClose }, t("Закрыть смену")));
+}
+const clearCart = () => { cart = []; drawCart(); $("scan").focus(); };
+const payWith = (way) => () => { payWay = way; askPayment(); };
+
+/** «Витрина»: короткий чек справа — количество, название, сумма; итог и оплата под ним. */
+function drawShowcaseCart() {
+  const rows = cart.map((line, i) => {
+    const name = line.product.name;
+    return h("div", { class: "mini-line" + (i === cart.length - 1 ? " last" : "") },
+      h("button", { class: "mini-qty", type: "button", disabled: !!line.mark, title: t("Количество: {name}", { name }),
+        onclick: () => askSaleAmount(line.product, (amount) => { line.qty = amount; drawCart(); }, line.qty) }, line.product.whole ? qty(line.qty) : `${qty(line.qty)} ${unit(line.product.unit)}`),
+      h("span", { class: "mini-name" }, name),
+      h("span", { class: "mini-sum" }, money(lineTotal(line.product.price, line.qty))),
+      h("button", { class: "btn small remove", type: "button", "aria-label": t("Убрать {name}", { name }), onclick: () => { cart.splice(i, 1); drawCart(); } },
+        h("span", { class: "remove-icon" }, lineIcon(["M6 6l12 12M18 6L6 18"])), h("span", { class: "remove-label" }, t("Убрать"))));
+  });
+  $("totals").replaceChildren(
+    shiftRow(),
+    h("div", { class: "mini-head" },
+      h("span", {}, h("strong", {}, t("Чек")), " ", h("span", { class: "muted" }, tn(cart.length, "{n} позиция|{n} позиции|{n} позиций"))),
+      h("span", { class: "row" },
+        h("button", { class: "btn small", type: "button", disabled: !cart.length, onclick: askDiscount }, t("Скидка")),
+        h("button", { class: "btn small", type: "button", disabled: !cart.length, onclick: clearCart }, t("Очистить чек")))),
+    h("div", { class: "mini-list", id: "cart" }, ...(rows.length ? rows : [h("p", { class: "muted" }, t("Чек пуст. Отсканируйте первый товар."))])),
+    h("div", { class: "due" }, h("span", { class: "muted" }, t("К оплате, сум")), h("b", {}, money(total()))),
+    h("button", { class: "btn primary huge", type: "button", id: "pay", disabled: !cart.length, onclick: askPayment }, t("Оплата"), " ", h("kbd", {}, "F9")));
+  markShelf();
+  glass.cartDrawn(rows, cart, $("totals").querySelector(".due b"));
+}
+
+/** «Лента»: выбранная строка (по умолчанию последняя) крупно, цифры для количества. */
+let focusId = null;
+let pad = "";
+
+function drawTape() {
+  const line = cart.find((l) => l.product.id === focusId) || cart[cart.length - 1];
+  if (line) focusId = line.product.id;
+  const rows = cart.map((l) => h("button", { type: "button", class: "tape-line" + (l === line ? " on" : ""), onclick: () => { focusId = l.product.id; pad = ""; drawCart(); } },
+    h("span", { class: "tape-name" }, l.product.name),
+    h("span", { class: "tape-row" }, h("span", { class: "muted" }, `${money(l.product.price)} × ${qty(l.qty)} ${unit(l.product.unit)}`), h("b", {}, money(lineTotal(l.product.price, l.qty))))));
+  $("cart").replaceChildren(
+    h("div", { class: "tape-head" }, h("strong", {}, state.store), h("span", {}, state.device), shiftRow()),
+    ...(rows.length ? rows : [h("p", { class: "muted tape-empty" }, t("Чек пуст. Отсканируйте первый товар."))]),
+    h("div", { class: "tape-foot" },
+      h("span", {}, h("span", {}, t("Позиций")), h("span", {}, String(cart.length))),
+      h("span", {}, h("span", {}, t("Скидка")), h("span", {}, discount ? `−${money(discount)}` : "0")),
+      h("span", { class: "tape-total" }, h("span", {}, t("Итого")), h("span", {}, money(total())))));
+  const focus = $("focus");
+  if (!line) {
+    focus.replaceChildren(h("div", { class: "blank" }, h("p", {}, t("Чек пуст. Отсканируйте первый товар.")), h("p", {}, t("Чтобы пробить несколько штук, введите 3* и отсканируйте."))));
+  } else {
+    const stepBy = line.product.whole ? 1000 : 100;
+    const step = (sign) => () => { line.qty = Math.max(stepBy, line.qty + sign * stepBy); pad = ""; drawCart(); };
+    const apply = () => {
+      const amount = parse(pad, 3);
+      if (!amount || (line.product.whole && amount % 1000)) return toast(line.product.whole ? t("Нужно целое число больше нуля") : t("Нужно число больше нуля"), true);
+      line.qty = amount;
+      pad = "";
+      drawCart();
+    };
+    const key = (k) => h("button", { type: "button", class: "key", "aria-label": k === "⌫" ? t("Стереть") : k, onclick: () => {
+      pad = k === "⌫" ? pad.slice(0, -1) : k === "," ? (pad.includes(",") || line.product.whole ? pad : (pad || "0") + ",") : (pad + k).replace(/^0(?=\d)/, "");
+      drawCart();
+    } }, k);
+    focus.replaceChildren(
+      h("div", { class: "focus-card" },
+        h("span", { class: "muted" }, t("Последний товар")),
+        h("h2", {}, line.product.name),
+        h("span", { class: "muted" }, t("{price} сум за {unit}", { price: money(line.product.price), unit: unit(line.product.unit) })),
+        h("div", { class: "big-step" },
+          h("button", { type: "button", class: "step", disabled: !!line.mark, "aria-label": t("Меньше: {name}", { name: line.product.name }), onclick: step(-1) }, "−"),
+          h("span", { class: "big-qty" }, h("b", {}, qty(line.qty)), h("small", {}, unit(line.product.unit))),
+          h("button", { type: "button", class: "step plus", disabled: !!line.mark, "aria-label": t("Больше: {name}", { name: line.product.name }), onclick: step(1) }, "+")),
+        h("div", { class: "focus-foot" },
+          h("span", {}, t("Сумма"), " ", h("b", {}, money(lineTotal(line.product.price, line.qty)))),
+          h("button", { class: "btn small danger", type: "button", onclick: () => { cart.splice(cart.indexOf(line), 1); focusId = null; drawCart(); } }, t("Убрать из чека")))),
+      h("div", { class: "keypad" },
+        h("span", { class: "muted" }, t("Количество")),
+        h("output", { class: "pad-value" }, pad || qty(line.qty)),
+        h("div", { class: "keys" }, ...["7", "8", "9", "4", "5", "6", "1", "2", "3", ",", "0", "⌫"].map(key)),
+        h("button", { class: "btn primary wide", type: "button", disabled: !pad || !!line.mark, onclick: apply }, t("Поставить количество"))));
+  }
+  $("totals").replaceChildren(
+    h("div", { class: "due" }, h("span", { class: "muted" }, t("К оплате, сум")), h("b", {}, money(total())),
+      h("span", { class: "row" },
+        h("button", { class: "link", type: "button", disabled: !cart.length, onclick: askDiscount }, t("Скидка")),
+        h("button", { class: "link", type: "button", disabled: !cart.length, onclick: clearCart }, t("Очистить чек")))),
+    h("div", { class: "tape-pay" },
+      h("button", { class: "btn primary huge", type: "button", id: "pay", disabled: !cart.length, onclick: payWith("cash") }, t("Наличными"), " ", h("kbd", {}, "F9")),
+      h("button", { class: "btn", type: "button", disabled: !cart.length, onclick: payWith("card") }, t("Картой")),
+      h("button", { class: "btn", type: "button", disabled: !cart.length, onclick: payWith("mixed") }, t("Вместе"))));
+  glass.cartDrawn(rows, cart, $("totals").querySelector(".due b"));
+}
+
 function drawCart() {
+  // «Лента» и «Витрина» рисуют чек по-своему; их экран узнаётся по своим частям.
+  const own = (saleDrawnAs === "tape" && $("focus")) || (saleDrawnAs === "showcase" && $("shelf"));
+  if (own) {
+    discount = cart.length ? Math.min(discount, gross()) : 0;
+    return saleDrawnAs === "tape" ? drawTape() : drawShowcaseCart();
+  }
   const box = $("cart");
   if (!box) return;
   discount = Math.min(discount, gross());
@@ -557,20 +778,42 @@ function drawCart() {
         },
       });
       const short = line.product.stock < line.qty;
-      return h("tr", {},
-        h("td", {}, line.product.name, short && h("small", { class: "minus" }, t("По учёту осталось {qty}", { qty: `${qty(line.product.stock)} ${unit(line.product.unit)}` })), line.mark && h("small", {}, t("Маркировка отсканирована"))),
-        h("td", { class: "num" }, money(line.product.price)),
-        h("td", { class: "num" }, field, ` ${unit(line.product.unit)}`),
+      // − и +: штучный товар по одной штуке, весовой по 0,1. Меньше шага не бывает: убрать — кнопкой.
+      const stepBy = line.product.whole ? 1000 : 100;
+      const step = (sign) => () => {
+        line.qty = Math.max(stepBy, line.qty + sign * stepBy);
+        drawCart();
+        $("scan").focus();
+      };
+      const name = line.product.name;
+      return h("tr", { class: i === cart.length - 1 ? "last" : null },
+        h("td", { class: "tile-cell" }, h("span", { class: "tile", "aria-hidden": "true", style: `--tile-hue: ${avatarHue(name)}` }, name.trim().charAt(0).toUpperCase())),
+        h("td", { class: "name-cell" }, h("span", { class: "line-name" }, name),
+          h("small", { class: "per" }, t("{price} сум за {unit}", { price: money(line.product.price), unit: unit(line.product.unit) })),
+          short && h("small", { class: "minus" }, t("По учёту осталось {qty}", { qty: `${qty(line.product.stock)} ${unit(line.product.unit)}` })), line.mark && h("small", {}, t("Маркировка отсканирована"))),
+        h("td", { class: "num price-cell" }, money(line.product.price)),
+        h("td", { class: "num qty-cell" },
+          h("span", { class: "stepper" },
+            h("button", { class: "step", type: "button", disabled: !!line.mark, "aria-label": t("Меньше: {name}", { name }), onclick: step(-1) }, "−"),
+            field,
+            h("button", { class: "step", type: "button", disabled: !!line.mark, "aria-label": t("Больше: {name}", { name }), onclick: step(1) }, "+")),
+          h("span", { class: "unit" }, ` ${unit(line.product.unit)}`)),
         sum,
-        h("td", { class: "num" }, h("button", { class: "btn small remove", type: "button", "aria-label": t("Убрать {name}", { name: line.product.name }), onclick: () => { cart.splice(i, 1); drawCart(); $("scan").focus(); } }, t("Убрать"))));
+        h("td", { class: "num" }, h("button", { class: "btn small remove", type: "button", "aria-label": t("Убрать {name}", { name }), onclick: () => { cart.splice(i, 1); drawCart(); $("scan").focus(); } },
+          h("span", { class: "remove-icon" }, lineIcon(["M6 6l12 12M18 6L6 18"])), h("span", { class: "remove-label" }, t("Убрать")))));
     });
     box.replaceChildren(
       h("table", {},
-        h("thead", {}, h("tr", {}, h("th", {}, t("Товар")), h("th", { class: "num" }, t("Цена")), h("th", { class: "num" }, t("Количество")), h("th", { class: "num" }, t("Сумма")), h("th", {}))),
+        h("thead", {}, h("tr", {}, h("th", { class: "tile-cell" }), h("th", {}, t("Товар")), h("th", { class: "num price-cell" }, t("Цена")), h("th", { class: "num" }, t("Количество")), h("th", { class: "num" }, t("Сумма")), h("th", {}))),
         h("tbody", {}, rows)));
     box.scrollTop = box.scrollHeight;
   }
   $("totals").replaceChildren(
+    // Смена и её закрытие — наверху, подальше от «Оплаты»: промахнуться нельзя.
+    h("div", { class: "shift-row" },
+      h("span", { class: "barcode", "aria-hidden": "true" }),
+      h("span", { class: "muted" }, t("Смена №{number}", { number: state.shift.number })),
+      h("button", { class: "btn small", type: "button", onclick: askShiftClose }, t("Закрыть смену"))),
     h("dl", { class: "sum" },
       h("div", {}, h("dt", {}, t("Позиций")), h("dd", {}, String(cart.length))),
       h("div", {}, h("dt", {}, t("Сумма")), h("dd", {}, money(gross()))),
@@ -578,9 +821,15 @@ function drawCart() {
     h("div", { class: "row" },
       h("button", { class: "btn", type: "button", disabled: !cart.length, onclick: askDiscount }, t("Скидка")),
       h("button", { class: "btn", type: "button", disabled: !cart.length, onclick: () => { cart = []; drawCart(); $("scan").focus(); } }, t("Очистить чек"))),
+    // Способ оплаты прямо на экране: в окне оплаты он уже выбран. Виден не во всех оформлениях.
+    h("div", { class: "pay-way choice", role: "group", "aria-label": t("Способ оплаты") },
+      ...[["cash", t("Наличные")], ["card", t("Карта")], ["mixed", t("Вместе")]].map(([value, label]) =>
+        h("button", { type: "button", "aria-pressed": String(payWay === value), onclick: (e) => {
+          payWay = value;
+          for (const b of e.currentTarget.parentNode.children) b.setAttribute("aria-pressed", String(b === e.currentTarget));
+        } }, label))),
     h("div", { class: "due" }, h("span", { class: "muted" }, t("К оплате, сум")), h("b", {}, money(total()))),
-    h("button", { class: "btn primary huge", type: "button", id: "pay", disabled: !cart.length, onclick: askPayment }, t("Оплата"), " ", h("kbd", {}, "F9")),
-    h("button", { class: "btn wide", type: "button", onclick: askShiftClose }, t("Закрыть смену №{number}", { number: state.shift.number })));
+    h("button", { class: "btn primary huge", type: "button", id: "pay", disabled: !cart.length, onclick: askPayment }, t("Оплата"), " ", h("kbd", {}, "F9")));
   // Новая строка или новое количество вздрагивают, сумма к оплате тоже.
   glass.cartDrawn(rows, cart, $("totals").querySelector(".due b"));
 }
@@ -608,7 +857,7 @@ function askDiscount() {
 function askPayment() {
   if (!cart.length || dialog.open) return;
   const due = total();
-  let way = "cash";
+  let way = payWay;
   const cashField = h("input", { inputmode: "decimal", "aria-label": t("Получено наличными"), placeholder: money(due) });
   const cardField = h("input", { inputmode: "decimal", "aria-label": t("Картой") });
   const body = h("div", { class: "form" });
@@ -660,6 +909,7 @@ function askPayment() {
         const result = await invoke("sell", { cart: { lines, discount, card: a.card, given: a.given, expected_total: due } });
         cart = [];
         discount = 0;
+        payWay = "cash";
         showDone(result);
         drawCart();
         refresh();
@@ -1264,8 +1514,16 @@ async function drawGoods() {
       await open(list[0].id);
     } catch (error) { fail(error); }
   });
+  // «Новый товар»: окно как на складе; цифры из поиска — готовый штрихкод.
+  const create = h("button", { class: "btn", type: "button", onclick: () => {
+    const text = input.value.trim();
+    askNewProduct(/^\d{6,}$/.test(text) ? text : "", (product) => {
+      input.value = product.name;
+      load().then(() => open(product.id)).catch(fail);
+    }, true);
+  } }, t("Новый товар"));
   screen.replaceChildren(h("div", { class: "split" },
-    h("section", {}, h("div", { class: "bar" }, input),
+    h("section", {}, h("div", { class: "bar" }, input, create),
       h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, t("Товар")), shop && h("th", { class: "num" }, t("Цена")), h("th", { class: "num" }, t("Здесь")))), body), more),
     details));
   input.focus();
@@ -1560,9 +1818,9 @@ function themeField() {
 }
 
 /**
- * «Оформление»: обычное Ombor и девять вариантов (looks.css). Образец — фон, панель и цвет оплаты.
- * Название — функция: перевод берётся при отрисовке, на языке, выбранном к этому моменту.
- * Тема (светлая или тёмная) у вариантов своя, поэтому поле «Тема» видно только у Ombor.
+ * «Оформление»: обычное Ombor и девять вариантов (looks.css). Образец — фон, панель и цвет оплаты
+ * в родной теме оформления. Название — функция: перевод берётся при отрисовке. «Тема» (светлая,
+ * тёмная, как в системе) действует на любое оформление: у каждого есть обе.
  */
 const LOOKS = [
   ["ombor", () => "Ombor", ["#EFE6F3", "#FFFFFF", "#EC8F7A"]],
@@ -1575,15 +1833,16 @@ const LOOKS = [
   ["box", () => t("Короб"), ["#D3B88E", "#FFFDF8", "#2A211A"]],
   ["ice", () => t("Лёд"), ["#DCE6F5", "#FFFFFF", "#FF9476"]],
   ["business", () => t("Деловая"), ["#F8F9FB", "#FFFFFF", "#084ED9"]],
+  ["tape", () => t("Лента"), ["#E8EDEB", "#0D4D4A", "#F5A524"]],
+  ["showcase", () => t("Витрина"), ["#F1F3ED", "#F6E3C2", "#3D5A1E"]],
+  ["iceshowcase", () => t("Ледяная витрина"), ["#DCE6F5", "#FFFFFF", "#FF9476"]],
 ];
 
-function lookField(themeRow) {
+function lookField() {
   const current = window.omborTheme?.look() ?? "ombor";
-  themeRow.hidden = current !== "ombor";
   const pick = (id) => (e) => {
     window.omborTheme?.setLook(id);
     for (const b of e.currentTarget.parentNode.children) b.setAttribute("aria-pressed", String(b === e.currentTarget));
-    themeRow.hidden = id !== "ombor";
   };
   const swatch = ([ground, panel, accent]) => h("span", { class: "look-swatch", "aria-hidden": "true", style: `background:${ground}` },
     h("span", { style: `background:${panel}` }), h("span", { style: `background:${accent}` }));
@@ -1592,21 +1851,23 @@ function lookField(themeRow) {
     h("div", { class: "looks", role: "group", "aria-labelledby": "look-label" },
       ...LOOKS.map(([id, name, colors]) => h("button", { type: "button", class: "look", "aria-pressed": String(current === id), onclick: pick(id) },
         swatch(colors), h("span", {}, name())))),
-    h("small", {}, t("Цвета и шрифт меняются сразу. Тему, светлую или тёмную, выбирают только для Ombor: у остальных она своя.")));
+    h("small", {}, t("Цвета и шрифт меняются сразу. У каждого оформления есть светлая и тёмная тема.")));
 }
 
 /** «Экран»: язык, оформление, тема, стекло. Хранится на этом компьютере и меняется сразу. */
 function screenCard() {
-  const theme = themeField();
   return h("section", { class: "form" },
     h("h2", {}, t("Экран")),
     languageField(),
-    lookField(theme),
-    theme,
-    // Выключенное стекло — простой вид, всё появляется сразу.
-    switchRow(t("Стекло и анимации"),
-      glass.calm() ? t("Система просит меньше движения: стекло без анимаций.") : t("Если компьютер тормозит, выключите."),
-      { checked: glass.enabled(), onchange: (e) => glass.enable(e.target.checked) }));
+    lookField(),
+    themeField(),
+    // Стекло и движение включаются отдельно: без стекла — плотные панели, без анимаций всё появляется сразу.
+    h("div", { class: "switches" },
+      switchRow(t("Стекло"), t("Полупрозрачные панели. Если компьютер тормозит, выключите."),
+        { checked: glass.enabled(), onchange: (e) => glass.enable(e.target.checked) }),
+      switchRow(t("Анимации"),
+        glass.calm() ? t("Система просит меньше движения: анимаций не будет.") : t("Плавные переходы и движение кнопок."),
+        { checked: glass.animated(), disabled: glass.calm(), onchange: (e) => glass.setAnimated(e.target.checked) })));
 }
 
 /**
@@ -1751,8 +2012,11 @@ function askAmount(product, then) {
     h("div", { class: "row" }, h("button", { class: "btn primary", type: "submit" }, t("Добавить")), h("button", { class: "btn", type: "button", onclick: () => dialog.close() }, t("Отмена")))));
 }
 
-/** Штрихкода нет в каталоге: заводим товар прямо на складе. */
-function askNewProduct(code, then) {
+/**
+ * Новый товар прямо с кассы или склада: штрихкода нет в каталоге или кнопка «Новый товар» в «Товарах».
+ * fresh — открыто кнопкой, а не после неузнанного штрихкода: заголовок другой.
+ */
+function askNewProduct(code, then, fresh = false) {
   const problem = h("p", { class: "problem", role: "alert" });
   const button = h("button", { class: "btn primary", type: "submit" }, t("Завести товар"));
   const form = h("form", { class: "form", onsubmit: (e) => {
@@ -1769,7 +2033,7 @@ function askNewProduct(code, then) {
       }
     });
   } },
-    h("h2", {}, t("Такого товара ещё нет")),
+    h("h2", {}, fresh ? t("Новый товар") : t("Такого товара ещё нет")),
     h("p", { class: "muted" }, t("Заведите его, остальное можно дополнить в кабинете. Нужна связь с сервером.")),
     h("label", { class: "field" }, h("span", {}, t("Название")), h("input", { name: "name", required: true, maxlength: 250, autofocus: true })),
     h("label", { class: "field" }, h("span", {}, t("Единица")), h("select", { name: "unit" }, UNITS().map(([value, label]) => h("option", { value }, label)))),
@@ -1905,6 +2169,12 @@ async function drawDocs() {
 }
 
 // --- Клавиши и запуск ---
+
+
+// Новое оформление может менять раскладку экрана продажи: перерисовать его, чек не трогая.
+window.omborTheme?.onChange(() => {
+  if (tab === "sale" && state.shift && saleDrawnAs && saleDrawnAs !== saleLayout()) drawSale();
+});
 
 document.addEventListener("keydown", (e) => {
   if (!state.logged_in || dialog.open || !$("update").hidden) return;

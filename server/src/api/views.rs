@@ -27,7 +27,7 @@ use crate::models::{
 };
 use crate::num::{self, Parsed};
 use crate::schema::{
-    catalog_barcode, catalog_product, companies_company, companies_device, companies_location,
+    catalog_barcode, catalog_category, catalog_product, companies_company, companies_device, companies_location,
     companies_location_warehouses as links, releases_kassarelease, stock_adjustment, stock_adjustmentitem, stock_receipt,
     stock_receiptitem, stock_stock, stock_supplier, stock_transfer, stock_transferitem, users_user,
 };
@@ -314,7 +314,15 @@ fn catalog(conn: &mut PgConnection, call: &Call, session: &Session) -> AppResult
     }
     let mut codes = barcodes(conn, &rows.iter().map(|p| p.id).collect::<Vec<_>>())?;
     let products: Vec<Value> = rows.iter().map(|p| product_json(p, codes.remove(&p.id).unwrap_or_default())).collect();
-    Ok(Reply::ok(json!({"products": products, "cursor": next, "more": more})))
+    // Категории компании целиком при каждом обмене: их мало, а переименование категории не
+    // меняет товары и курсор бы его не заметил. Касса раскладывает по ним витрину.
+    let categories: Vec<(i64, String)> = catalog_category::table
+        .filter(catalog_category::company_id.nullable().eq(session.user.company_id))
+        .order((catalog_category::name.asc(), catalog_category::id.asc()))
+        .select((catalog_category::id, catalog_category::name))
+        .load(conn)?;
+    let categories: Vec<Value> = categories.into_iter().map(|(id, name)| json!({"id": id, "name": name})).collect();
+    Ok(Reply::ok(json!({"products": products, "cursor": next, "more": more, "categories": categories})))
 }
 
 /// «isoformat|id»: время с поясом и id последнего товара (пусто — 0).
@@ -368,6 +376,7 @@ fn product_json_priced(product: &Product, codes: Vec<String>, price: String) -> 
         "vat": product.vat_percent,
         "is_marked": product.is_marked,
         "active": product.is_active,
+        "category": product.category_id,
     })
 }
 
@@ -867,8 +876,9 @@ fn parse_price(value: &Value) -> Option<(Decimal, String)> {
 }
 
 /// Новый товар по штрихкоду, которого нет в каталоге. Остальное можно дополнить в кабинете.
+/// Новый товар компании. Заводят и склад (неизвестный штрихкод при приёмке), и касса магазина
+/// («Новый товар» в «Товарах»): остальное дополняют в кабинете.
 fn add_product(conn: &mut PgConnection, call: &Call, session: &Session) -> AppResult<Reply> {
-    only(session, place_kind::WAREHOUSE)?;
     let data = body(call)?;
     let company_id = session.location.company_id;
     let name = py::cut(py::strip(&text_or_empty(py::get(&data, "name"))), 250);

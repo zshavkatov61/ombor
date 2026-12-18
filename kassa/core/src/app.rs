@@ -400,6 +400,16 @@ impl Kassa {
         lock(&self.db).search(text)
     }
 
+    /// Категории витрины («Витрина», «Ледяная витрина»).
+    pub fn categories(&self) -> Res<Vec<crate::db::Category>> {
+        lock(&self.db).categories()
+    }
+
+    /// Плитки витрины: товары категории или все.
+    pub fn shelf(&self, category: Option<i64>) -> Res<Vec<Product>> {
+        lock(&self.db).shelf(category)
+    }
+
     pub fn scan(&self, code: &str) -> Res<Option<Found>> {
         lock(&self.db).scan(code)
     }

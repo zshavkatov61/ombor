@@ -693,14 +693,14 @@ impl SettingsView {
     }
 
     /// «Экран»: язык, оформление, тема и стекло. Хранится на этом компьютере (screen.json, язык —
-    /// в кассе) и меняется сразу. «Тема» видна только у Ombor: у остальных оформлений она своя.
+    /// в кассе) и меняется сразу. «Тема» действует на любое оформление: у каждого есть обе.
     fn screen_card(&self, cx: &mut Context<Self>) -> Div {
         let look = Look::get(cx);
         look::glass(v_flex().gap_4().p_6(), Glass::Thick, look::colors(cx).radius_panel, cx)
             .child(ui::title(t!("Экран"), cx))
             .child(self.language.clone())
             .child(skin_field(cx))
-            .when(look.skin == Skin::Ombor, |el| el.child(theme_field(cx)))
+            .child(theme_field(cx))
             // Выключенное стекло — простой вид, всё появляется сразу.
             .child(ui::switch_row(
                 "look",
@@ -720,8 +720,8 @@ impl SettingsView {
 }
 
 /// «Оформление»: Ombor и девять вариантов (lookField в app.js), по два в ряд. Образец — фон
-/// оформления, на нём панель и пятно цвета оплаты; у выбранного рамка цвета отметок. Выбор хранится
-/// в screen.json и меняет цвета и шрифт сразу.
+/// оформления в родной теме, на нём панель и пятно цвета оплаты; у выбранного рамка цвета отметок.
+/// Выбор хранится в screen.json и меняет цвета и шрифт сразу, тема остаётся выбранной.
 fn skin_field(cx: &App) -> Div {
     let p = *look::colors(cx);
     let current = Look::get(cx).skin;
@@ -779,7 +779,7 @@ fn skin_field(cx: &App) -> Div {
     ui::field(
         t!("Оформление"),
         v_flex().gap_1().children(rows),
-        Some(t!("Цвета и шрифт меняются сразу. Тему, светлую или тёмную, выбирают только для Ombor: у остальных она своя.")),
+        Some(t!("Цвета и шрифт меняются сразу. У каждого оформления есть светлая и тёмная тема.")),
         cx,
     )
 }

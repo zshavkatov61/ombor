@@ -637,7 +637,7 @@ impl ReceiveView {
                     .child(
                         div().w(px(REMOVE_W)).flex().justify_end().child(
                             Button::new(("receive-remove", product as u64))
-                                .outline()
+                                // Обычная кнопка, как .btn.small.remove: у outline тёмная тема заливает фон цветом рамки.
                                 .small()
                                 .label(t!("Убрать"))
                                 .on_click(cx.listener(move |this, _, window, cx| this.remove(product, window, cx))),

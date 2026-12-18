@@ -297,7 +297,7 @@ impl OrderView {
                     )
                     .child(
                         Button::new(("order-remove", id as u64))
-                            .outline()
+                            // Обычная кнопка, как .btn.small.remove: у outline тёмная тема заливает фон цветом рамки.
                             .small()
                             .label(t!("Убрать"))
                             .on_click(cx.listener(move |this, _, _, cx| this.remove(id, cx))),

@@ -128,6 +128,16 @@ fn search(app: App, text: String) -> Res<Vec<Product>> {
 }
 
 #[tauri::command(async)]
+fn categories(app: App) -> Res<Vec<kassa::db::Category>> {
+    app.categories()
+}
+
+#[tauri::command(async)]
+fn shelf(app: App, category: Option<i64>) -> Res<Vec<Product>> {
+    app.shelf(category)
+}
+
+#[tauri::command(async)]
 fn scan(app: App, code: String) -> Res<Option<Found>> {
     app.scan(&code)
 }
@@ -330,6 +340,8 @@ pub fn commands<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         change_password,
         sync_now,
         search,
+        categories,
+        shelf,
         scan,
         open_shift,
         close_shift,

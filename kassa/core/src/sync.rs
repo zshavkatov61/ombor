@@ -236,7 +236,13 @@ fn exchange(db: &Mutex<Db>, api: &Api, retry: bool) -> Result<(), Fail> {
         let page = api.get(&query)?;
         let rows = page["products"].as_array().cloned().unwrap_or_default();
         let next = page["cursor"].as_str().unwrap_or_default();
-        current(db, api)?.save_catalog(&rows, next).map_err(local)?;
+        let mut store = current(db, api)?;
+        store.save_catalog(&rows, next).map_err(local)?;
+        // Старый сервер категорий не присылает: тогда прежние остаются.
+        if let Some(categories) = page["categories"].as_array() {
+            store.save_categories(categories).map_err(local)?;
+        }
+        drop(store);
         if page["more"] != true || next == cursor {
             break;
         }

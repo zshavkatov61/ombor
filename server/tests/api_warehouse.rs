@@ -77,9 +77,7 @@ async fn each_place_gets_only_its_own_requests() {
     for path in ["sync", "transfers"] {
         assert_eq!(warehouse.post(path, &json!({})).await.status(), 403, "{path}");
     }
-    for path in ["receipts", "products"] {
-        assert_eq!(store.post(path, &json!({})).await.status(), 403, "{path}");
-    }
+    assert_eq!(store.post("receipts", &json!({})).await.status(), 403);
     assert_eq!(store.get("suppliers").await.status(), 403);
     let (_, stock) = warehouse.get_json("stock").await;
     assert_eq!((&stock["own"], &stock["warehouses"]), (&json!({}), &json!([])));
@@ -174,6 +172,25 @@ async fn unknown_barcode_becomes_a_product() {
     let (status, received) = receipt(&kassa, json!([{"product": product.id, "qty": "3"}]), None).await;
     assert_eq!(status, 201, "{received}");
     assert_eq!(qty(&w.wh1, &product), d("3"));
+}
+
+/// Касса магазина тоже заводит товар («Новый товар» в «Товарах»), он сразу в каталоге компании.
+#[tokio::test]
+async fn store_kassa_creates_a_product_too() {
+    let w = make_world();
+    let (store, _, _) = enter(&format!("{}_shop1", w.prefix), w.device.uuid).await;
+    let body = json!({"name": "Печенье овсяное", "unit": "pcs", "price": "12 000", "barcode": "4780000000777"});
+    let (status, answer) = store.post_json("products", &body).await;
+    assert_eq!(status, 201, "{answer}");
+    let product: Product = catalog_product::table
+        .filter(catalog_product::company_id.eq(w.company.id))
+        .filter(catalog_product::name.eq("Печенье овсяное"))
+        .select(Product::as_select())
+        .first(&mut conn())
+        .unwrap();
+    assert_eq!(product.sale_price, d("12000"));
+    assert_eq!(answer["barcodes"], json!(["4780000000777"]));
+    assert_eq!(store.post("products", &json!({"name": ""})).await.status(), 400);
 }
 
 /// Склад меняет остаток в той же программе: менеджер склада сам, кладовщик с его логином и паролем.

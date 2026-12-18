@@ -322,17 +322,17 @@ async fn catalog_shape_and_cursor() {
     let kassa = Kassa::enter(&format!("{}_shop1", w.prefix), w.device.uuid).await;
     let (status, body) = kassa.get_json("catalog").await;
     assert_eq!(status, 200);
-    assert_eq!(keys(&body), ["products", "cursor", "more"]);
+    assert_eq!(keys(&body), ["products", "cursor", "more", "categories"]);
     let products = body["products"].as_array().unwrap();
     let tea = products.iter().find(|p| p["id"] == json!(w.tea.id)).unwrap();
     assert_eq!(
         *tea,
         json!({"id": w.tea.id, "name": "Чай", "sku": "", "unit": "шт", "whole": true, "price": "15000.00",
-            "barcodes": ["4780000000017"], "mxik": "", "package_code": "", "vat": 0, "is_marked": false, "active": true})
+            "barcodes": ["4780000000017"], "mxik": "", "package_code": "", "vat": 0, "is_marked": false, "active": true, "category": w.tea.category_id})
     );
     assert_eq!(
         keys(tea),
-        ["id", "name", "sku", "unit", "whole", "price", "barcodes", "mxik", "package_code", "vat", "is_marked", "active"]
+        ["id", "name", "sku", "unit", "whole", "price", "barcodes", "mxik", "package_code", "vat", "is_marked", "active", "category"]
     );
     let sugar = products.iter().find(|p| p["id"] == json!(w.sugar.id)).unwrap();
     assert_eq!((&sugar["unit"], &sugar["whole"], &sugar["barcodes"]), (&json!("кг"), &json!(false), &json!([])));
@@ -353,9 +353,29 @@ async fn catalog_shape_and_cursor() {
     let (_, empty) = kassa
         .get_json(&format!("catalog?cursor={}", form_urlencoded::byte_serialize(future.as_bytes()).collect::<String>()))
         .await;
-    assert_eq!(empty, json!({"products": [], "cursor": future, "more": false}));
+    assert_eq!(empty, json!({"products": [], "cursor": future, "more": false, "categories": []}));
     // Пустой cursor — весь каталог.
     assert_eq!(kassa.get_json("catalog?cursor=").await.1["products"].as_array().unwrap().len(), 2);
+}
+
+/// Категории компании приходят с каждым каталогом целиком: витрина кассы раскладывает по ним товары.
+#[tokio::test]
+async fn catalog_carries_categories() {
+    let w = make_world();
+    let category: i64 = diesel::insert_into(catalog_category::table)
+        .values((catalog_category::name.eq("Чай и кофе"), catalog_category::company_id.eq(w.company.id)))
+        .returning(catalog_category::id)
+        .get_result(&mut conn())
+        .unwrap();
+    diesel::update(catalog_product::table.find(w.tea.id))
+        .set(catalog_product::category_id.eq(Some(category)))
+        .execute(&mut conn())
+        .unwrap();
+    let kassa = Kassa::enter(&format!("{}_shop1", w.prefix), w.device.uuid).await;
+    let (_, body) = kassa.get_json("catalog").await;
+    assert_eq!(body["categories"], json!([{"id": category, "name": "Чай и кофе"}]));
+    let tea = body["products"].as_array().unwrap().iter().find(|p| p["id"] == json!(w.tea.id)).unwrap().clone();
+    assert_eq!(tea["category"], json!(category));
 }
 
 #[tokio::test]
@@ -635,7 +655,7 @@ async fn new_product_answer_and_conflict() {
     assert_eq!(
         created,
         json!({"id": created["id"], "name": "Мука", "sku": "", "unit": "кг", "whole": false, "price": "-0.00", "barcodes": [],
-            "mxik": "", "package_code": "", "vat": 0, "is_marked": false, "active": true})
+            "mxik": "", "package_code": "", "vat": 0, "is_marked": false, "active": true, "category": null})
     );
     let saved: (rust_decimal::Decimal, rust_decimal::Decimal) = catalog_product::table
         .find(created["id"].as_i64().unwrap())

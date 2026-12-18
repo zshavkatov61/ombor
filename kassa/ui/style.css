@@ -20,6 +20,14 @@ main { flex: 1; min-height: 0; overflow: auto; }
 
 .top { display: flex; align-items: center; gap: var(--space-md); padding: var(--space-xs) var(--space-md); background: var(--color-paper-2); border-bottom: 1px solid var(--color-rule); }
 .top nav { display: flex; gap: var(--space-3xs); flex: none; }
+/* Части раскладки, которые видны только в некоторых оформлениях (looks.css): название в шапке,
+   значки вкладок, плитка товара, цена за единицу под названием, кнопки − и +, значок «Убрать»,
+   выбор способа оплаты, штрихкод у смены и заголовок с магазином над чеком. Правая часть шапки
+   по умолчанию «растворена» в ней (display: contents) — обычная раскладка не меняется. */
+.brand, .tab-icon, .tile-cell, td small.per, .stepper .step, .remove-icon, .choice.pay-way, .barcode, .cart-head { display: none; }
+.top-right { display: contents; }
+.stepper { display: inline-flex; align-items: center; gap: var(--space-3xs); }
+.tab-icon svg, .remove-icon svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 /* Обёртка вкладок нужна стеклу (glass.css); без него её словно нет. */
 .tabbar { display: contents; }
 .tab-glass, .tab-knob, .tab-lens { display: none; }
@@ -131,6 +139,9 @@ input[aria-invalid=true] { border-color: var(--color-error); background: var(--t
 .sum { display: grid; gap: var(--space-2xs); margin: 0; }
 .sum div { display: flex; justify-content: space-between; gap: var(--space-md); }
 .sum dt { color: var(--color-muted); } .sum dd { margin: 0; white-space: nowrap; }
+/* Смена и «Закрыть смену» — верхняя строка итога, далеко от «Оплаты». */
+.shift-row .muted { white-space: nowrap; }
+.shift-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); padding-bottom: var(--space-sm); border-bottom: 1px solid var(--hairline, var(--color-rule)); }
 .due { display: grid; margin-top: auto; }
 .due b { font-size: 2.75rem; line-height: 1.1; font-weight: 600; letter-spacing: var(--tracking-display); overflow-wrap: anywhere; }
 .blank { padding: var(--space-2xl) var(--space-md); color: var(--color-muted); display: grid; gap: var(--space-xs); justify-items: start; }
@@ -231,3 +242,76 @@ tbody tr.hit { animation: hit 900ms var(--ease-out); }
 .split h3 { margin-top: var(--space-md); }
 .manager { margin: 0; padding: var(--space-xs) var(--space-md) var(--space-md); border: 1px solid var(--color-rule-2); border-radius: var(--radius-card); display: grid; gap: var(--space-sm); }
 .manager legend { padding: 0 var(--space-2xs); font-weight: 600; }
+
+/* ===== Экран продажи «Лента»: чек лентой, крупная карточка товара с цифрами, полоса итога снизу ===== */
+.tape-till { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; gap: 12px; height: 100%; padding: 12px; }
+.tape-body { display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); gap: 16px; min-height: 0; }
+.tape { min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 2px; padding: 16px 20px; border-radius: 4px; background: var(--tape-bg, #FFFFFF); color: var(--tape-ink, #1B1F1E); font-family: var(--font-tape, ui-monospace, "SF Mono", Menlo, Consolas, monospace); font-size: 0.875rem; box-shadow: 0 6px 14px rgb(16 32 31 / 0.14); }
+.tape .muted { color: var(--tape-muted, #4E5A57); }
+.tape-head { display: grid; justify-items: center; gap: 2px; padding-bottom: 10px; border-bottom: 1.5px dashed var(--tape-rule, #BFCBC7); text-align: center; }
+.tape-head .shift-row { width: 100%; margin-top: 8px; padding-bottom: 0; border-bottom: 0; font-family: var(--font-body); }
+.tape-head .shift-row .muted { color: var(--tape-muted, #4E5A57); }
+.tape-line { display: grid; gap: 2px; width: 100%; padding: 8px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.tape-line.on { background: var(--tape-on, #FFF1D6); }
+.tape-name { font-weight: 600; }
+.tape-row { display: flex; justify-content: space-between; gap: var(--space-sm); }
+.tape-empty { padding: var(--space-md) 0; }
+.tape-foot { margin-top: auto; padding-top: 10px; border-top: 1.5px dashed var(--tape-rule, #BFCBC7); display: grid; gap: 4px; }
+.tape-foot > span { display: flex; justify-content: space-between; }
+.tape-total { font-size: 1.2rem; font-weight: 700; }
+.focus { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 16px; min-height: 0; }
+.focus > .blank { grid-column: 1 / -1; }
+.focus-card, .keypad { display: flex; flex-direction: column; gap: 12px; min-height: 0; padding: 24px; border-radius: var(--radius-panel, 24px); background: var(--color-surface); box-shadow: 0 0 0 1px var(--color-rule); }
+.focus-card h2 { margin: 0; font-size: 2rem; line-height: 1.1; }
+.big-step { margin-top: auto; display: flex; align-items: center; gap: 12px; }
+.big-step .step { flex: none; width: 68px; height: 68px; border: 0; border-radius: 20px; background: var(--color-paper-2); color: var(--color-accent-2); font: inherit; font-size: 2rem; cursor: pointer; }
+.big-step .step.plus { background: var(--color-accent-2); color: var(--color-surface); }
+.big-step .step:disabled { opacity: 0.4; cursor: not-allowed; }
+.big-qty { flex: 1; display: grid; justify-items: center; line-height: 1.1; }
+.big-qty b { font-size: 2.5rem; }
+.focus-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-top: 12px; border-top: 1px solid var(--color-rule); }
+.keypad { padding: 16px; }
+.pad-value { font-size: 1.6rem; font-weight: 700; text-align: end; padding: 4px 10px; border-radius: 10px; background: var(--color-paper-2); }
+.keys { flex: 1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: minmax(48px, 1fr); gap: 8px; }
+.key { border: 0; border-radius: 14px; background: var(--color-paper-2); color: var(--color-ink); font: inherit; font-size: 1.4rem; font-weight: 600; cursor: pointer; }
+.key:hover { background: var(--color-paper-3); }
+#totals.tape-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 24px; padding: 20px 24px; border-radius: var(--radius-panel, 24px); background: var(--color-accent-2); color: #FFFFFF; }
+#totals.tape-bar .due { margin: 0; flex: 1 1 260px; }
+#totals.tape-bar .due b { color: #FFFFFF; font-size: 3.5rem; }
+#totals.tape-bar :is(.muted, .link) { color: rgb(255 255 255 / 0.85); }
+.tape-pay { flex: 0 1 340px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.tape-pay #pay { grid-column: 1 / -1; }
+#totals.tape-bar .tape-pay .btn:not(.primary) { min-height: 48px; border: 1.5px solid rgb(255 255 255 / 0.55); background: none; box-shadow: none; color: #FFFFFF; }
+
+/* ===== Экран продажи «Витрина»: категории и плитки слева, короткий чек справа ===== */
+.showcase-till > .left { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+.glass .showcase-till > .left { background: none !important; box-shadow: none !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; padding: 0 !important; }
+.cats { display: flex; flex-wrap: wrap; gap: 8px; }
+.cat { display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 16px 0 12px; border: 0; border-radius: 999px; background: var(--color-surface); color: var(--color-ink); font: inherit; font-weight: 600; cursor: pointer; box-shadow: 0 0 0 1px var(--color-rule); }
+.cat[aria-pressed=true] { background: var(--color-ink); color: var(--color-paper); }
+.cat .dot { width: 10px; height: 10px; border-radius: 3px; background: var(--dot, var(--color-surface)); box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.1); }
+.shelf { flex: 1; min-height: 0; overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); grid-auto-rows: min-content; gap: 12px; }
+.tile-card { position: relative; display: flex; flex-direction: column; justify-content: space-between; gap: 6px; min-height: 116px; padding: 12px 14px; border: 0; border-radius: 18px; background: var(--tile-bg, var(--color-surface)); color: var(--color-ink); font: inherit; text-align: start; cursor: pointer; box-shadow: 0 0 0 1px var(--tile-ring, transparent); }
+.tile-card:active { transform: scale(0.98); }
+.tile-name { font-weight: 700; line-height: 1.2; padding-inline-end: 34px; }
+.tile-foot { display: grid; line-height: 1.25; }
+.tile-price { font-weight: 700; }
+.tile-badge { position: absolute; top: 10px; inset-inline-end: 10px; display: none; place-items: center; min-width: 30px; height: 30px; padding: 0 7px; border-radius: 999px; background: var(--color-ink); color: var(--color-paper); font-size: 0.875rem; font-weight: 700; white-space: nowrap; }
+.tile-card.in-cart .tile-badge { display: grid; }
+:is(.cat, .tile-card)[data-tint="0"] { --tile-bg: var(--tint-0); --dot: var(--dot-0); }
+:is(.cat, .tile-card)[data-tint="1"] { --tile-bg: var(--tint-1); --dot: var(--dot-1); }
+:is(.cat, .tile-card)[data-tint="2"] { --tile-bg: var(--tint-2); --dot: var(--dot-2); }
+:is(.cat, .tile-card)[data-tint="3"] { --tile-bg: var(--tint-3); --dot: var(--dot-3); }
+:is(.cat, .tile-card)[data-tint="4"] { --tile-bg: var(--tint-4); --dot: var(--dot-4); }
+.cat[data-tint] { --tile-bg: initial; }
+.mini-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 12px; }
+.mini-head strong { font-size: 1.2rem; }
+.mini-list { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 4px; }
+.mini-line { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 6px; border-radius: 12px; }
+.mini-line.last { background: var(--row-on, var(--tint-accent)); }
+.mini-qty { flex: none; min-width: 34px; height: 30px; padding: 0 8px; border: 0; border-radius: 8px; background: var(--color-paper-2); color: var(--color-ink); font: inherit; font-weight: 700; cursor: pointer; }
+.mini-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mini-sum { font-weight: 700; white-space: nowrap; }
+.mini-line .btn.small.remove { width: 32px; min-height: 32px; padding: 0; border-color: transparent; background: none; box-shadow: none; color: var(--color-muted); }
+.mini-line .remove-label { display: none; }
+.mini-line .remove-icon { display: inline-grid; }
