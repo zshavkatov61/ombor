@@ -1,6 +1,6 @@
 //! «Витрина» и «Ледяная витрина» (drawShelf, markShelf, pickTile, askSaleAmount и drawShowcaseCart в
 //! app.js, «Экран продажи «Витрина»» в style.css): слева сканер, категории и плитки товаров, справа
-//! короткий чек — количество, название, сумма — и оплата. Чек тот же, что у обычного экрана.
+//! короткий чек — название, под ним − количество + и сумма — и оплата. Чек тот же, что у обычного экрана.
 
 use super::{Line, SaleView, per_unit};
 use crate::look::{self, Glass, Palette, Skin};
@@ -20,6 +20,8 @@ use kassa::{t, tn};
 /// Плитка не уже 170, между плитками 12 (grid-template-columns: repeat(auto-fill, minmax(170px, 1fr))).
 const TILE_MIN: f32 = 170.;
 const GAP: f32 = 12.;
+/// Кнопки − и + короткого чека (.mini-line .stepper в style.css).
+const MINI_STEP: f32 = 40.;
 /// Панель чека справа.
 const RIGHT_W: f32 = 360.;
 
@@ -282,7 +284,16 @@ impl SaleView {
                             ),
                     ),
             )
-            .child(div().id("mini-cart").flex_1().min_h_0().overflow_y_scroll().child(v_flex().gap_1().children(list)))
+            .child(
+                v_flex()
+                    .id("mini-cart")
+                    .flex_1()
+                    .min_h_0()
+                    .gap_1()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.mini_scroll)
+                    .children(list),
+            )
             .child(ui::due(t!("К оплате, сум"), num::money(self.total()), cx))
             .child(self.pay_button(t!("Оплата"), None, cx))
     }
@@ -298,14 +309,13 @@ impl SaleView {
             .role(Role::Button)
             .aria_label(t!("Количество: {name}", name = product.name))
             .flex_none()
-            .min_w(px(34.))
-            .h(px(30.))
+            .min_w(px(48.))
+            .h(px(MINI_STEP))
             .px(px(8.))
-            .rounded(px(8.))
+            .rounded(px(10.))
             .flex()
             .items_center()
             .justify_center()
-            .bg(p.paper_2)
             .font_bold()
             .whitespace_nowrap()
             .child(shown)
@@ -319,34 +329,53 @@ impl SaleView {
                     }))
                 }
             });
-        let row = h_flex()
-            .id(("mini-line", id))
-            .w_full()
-            .min_h(px(44.))
-            .px(px(6.))
-            .py_1()
-            .gap(px(10.))
+        let remove = div()
+            .id(("mini-remove", id))
+            .role(Role::Button)
+            .aria_label(t!("Убрать {name}", name = product.name))
+            .flex_none()
+            .w(px(36.))
+            .h(px(32.))
+            .rounded(px(8.))
+            .flex()
             .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|el| el.bg(p.ink.opacity(0.06)))
+            .child(svg().path(icons::REMOVE).size(px(20.)).text_color(p.muted))
+            .on_click(cx.listener(move |this, _, window, cx| this.remove(id, window, cx)));
+        // Название и ×, под ними − количество + и сумма.
+        let steps = h_flex()
+            .flex_none()
+            .gap_1()
+            .child(self.step_button(id, -1, &product.name, marked, MINI_STEP, p, cx))
+            .child(qty)
+            .child(self.step_button(id, 1, &product.name, marked, MINI_STEP, p, cx));
+        let sum = num::money(num::line_total(product.price, line.qty));
+        let row = v_flex()
+            .id(("mini-line", id))
+            .flex_none()
+            .w_full()
+            .pl(px(10.))
+            .pr(px(6.))
+            .pt_1()
+            .pb(px(6.))
+            .gap(px(2.))
             .rounded(px(12.))
             .when(last, |el| el.bg(p.row_on))
-            .child(qty)
-            .child(div().flex_1().min_w_0().truncate().child(product.name.clone()))
-            .child(div().flex_none().font_bold().whitespace_nowrap().child(num::money(num::line_total(product.price, line.qty))))
             .child(
-                div()
-                    .id(("mini-remove", id))
-                    .role(Role::Button)
-                    .aria_label(t!("Убрать {name}", name = product.name))
-                    .flex_none()
-                    .size(px(32.))
-                    .rounded(px(8.))
-                    .flex()
+                h_flex()
                     .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|el| el.bg(p.ink.opacity(0.06)))
-                    .child(svg().path(icons::REMOVE).size(px(20.)).text_color(p.muted))
-                    .on_click(cx.listener(move |this, _, window, cx| this.remove(id, window, cx))),
+                    .gap(px(10.))
+                    .child(div().flex_1().min_w_0().truncate().font_medium().child(product.name.clone()))
+                    .child(remove),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(steps)
+                    .child(div().flex_none().pr(px(6.)).text_size(px(16.8)).font_bold().whitespace_nowrap().child(sum)),
             );
         self.flash(id, row, if last { Some(p.row_on) } else { None }, p)
     }

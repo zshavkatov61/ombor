@@ -752,7 +752,7 @@ drawShowcaseCart, drawShelf, pickTile, askSaleAmount, shiftRow, screenCard, draw
   новых зависимостей), Windows — `SPI_GETCLIENTAREAANIMATION`; тогда подсказка «Система просит меньше
   движения: анимаций не будет.» и переключатель недоступен (`ui::switch_row_in`). Строки «Стекло и анимации»
   и «Если компьютер тормозит, выключите.» из каталогов убраны.
-- **Раскладка по оформлению** (`Skin::nav`, `sale`, `tab_icons`, `steppers`, `listed`, `pay_way`;
+- **Раскладка по оформлению** (`Skin::nav`, `sale`, `tab_icons`, `listed`, `pay_way`;
   тест `each_look_has_its_own_layout_like_on_the_canvas`). Меню (`shell.rs`, `GlassTabs` и `KassaApp::frame`):
   стеклянная полоса с каплей (значки в строку у Полночи и Ледяной витрины, у Короба выбранная в рамке),
   черта снизу (Риштан), плоские вкладки в белой капсуле-шапке без места, кассир цвета оплаты (Деловая),

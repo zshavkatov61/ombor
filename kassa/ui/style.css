@@ -21,17 +21,26 @@ main { flex: 1; min-height: 0; overflow: auto; }
 .top { display: flex; align-items: center; gap: var(--space-md); padding: var(--space-xs) var(--space-md); background: var(--color-paper-2); border-bottom: 1px solid var(--color-rule); }
 .top nav { display: flex; gap: var(--space-3xs); flex: none; }
 /* Части раскладки, которые видны только в некоторых оформлениях (looks.css): название в шапке,
-   значки вкладок, плитка товара, цена за единицу под названием, кнопки − и +, значок «Убрать»,
+   значки вкладок, плитка товара, цена за единицу под названием, значок «Убрать»,
    выбор способа оплаты, штрихкод у смены и заголовок с магазином над чеком. Правая часть шапки
    по умолчанию «растворена» в ней (display: contents) — обычная раскладка не меняется. */
-.tab-icon, .tile-cell, td small.per, .stepper .step, .remove-icon, .choice.pay-way, .barcode, .cart-head { display: none; }
+.tab-icon, .tile-cell, td small.per, .remove-icon, .choice.pay-way, .barcode, .cart-head { display: none; }
 /* Название программы в шапке есть у каждого оформления; шрифт, размер и цвет оно меняет в looks.css.
    Стоит на одной линии с содержимым панелей под ним, а не с их краем, и не липнет к меню. */
 .brand { flex: none; padding-inline: 16px 10px; white-space: nowrap; font-size: 1.35rem; font-weight: 700; letter-spacing: -0.02em; }
 /* Окно почти наименьшей ширины (1000 px): связь важнее названия, иначе её вытолкнет за край. */
 @media (max-width: 1099.98px) { :root:not([data-look="graphite"], [data-look="tape"], [data-look="showcase"], [data-look="iceshowcase"]) .brand { display: none !important; } }
 .top-right { display: contents; }
-.stepper { display: inline-flex; align-items: center; gap: var(--space-3xs); }
+/* − количество +: есть у каждого оформления, кнопки 44 px, чтобы попадать пальцем. Форму и цвет
+   оформление меняет в looks.css. */
+.stepper { --step: 44px; display: inline-flex; align-items: center; gap: 4px; }
+.stepper .step { flex: none; display: inline-grid; place-items: center; width: var(--step); height: var(--step); padding: 0; border: 0; border-radius: var(--step-radius, 10px); background: var(--step-bg, color-mix(in srgb, var(--color-ink) 10%, transparent)); color: var(--step-ink, var(--color-ink)); font: inherit; font-size: 1.4rem; font-weight: 700; line-height: 1; cursor: pointer; }
+.stepper .step:hover:not(:disabled) { background: var(--step-hover, color-mix(in srgb, var(--color-ink) 18%, transparent)); }
+.stepper .step:active:not(:disabled) { transform: scale(0.94); }
+.stepper .step:disabled { opacity: 0.4; cursor: not-allowed; }
+/* Единицы разной ширины («шт», «кг», «упак») не сдвигают кнопки друг относительно друга. */
+.qty-cell .unit { display: inline-block; min-width: 2.6em; text-align: start; }
+#cart td input.qty { width: 60px; min-height: 44px; text-align: center; font-weight: 600; }
 .tab-icon svg, .remove-icon svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 /* Обёртка вкладок нужна стеклу (glass.css); без него её словно нет. */
 .tabbar { display: contents; }
@@ -342,12 +351,17 @@ tbody tr.hit { animation: hit 900ms var(--ease-out); }
 .cat[data-tint] { --tile-bg: initial; }
 .mini-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 12px; }
 .mini-head strong { font-size: 1.2rem; }
+/* Заголовок чека и его кнопки в одну строку: место нужно строкам товаров. */
+.mini-head .row { flex-wrap: nowrap; gap: 6px; }
+.mini-head .btn.small { padding-inline: 9px; white-space: nowrap; }
 .mini-list { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 4px; }
-.mini-line { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 6px; border-radius: 12px; }
+.mini-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; padding: 4px 6px 6px 10px; border-radius: 12px; }
+.mini-line + .mini-line:not(.last) { box-shadow: 0 -1px 0 var(--color-rule); }
+.mini-line .stepper { --step: 40px; grid-area: 2 / 1; justify-self: start; }
 .mini-line.last { background: var(--row-on, var(--tint-accent)); }
-.mini-qty { flex: none; min-width: 34px; height: 30px; padding: 0 8px; border: 0; border-radius: 8px; background: var(--color-paper-2); color: var(--color-ink); font: inherit; font-weight: 700; cursor: pointer; }
-.mini-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mini-sum { font-weight: 700; white-space: nowrap; }
-.mini-line .btn.small.remove { width: 32px; min-height: 32px; padding: 0; border-color: transparent; background: none; box-shadow: none; color: var(--color-muted); }
+.mini-qty { flex: none; min-width: 48px; height: 40px; padding: 0 8px; border: 0; border-radius: 10px; background: none; color: var(--color-ink); font: inherit; font-weight: 700; cursor: pointer; }
+.mini-name { grid-area: 1 / 1; min-width: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mini-sum { grid-area: 2 / 2; padding-inline-end: 6px; text-align: end; font-size: 1.05rem; font-weight: 700; white-space: nowrap; }
+.mini-line .btn.small.remove { grid-area: 1 / 2; justify-self: end; width: 36px; min-height: 32px; padding: 0; border-color: transparent; background: none; box-shadow: none; color: var(--color-muted); }
 .mini-line .remove-label { display: none; }
 .mini-line .remove-icon { display: inline-grid; }

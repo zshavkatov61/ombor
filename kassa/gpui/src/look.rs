@@ -214,11 +214,6 @@ impl Skin {
         matches!(self, Skin::Graphite | Skin::Tape | Skin::Midnight | Skin::Showcase | Skin::IceShowcase)
     }
 
-    /// − и + у количества и «Убрать» значком ×: у всех, кроме Ombor.
-    pub fn steppers(self) -> bool {
-        self != Skin::Ombor
-    }
-
     /// Строки чека списком (без шапки таблицы, цена за единицу под названием, сумма справа): у всех,
     /// кроме Ombor и Бумаги, у которых таблица.
     pub fn listed(self) -> bool {
@@ -2741,7 +2736,6 @@ mod tests {
         assert_eq!(pick(|s| s.sale() == SaleLayout::Tape), ["tape"]);
         assert_eq!(pick(|s| s.sale() == SaleLayout::Showcase), ["showcase", "iceshowcase"]);
         assert_eq!(pick(|s| !s.listed()), ["ombor", "paper"]);
-        assert_eq!(pick(|s| !s.steppers()), ["ombor"]);
         assert_eq!(pick(|s| s.pay_way()), ["midnight", "mint"]);
         assert_eq!(pick(|s| s.tab_icons()), ["graphite", "midnight", "tape", "showcase", "iceshowcase"]);
     }

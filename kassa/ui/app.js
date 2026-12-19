@@ -664,18 +664,36 @@ function shiftRow() {
 const clearCart = () => { cart = []; drawCart(); $("scan").focus(); };
 const payWith = (way) => () => { payWay = way; askPayment(); };
 
-/** «Витрина»: короткий чек справа — количество, название, сумма; итог и оплата под ним. */
+/**
+ * − количество + у строки чека, одинаково у всех оформлений: штучный товар по одной штуке, весовой
+ * по 0,1. Меньше шага не бывает: убрать — кнопкой. У маркированного количество не меняется.
+ * field: что между кнопками.
+ */
+function stepper(line, field) {
+  const name = line.product.name;
+  const stepBy = line.product.whole ? 1000 : 100;
+  const button = (sign, label) => h("button", { class: "step", type: "button", disabled: !!line.mark, "aria-label": label, onclick: () => {
+    line.qty = Math.max(stepBy, line.qty + sign * stepBy);
+    focusLine = line;
+    drawCart();
+    $("scan").focus();
+  } }, sign < 0 ? "−" : "+");
+  return h("span", { class: "stepper" }, button(-1, t("Меньше: {name}", { name })), field, button(1, t("Больше: {name}", { name })));
+}
+
+/** «Витрина»: короткий чек справа — название, под ним − количество + и сумма; итог и оплата ниже. */
 function drawShowcaseCart() {
   const rows = cart.map((line, i) => {
     const name = line.product.name;
     return h("div", { class: "mini-line" + (i === cart.length - 1 ? " last" : "") },
-      h("button", { class: "mini-qty", type: "button", disabled: !!line.mark, title: t("Количество: {name}", { name }),
-        onclick: () => askSaleAmount(line.product, (amount) => { line.qty = amount; drawCart(); }, line.qty) }, line.product.whole ? qty(line.qty) : `${qty(line.qty)} ${unit(line.product.unit)}`),
       h("span", { class: "mini-name" }, name),
+      stepper(line, h("button", { class: "mini-qty", type: "button", disabled: !!line.mark, "aria-label": t("Количество: {name}", { name }),
+        onclick: () => askSaleAmount(line.product, (amount) => { line.qty = amount; focusLine = line; drawCart(); }, line.qty) }, line.product.whole ? qty(line.qty) : `${qty(line.qty)} ${unit(line.product.unit)}`)),
       h("span", { class: "mini-sum" }, money(lineTotal(line.product.price, line.qty))),
       h("button", { class: "btn small remove", type: "button", "aria-label": t("Убрать {name}", { name }), onclick: () => { cart.splice(i, 1); drawCart(); } },
         h("span", { class: "remove-icon" }, lineIcon(["M6 6l12 12M18 6L6 18"])), h("span", { class: "remove-label" }, t("Убрать"))));
   });
+  const scrolled = $("cart")?.scrollTop ?? 0;
   $("totals").replaceChildren(
     shiftRow(),
     h("div", { class: "mini-head" },
@@ -686,8 +704,15 @@ function drawShowcaseCart() {
     h("div", { class: "mini-list", id: "cart" }, ...(rows.length ? rows : [h("p", { class: "muted" }, t("Чек пуст. Отсканируйте первый товар."))])),
     h("div", { class: "due" }, h("span", { class: "muted" }, t("К оплате, сум")), h("b", {}, money(total()))),
     h("button", { class: "btn primary huge", type: "button", id: "pay", disabled: !cart.length, onclick: askPayment }, t("Оплата"), " ", h("kbd", {}, "F9")));
+  showLine($("cart"), scrolled, rows);
   markShelf();
   glass.cartDrawn(rows, cart, $("totals").querySelector(".due b"));
+}
+
+/** Чек после перерисовки стоит там же, где стоял, и видна строка, которую тронули последней. */
+function showLine(box, scrolled, rows) {
+  box.scrollTop = scrolled;
+  rows[cart.indexOf(focusLine)]?.scrollIntoView({ block: "nearest" });
 }
 
 /** «Лента»: строка, которую тронули последней (пробили или выбрали), крупно; цифры для количества. */
@@ -765,6 +790,7 @@ function drawCart() {
   const box = $("cart");
   if (!box) return;
   discount = Math.min(discount, gross());
+  const scrolled = box.scrollTop;
   let rows = [];
   if (!cart.length) {
     discount = 0;
@@ -780,17 +806,11 @@ function drawCart() {
           const value = parse(e.target.value, 3);
           if (!value || (line.product.whole && value % 1000)) toast(line.product.whole ? t("Нужно целое число больше нуля") : t("Нужно число больше нуля"), true);
           else line.qty = value;
+          focusLine = line;
           drawCart();
         },
       });
       const short = line.product.stock < line.qty;
-      // − и +: штучный товар по одной штуке, весовой по 0,1. Меньше шага не бывает: убрать — кнопкой.
-      const stepBy = line.product.whole ? 1000 : 100;
-      const step = (sign) => () => {
-        line.qty = Math.max(stepBy, line.qty + sign * stepBy);
-        drawCart();
-        $("scan").focus();
-      };
       const name = line.product.name;
       return h("tr", { class: i === cart.length - 1 ? "last" : null },
         h("td", { class: "tile-cell" }, h("span", { class: "tile", "aria-hidden": "true", style: `--tile-hue: ${avatarHue(name)}` }, name.trim().charAt(0).toUpperCase())),
@@ -799,10 +819,7 @@ function drawCart() {
           short && h("small", { class: "minus" }, t("По учёту осталось {qty}", { qty: `${qty(line.product.stock)} ${unit(line.product.unit)}` })), line.mark && h("small", {}, t("Маркировка отсканирована"))),
         h("td", { class: "num price-cell" }, money(line.product.price)),
         h("td", { class: "num qty-cell" },
-          h("span", { class: "stepper" },
-            h("button", { class: "step", type: "button", disabled: !!line.mark, "aria-label": t("Меньше: {name}", { name }), onclick: step(-1) }, "−"),
-            field,
-            h("button", { class: "step", type: "button", disabled: !!line.mark, "aria-label": t("Больше: {name}", { name }), onclick: step(1) }, "+")),
+          stepper(line, field),
           h("span", { class: "unit" }, ` ${unit(line.product.unit)}`)),
         sum,
         h("td", { class: "num" }, h("button", { class: "btn small remove", type: "button", "aria-label": t("Убрать {name}", { name }), onclick: () => { cart.splice(i, 1); drawCart(); $("scan").focus(); } },
@@ -812,7 +829,7 @@ function drawCart() {
       h("table", {},
         h("thead", {}, h("tr", {}, h("th", { class: "tile-cell" }), h("th", {}, t("Товар")), h("th", { class: "num price-cell" }, t("Цена")), h("th", { class: "num" }, t("Количество")), h("th", { class: "num" }, t("Сумма")), h("th", {}))),
         h("tbody", {}, rows)));
-    box.scrollTop = box.scrollHeight;
+    showLine(box, scrolled, rows);
   }
   $("totals").replaceChildren(
     // Смена и её закрытие — наверху, подальше от «Оплаты»: промахнуться нельзя.

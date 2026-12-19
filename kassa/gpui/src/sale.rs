@@ -31,8 +31,10 @@ const ROW_H: f32 = 60.;
 const REMOVE_W: f32 = 118.;
 /// Строка чека списком (min-height 62 в looks.css).
 const LIST_ROW_H: f32 = 62.;
-/// Колонка «Количество» у Бумаги: − поле + и единица.
-const PAPER_QTY_W: f32 = 184.;
+/// Колонка «Количество» таблицы: − поле + и единица.
+const QTY_W: f32 = 196.;
+/// Кнопки − и + у строки чека (--step в style.css): по ним попадают пальцем.
+const STEP: f32 = 44.;
 
 /// Строка чека. id не меняется, пока строка в чеке: по нему находят её поле количества.
 struct Line {
@@ -101,6 +103,8 @@ pub struct SaleView {
     focus_line: Option<u64>,
     pad: String,
     tape_scroll: ScrollHandle,
+    /// Короткий чек витрин: показать строку, которую тронули последней.
+    mini_scroll: ScrollHandle,
     /// Витрины: категории, выбранная категория (None — все), плитки, номер последнего чтения.
     categories: Vec<Category>,
     category: Option<i64>,
@@ -154,6 +158,7 @@ impl SaleView {
             focus_line: None,
             pad: String::new(),
             tape_scroll: ScrollHandle::new(),
+            mini_scroll: ScrollHandle::new(),
             categories: Vec::new(),
             category: None,
             shelf: Vec::new(),
@@ -488,6 +493,7 @@ impl SaleView {
             self.list.scroll_to_item(ix, ScrollStrategy::Center);
             // Первый ребёнок ленты — шапка с магазином.
             self.tape_scroll.scroll_to_item(ix + 1);
+            self.mini_scroll.scroll_to_item(ix);
         }
     }
 
@@ -720,23 +726,19 @@ impl SaleView {
 
     // ------------------------------------------------------------------ вид
 
-    /// Строки чека (uniform_list, drawCart в app.js): у Ombor таблица с полем количества и «Убрать», у
-    /// Бумаги та же таблица с − и + и значком ×, у остальных оформлений строки списком (looks.css,
+    /// Строки чека (uniform_list, drawCart в app.js): у Ombor и Бумаги
+    /// таблица, − количество + есть у всех, у остальных оформлений строки списком (looks.css,
     /// «Раскладка оформлений»).
     fn render_rows(&mut self, range: Range<usize>, _: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = *look::colors(cx);
         let last = self.lines.len().saturating_sub(1);
         range
             .filter_map(|ix| self.lines.get(ix).map(|line| (ix, line)))
-            .map(|(ix, line)| {
-                if !p.skin.steppers() {
-                    self.table_row(line, &p, cx)
-                } else if !p.skin.listed() {
-                    self.paper_row(line, &p, cx)
-                } else {
-                    self.list_row(line, ix == last, &p, cx)
-                }
-            })
+            .map(
+                |(ix, line)| {
+                    if !p.skin.listed() { self.table_row(line, &p, cx) } else { self.list_row(line, ix == last, &p, cx) }
+                },
+            )
             .collect()
     }
 
@@ -779,7 +781,8 @@ impl SaleView {
         }))
     }
 
-    /// Ombor: таблица — название, цена, поле количества и единица, сумма, «Убрать».
+    /// Ombor и Бумага: таблица — название, цена, − количество + и единица, сумма. «Убрать» у Ombor
+    /// кнопкой с подписью, у Бумаги значком.
     fn table_row(&self, line: &Line, p: &look::Palette, cx: &mut Context<Self>) -> AnyElement {
         let product = &line.product;
         let id = line.id;
@@ -795,61 +798,28 @@ impl SaleView {
             .border_b_1()
             .border_color(p.row_rule)
             .child(name)
-            .child(div().w(px(110.)).text_right().child(num::money(product.price)))
+            .child(div().w(px(90.)).flex_none().text_right().child(num::money(product.price)))
             .child(
                 h_flex()
-                    .w(px(170.))
-                    .gap_2()
-                    .justify_end()
-                    .child(
-                        self.qty_field(line, 96., cx).child(
-                            look::input(Input::new(&line.input), cx)
-                                .id(("qty", id))
-                                .aria_label(t!("Количество: {name}", name = product.name)),
-                        ),
-                    )
-                    .child(div().w(px(48.)).text_color(p.muted).child(kassa::i18n::unit(&product.unit))),
+                    .w(px(QTY_W))
+                    .flex_none()
+                    .gap_1()
+                    .justify_center()
+                    .child(self.stepper(line, p, cx))
+                    .child(div().w(px(36.)).text_color(p.muted).child(kassa::i18n::unit(&product.unit))),
             )
-            .child(div().w(px(130.)).text_right().child(num::money(num::line_total(product.price, line.qty))))
-            .child(
+            .child(div().w(px(110.)).flex_none().text_right().child(num::money(num::line_total(product.price, line.qty))))
+            .child(if p.skin == Skin::Ombor {
                 div().w(px(REMOVE_W)).flex().justify_end().child(
                     Button::new(("remove", id))
                         // Обычная кнопка, как .btn.small.remove: у outline тёмная тема заливает фон цветом рамки.
                         .small()
                         .label(t!("Убрать"))
                         .on_click(cx.listener(move |this, _, window, cx| this.remove(id, window, cx))),
-                ),
-            );
-        self.flash(id, row, None, p)
-    }
-
-    /// Бумага: та же таблица, но − и + у количества и «Убрать» значком.
-    fn paper_row(&self, line: &Line, p: &look::Palette, cx: &mut Context<Self>) -> AnyElement {
-        let product = &line.product;
-        let id = line.id;
-        let name =
-            v_flex().flex_1().min_w_0().child(div().truncate().child(product.name.clone())).children(Self::line_notes(line, p));
-        let row = h_flex()
-            .id(("line", id))
-            .w_full()
-            .h(px(ROW_H))
-            .px_3()
-            .gap_3()
-            .items_center()
-            .border_b_1()
-            .border_color(p.row_rule)
-            .child(name)
-            .child(div().w(px(110.)).text_right().child(num::money(product.price)))
-            .child(
-                h_flex()
-                    .w(px(PAPER_QTY_W))
-                    .gap_1()
-                    .justify_center()
-                    .child(self.stepper(line, p, cx))
-                    .child(div().w(px(36.)).text_color(p.muted).child(kassa::i18n::unit(&product.unit))),
-            )
-            .child(div().w(px(130.)).text_right().child(num::money(num::line_total(product.price, line.qty))))
-            .child(div().w(px(40.)).flex().justify_end().child(self.remove_icon(line, p, cx)));
+                )
+            } else {
+                div().w(px(40.)).flex().justify_end().child(self.remove_icon(line, p, cx))
+            });
         self.flash(id, row, None, p)
     }
 
@@ -915,19 +885,19 @@ impl SaleView {
         let skin = p.skin;
         let id = line.id;
         let name = &line.product.name;
-        // Поле количества: у Бумаги, Графита, Полночи и Риштана в рамке, у остальных — просто число.
-        let framed = matches!(skin, Skin::Paper | Skin::Graphite | Skin::Midnight | Skin::Rishtan);
+        // Поле количества: у Ombor, Бумаги, Графита, Полночи и Риштана в рамке, у остальных — просто число.
+        let framed = matches!(skin, Skin::Ombor | Skin::Paper | Skin::Graphite | Skin::Midnight | Skin::Rishtan);
         let input = Input::new(&line.input).id(("qty", id)).aria_label(t!("Количество: {name}", name = name)).text_center();
         let input = if framed {
-            look::input(input, cx).h(px(if skin == Skin::Paper { 36. } else { 40. }))
+            look::input(input, cx).h(px(STEP))
         } else {
             input.appearance(false).when(skin == Skin::Business, |input| input.font_extrabold())
         };
         let field = self.qty_field(line, 58., cx).child(input);
         // Короб: число между кнопками в чёрных стенках.
         let field =
-            if skin == Skin::Box { field.h(px(36.)).flex().items_center().border_x_2().border_color(p.ink) } else { field };
-        let track = h_flex().flex_none().items_center().gap(px(2.));
+            if skin == Skin::Box { field.h(px(STEP)).flex().items_center().border_x_2().border_color(p.ink) } else { field };
+        let track = h_flex().flex_none().items_center().gap(px(4.));
         let track = match skin {
             Skin::Dusk => track.p(px(3.)).rounded_full().bg(p.ink.opacity(0.07)).shadow(vec![look::shadow(
                 p.ink.opacity(0.1),
@@ -946,23 +916,30 @@ impl SaleView {
             Skin::Business => track.p(px(3.)).border_1().border_color(p.rule).rounded(px(12.)).bg(p.surface),
             _ => track,
         };
-        track.child(self.step_button(id, -1, name, !line.mark.is_empty(), p, cx)).child(field).child(self.step_button(
-            id,
-            1,
-            name,
-            !line.mark.is_empty(),
-            p,
-            cx,
-        ))
+        let off = !line.mark.is_empty();
+        track
+            .child(self.step_button(id, -1, name, off, STEP, p, cx))
+            .child(field)
+            .child(self.step_button(id, 1, name, off, STEP, p, cx))
     }
 
-    fn step_button(&self, id: u64, sign: i64, name: &str, off: bool, p: &look::Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// Кнопка − или + размером size: заливка видна у любого оформления, форма и цвет свои (.step).
+    #[allow(clippy::too_many_arguments)]
+    fn step_button(
+        &self,
+        id: u64,
+        sign: i64,
+        name: &str,
+        off: bool,
+        size: f32,
+        p: &look::Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let (key, label, glyph) = if sign < 0 {
             ("less", t!("Меньше: {name}", name = name), "−")
         } else {
             ("more", t!("Больше: {name}", name = name), "+")
         };
-        let hover = p.paper_3;
         let el = div()
             .id((key, id))
             .role(Role::Button)
@@ -971,35 +948,34 @@ impl SaleView {
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(18.4))
-            .line_height(px(18.4))
+            .size(px(size))
+            .text_size(px(22.4))
+            .line_height(px(22.4))
+            .font_bold()
             .text_color(p.ink)
             .child(glyph);
+        let (fill, hover) = (p.ink.opacity(0.10), p.ink.opacity(0.18));
         let el = match p.skin {
-            Skin::Graphite => el.size(px(40.)).rounded_full().bg(p.paper_3).text_size(px(20.)),
-            Skin::Dusk => el.size(px(34.)).rounded_full().hover(|el| el.bg(p.ink.opacity(0.08))),
-            Skin::Ice => el.size(px(36.)).rounded_full().hover(|el| el.bg(p.ink.opacity(0.06))),
-            Skin::Midnight => el.size(px(44.)).rounded(px(10.)).bg(p.paper_3).font_bold(),
+            Skin::Graphite => el.rounded_full().bg(fill).hover(|el| el.bg(hover)),
+            Skin::Dusk => el.rounded_full().bg(p.ink.opacity(0.14)).hover(|el| el.bg(p.ink.opacity(0.22))),
+            Skin::Ice => el.rounded_full().bg(p.ink.opacity(0.09)).hover(|el| el.bg(hover)),
+            Skin::Midnight => el.rounded(px(10.)).bg(p.paper_3).hover(|el| el.bg(hover)),
             Skin::Mint => el
-                .size(px(38.))
                 .rounded_full()
                 .bg(p.surface)
                 .text_color(p.accent_2)
-                .font_bold()
-                .shadow(vec![look::shadow(hsla(222. / 360., 0.47, 0.11, 0.1), 0., 1., 3., 0., false)]),
+                .shadow(vec![look::shadow(hsla(222. / 360., 0.47, 0.11, 0.14), 0., 1., 3., 0., false)])
+                .hover(|el| el.bg(p.paper_3)),
             Skin::Rishtan => el
-                .size(px(40.))
                 .rounded_full()
                 .border(px(1.5))
-                .border_color(p.rule_2)
+                .border_color(p.accent_2)
                 .bg(p.surface)
                 .text_color(p.accent_2)
                 .hover(|el| el.bg(hover)),
-            Skin::Box => el.size(px(36.)).bg(p.surface).hover(|el| el.bg(hover)),
-            Skin::Business => el.size(px(36.)).rounded(px(9.)).bg(p.paper_2).hover(|el| el.bg(hover)),
-            _ => {
-                el.size(px(36.)).rounded(p.radius_input).border_1().border_color(p.rule_2).bg(p.surface).hover(|el| el.bg(hover))
-            }
+            Skin::Box => el.bg(p.surface).hover(|el| el.bg(hover)),
+            Skin::Business => el.rounded(px(9.)).bg(p.paper_3).hover(|el| el.bg(hover)),
+            _ => el.rounded(px(10.)).bg(fill).hover(|el| el.bg(hover)),
         };
         if off {
             return el.opacity(0.4);
@@ -1052,25 +1028,15 @@ impl SaleView {
         // Шапка таблицы только у Ombor и Бумаги; у остальных строки списком.
         let header = match p.skin {
             _ if p.skin.listed() => None,
-            Skin::Ombor => Some(
+            _ => Some(
                 ui::head(cx)
                     .h(px(37.))
                     .child(div().flex_1().child(t!("Товар")))
-                    .child(div().w(px(110.)).text_right().child(t!("Цена")))
-                    .child(div().w(px(170.)).text_right().child(t!("Количество")))
-                    .child(div().w(px(130.)).text_right().child(t!("Сумма")))
-                    .child(div().w(px(REMOVE_W))),
+                    .child(div().w(px(90.)).flex_none().text_right().child(t!("Цена")))
+                    .child(div().w(px(QTY_W)).flex_none().pl(px(44.)).child(t!("Количество")))
+                    .child(div().w(px(110.)).flex_none().text_right().child(t!("Сумма")))
+                    .child(div().w(px(if p.skin == Skin::Ombor { REMOVE_W } else { 40. })).flex_none()),
             ),
-            Skin::Paper => Some(
-                ui::head(cx)
-                    .h(px(37.))
-                    .child(div().flex_1().child(t!("Товар")))
-                    .child(div().w(px(110.)).text_right().child(t!("Цена")))
-                    .child(div().w(px(PAPER_QTY_W)).text_center().child(t!("Количество")))
-                    .child(div().w(px(130.)).text_right().child(t!("Сумма")))
-                    .child(div().w(px(40.))),
-            ),
-            _ => None,
         };
         v_flex()
             .size_full()

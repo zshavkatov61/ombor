@@ -520,16 +520,12 @@
 
 /* ================= Раскладка оформлений, как на холсте =================
  * Не только цвета: у каждого оформления своя шапка, строки чека и правая панель. Части, которых
- * нет в обычном «Ombor» (значки вкладок, плитка товара, цена за единицу, − и +,
+ * нет в обычном «Ombor» (значки вкладок, плитка товара, цена за единицу,
  * значок «Убрать», способ оплаты, штрихкод, заголовок над чеком), есть в разметке всегда и скрыты
  * в style.css; здесь оформление их показывает и раскладывает. */
 
-/* Все, кроме «Ombor»: − и + у количества, «Убрать» значком. Общие правила раздела весят столько же,
+/* Все, кроме «Ombor»: «Убрать» значком. Общие правила раздела весят столько же,
    сколько правила одного оформления ниже (:root и один атрибут), поэтому оформление их перекрывает. */
-:root:not([data-look="ombor"]) .stepper .step { display: inline-grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 1px solid var(--color-rule-2); border-radius: var(--radius-input); background: var(--color-surface); color: var(--color-ink); font: inherit; font-size: 1.15rem; line-height: 1; cursor: pointer; }
-:root:not([data-look="ombor"]) .stepper .step:disabled { opacity: 0.4; cursor: not-allowed; }
-:root:not([data-look="ombor"]) .stepper .step:hover:not(:disabled) { background: var(--color-paper-3); }
-:root:not([data-look="ombor"]) #cart td input.qty { width: 58px; text-align: center; }
 :root:not([data-look="ombor"]) .remove-label { display: none; }
 :root:not([data-look="ombor"]) .remove-icon { display: inline-grid; }
 :root:not([data-look="ombor"]) #cart .btn.small.remove { width: 40px; min-height: 40px; padding: 0; border-color: transparent; background: none; box-shadow: none; color: var(--color-muted); }
@@ -568,11 +564,11 @@
 :root:is([data-look="graphite"], [data-look="tape"]) body:has(> .top:not([hidden])) > main { grid-column: 2; grid-row: 2; }
 :root[data-look="graphite"] #cart tr { margin-bottom: 8px; border: 0; border-radius: 14px; background: var(--color-surface); }
 :root[data-look="graphite"] #cart tr.last { background: var(--color-paper-3); }
-:root[data-look="graphite"] .stepper .step { width: 40px; height: 40px; border: 0; border-radius: 50%; background: var(--color-paper-3); font-size: 1.25rem; }
+:root[data-look="graphite"] .stepper { --step-radius: 50%; }
 
 /* C · Сумерки: строки с тонкими линиями, − и + в капсуле, «Убрать» в кружке. */
 :root[data-look="dusk"] .stepper { padding: 3px; border-radius: 999px; background: color-mix(in srgb, var(--color-ink) 7%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-ink) 10%, transparent); }
-:root[data-look="dusk"] .stepper .step { width: 34px; height: 34px; border: 0; border-radius: 50%; background: none; }
+:root[data-look="dusk"] .stepper { --step-radius: 50%; --step-bg: color-mix(in srgb, var(--color-ink) 14%, transparent); --step-hover: color-mix(in srgb, var(--color-ink) 22%, transparent); }
 :root[data-look="dusk"] #cart td input.qty { border: 0; background: none; box-shadow: none; }
 :root[data-look="dusk"] #cart .btn.small.remove { border-radius: 50%; background: color-mix(in srgb, var(--color-ink) 6%, transparent); }
 
@@ -584,7 +580,7 @@
 @media (max-width: 1239.98px) { :root[data-look="midnight"] .top nav button .tab-icon { display: none; } }
 :root[data-look="midnight"] #cart .tile-cell { display: block; }
 :root[data-look="midnight"] .tile { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 10px; background: oklch(80% 0.12 var(--tile-hue, 265)); color: #020617; font-family: var(--font-display); font-size: 1.1rem; font-weight: 700; }
-:root[data-look="midnight"] .stepper .step { width: 44px; height: 44px; border: 0; border-radius: 10px; background: var(--color-paper-3); font-weight: 700; }
+:root[data-look="midnight"] .stepper { --step-bg: var(--color-paper-3); }
 :root[data-look="midnight"] #cart .btn.small.remove { width: 44px; min-height: 44px; border-radius: 10px; background: var(--tint-error); color: var(--color-error); }
 :root[data-look="midnight"] .choice.pay-way, :root[data-look="mint"] .choice.pay-way { display: grid; margin-top: auto; }
 :root[data-look="midnight"] .pay-way + .due, :root[data-look="mint"] .pay-way + .due { margin-top: 0; }
@@ -592,7 +588,8 @@
 /* E · Мята: строки белыми карточками с мягкой тенью, круглые − и + на мятной дорожке, способ оплаты. */
 :root[data-look="mint"] #cart tr { margin-bottom: 10px; border: 0; border-radius: 18px; background: var(--color-surface); box-shadow: 0 1px 2px rgb(15 23 42 / 0.04), 0 4px 14px rgb(5 150 105 / 0.06); }
 :root[data-look="mint"] .stepper { padding: 4px; border-radius: 999px; background: var(--color-paper-2); }
-:root[data-look="mint"] .stepper .step { width: 38px; height: 38px; border: 0; border-radius: 50%; background: var(--color-surface); color: var(--color-accent-2); box-shadow: 0 1px 3px rgb(15 23 42 / 0.1); font-weight: 700; }
+:root[data-look="mint"] .stepper { --step-radius: 50%; --step-bg: var(--color-surface); --step-hover: var(--color-paper-3); --step-ink: var(--color-accent-2); }
+:root[data-look="mint"] .stepper .step { box-shadow: 0 1px 3px rgb(15 23 42 / 0.14); }
 :root[data-look="mint"] #cart td input.qty { border: 0; background: none; box-shadow: none; }
 :root[data-look="mint"] #cart .btn.small.remove { color: var(--color-error); }
 
@@ -604,7 +601,8 @@
 :root[data-look="rishtan"] .top nav { gap: var(--space-lg); }
 :root[data-look="rishtan"] .top nav button, :root.glass[data-look="rishtan"] .top nav button { padding: 0 2px; border-radius: 0; border-bottom: 3px solid transparent; background: none; color: var(--color-ink-2); }
 :root[data-look="rishtan"] .top nav button[aria-current], :root.glass[data-look="rishtan"][data-glass] .top nav button[aria-current] { border-bottom-color: var(--color-accent-2); background: none; color: var(--color-accent-2); font-weight: 700; }
-:root[data-look="rishtan"] .stepper .step { width: 40px; height: 40px; border: 1.5px solid var(--color-rule-2); border-radius: 50%; background: var(--color-surface); color: var(--color-accent-2); }
+:root[data-look="rishtan"] .stepper { --step-radius: 50%; --step-bg: var(--color-surface); --step-ink: var(--color-accent-2); }
+:root[data-look="rishtan"] .stepper .step { border: 1.5px solid var(--color-accent-2); }
 
 /* G · Короб: название шрифтом итога, выбранная вкладка в рамке, строки пунктиром,
    − количество + одним брусом в рамке, штрихкод у смены. */
@@ -612,15 +610,15 @@
 :root[data-look="box"] .top nav button[aria-current], :root.glass[data-look="box"][data-glass] .top nav button[aria-current] { box-shadow: inset 0 0 0 2px var(--color-ink); }
 :root[data-look="box"] #cart tr { border-bottom: 1.5px dashed var(--color-rule-2); }
 :root[data-look="box"] .stepper { gap: 0; border: 2px solid var(--color-ink); border-radius: 6px; overflow: hidden; }
-:root[data-look="box"] .stepper .step { border: 0; border-radius: 0; background: var(--color-surface); }
-:root[data-look="box"] #cart td input.qty { min-height: 36px; border: 0; border-inline: 2px solid var(--color-ink); border-radius: 0; box-shadow: none; }
+:root[data-look="box"] .stepper { --step-radius: 0; --step-bg: var(--color-surface); }
+:root[data-look="box"] #cart td input.qty { min-height: 44px; border: 0; border-inline: 2px solid var(--color-ink); border-radius: 0; box-shadow: none; }
 :root[data-look="box"] #cart .btn.small.remove { color: var(--color-accent-2); }
 :root[data-look="box"] .barcode { display: block; flex: none; width: 80px; height: 32px; background: repeating-linear-gradient(90deg, var(--color-ink) 0 2px, transparent 2px 4px, var(--color-ink) 4px 5px, transparent 5px 8px, var(--color-ink) 8px 11px, transparent 11px 13px); }
 :root[data-look="box"] .shift-row .muted { margin-inline-end: auto; }
 
 /* H · Лёд: строки прямо на фоне, − и + в стеклянной капсуле. */
 :root[data-look="ice"] .stepper { padding: 3px; border-radius: 999px; background: color-mix(in srgb, var(--color-surface) 60%, transparent); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.6), 0 4px 14px rgb(28 35 48 / 0.08); }
-:root[data-look="ice"] .stepper .step { width: 36px; height: 36px; border: 0; border-radius: 50%; background: none; }
+:root[data-look="ice"] .stepper { --step-radius: 50%; --step-bg: color-mix(in srgb, var(--color-ink) 9%, transparent); }
 :root[data-look="ice"] #cart td input.qty { border: 0; background: none; box-shadow: none; }
 
 /* I · Деловая: вся шапка — белая капсула с названием, магазин над чеком, плитка-значок у товара,
@@ -639,7 +637,7 @@
 :root[data-look="business"] .tile { display: block; width: 44px; height: 44px; border-radius: 50%; background: var(--tint-accent); color: transparent; font-size: 0; position: relative; }
 :root[data-look="business"] .tile::before { content: ""; position: absolute; inset: 12px; background: var(--color-accent); -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 8l-9-5-9 5 9 5 9-5zM3 8v8l9 5 9-5V8M12 13v8'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 8l-9-5-9 5 9 5 9-5zM3 8v8l9 5 9-5V8M12 13v8'/%3E%3C/svg%3E") center / contain no-repeat; }
 :root[data-look="business"] .stepper { padding: 3px; border: 1px solid var(--color-rule); border-radius: 12px; background: var(--color-surface); }
-:root[data-look="business"] .stepper .step { border: 0; border-radius: 9px; background: var(--color-paper-2); }
+:root[data-look="business"] .stepper { --step-radius: 9px; --step-bg: var(--color-paper-3); }
 :root[data-look="business"] #cart td input.qty { border: 0; background: none; box-shadow: none; font-weight: 800; }
 :root[data-look="business"] #cart .btn.small.remove { color: var(--color-error); }
 :root[data-look="business"] #totals .sum { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.4fr) minmax(0, 0.8fr); gap: var(--space-xs); }
