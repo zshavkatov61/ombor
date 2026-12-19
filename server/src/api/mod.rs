@@ -71,9 +71,6 @@ pub enum Route {
     Products,
     /// Минимальный остаток товара в месте программы: products/<id>/minimum. В Django не было.
     Minimum(i64),
-    /// Удаление товара программой склада: products/<id>/remove. GET — можно ли и что будет,
-    /// POST убирает. В Django не было.
-    ProductRemove(i64),
     /// Оприходование и списание из программы. В Django такого адреса не было.
     Adjustments,
     /// Профиль вошедшего в программу. В Django такого адреса не было.
@@ -91,7 +88,7 @@ impl Route {
     pub fn methods(&self) -> &'static [&'static str] {
         match self {
             Route::Catalog | Route::Stock | Route::KassaUpdate | Route::Suppliers | Route::Profile => GET,
-            Route::Transfers | Route::Receipts | Route::Adjustments | Route::ProductRemove(_) => GET_POST,
+            Route::Transfers | Route::Receipts | Route::Adjustments => GET_POST,
             Route::Login
             | Route::Logout
             | Route::Sync
@@ -142,9 +139,6 @@ impl Route {
             Route::Minimum(_) => {
                 ("Minimum", "Минимальный остаток товара в месте программы. Задаёт менеджер места или руководитель компании.")
             }
-            Route::ProductRemove(_) => {
-                ("Product Remove", "Убирает товар из касс и складов. Подтверждает менеджер склада или руководитель компании.")
-            }
             Route::Adjustments => (
                 "Adjustments",
                 "Оприходование и списание в программе. Остаток меняет менеджер места: за другого вошедшего он вводит \
@@ -182,11 +176,10 @@ pub fn resolve(path: &str) -> Option<Route> {
             }
             // Число больше i64 — такого товара точно нет; пустой номер не число.
             let pk: i64 = pk.parse().ok()?;
-            match action {
-                "minimum" => Route::Minimum(pk),
-                "remove" => Route::ProductRemove(pk),
-                _ => return None,
+            if action != "minimum" {
+                return None;
             }
+            Route::Minimum(pk)
         }
         _ => {
             // ^transfers/(?P<pk>\d+)/(?P<action>receive|cancel)$
@@ -328,9 +321,8 @@ async fn answer(state: &AppState, call: Call) -> Reply {
     if call.route == Route::Login && call.method == "POST" {
         return views::login(state, &context, call).await;
     }
-    // Изменение остатка, минимум и удаление товара за другого вошедшего считают пароль менеджера,
-    // тоже без соединения.
-    if matches!(call.route, Route::Adjustments | Route::Minimum(_) | Route::ProductRemove(_)) && call.method == "POST" {
+    // Изменение остатка и минимум за другого вошедшего считают пароль менеджера, тоже без соединения.
+    if matches!(call.route, Route::Adjustments | Route::Minimum(_)) && call.method == "POST" {
         return views::adjust(state, &context, call).await;
     }
     // Смена пароля считает старый и новый пароль, тоже без соединения.

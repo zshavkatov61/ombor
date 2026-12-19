@@ -5,6 +5,7 @@ use crate::api::{Api, Fail, encode};
 use crate::db::{Db, Res, now, receipt_json};
 use crate::t;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard};
 
 pub fn lock(db: &Mutex<Db>) -> MutexGuard<'_, Db> {
@@ -199,6 +200,33 @@ pub fn run(db: &Mutex<Db>, retry: bool) -> Result<(), Fail> {
     result
 }
 
+/// Изменения каталога с прошлого раза, а с seen — весь каталог сначала: номера его товаров
+/// складываются туда. Возвращает, сколько товаров у компании на сервере.
+fn pull_catalog(db: &Mutex<Db>, api: &Api, mut seen: Option<&mut HashSet<i64>>) -> Result<Option<i64>, Fail> {
+    let local = Fail::Refused;
+    let mut cursor = if seen.is_some() { String::new() } else { lock(db).text("cursor").map_err(local)? };
+    loop {
+        let query = if cursor.is_empty() { "catalog".into() } else { format!("catalog?cursor={}", encode(&cursor)) };
+        let page = api.get(&query)?;
+        let rows = page["products"].as_array().cloned().unwrap_or_default();
+        let next = page["cursor"].as_str().unwrap_or_default();
+        if let Some(seen) = &mut seen {
+            seen.extend(rows.iter().filter_map(|row| row["id"].as_i64()));
+        }
+        let mut store = current(db, api)?;
+        store.save_catalog(&rows, next).map_err(local)?;
+        // Старый сервер категорий не присылает: тогда прежние остаются.
+        if let Some(categories) = page["categories"].as_array() {
+            store.save_categories(categories).map_err(local)?;
+        }
+        drop(store);
+        if page["more"] != true || next == cursor {
+            return Ok(page["total"].as_i64());
+        }
+        cursor = next.to_string();
+    }
+}
+
 fn exchange(db: &Mutex<Db>, api: &Api, retry: bool) -> Result<(), Fail> {
     let local = Fail::Refused;
     let mut retry = retry;
@@ -230,22 +258,15 @@ fn exchange(db: &Mutex<Db>, api: &Api, retry: bool) -> Result<(), Fail> {
             }
         }
     }
-    loop {
-        let cursor = lock(db).text("cursor").map_err(local)?;
-        let query = if cursor.is_empty() { "catalog".into() } else { format!("catalog?cursor={}", encode(&cursor)) };
-        let page = api.get(&query)?;
-        let rows = page["products"].as_array().cloned().unwrap_or_default();
-        let next = page["cursor"].as_str().unwrap_or_default();
-        let mut store = current(db, api)?;
-        store.save_catalog(&rows, next).map_err(local)?;
-        // Старый сервер категорий не присылает: тогда прежние остаются.
-        if let Some(categories) = page["categories"].as_array() {
-            store.save_categories(categories).map_err(local)?;
-        }
-        drop(store);
-        if page["more"] != true || next == cursor {
-            break;
-        }
+    let total = pull_catalog(db, api, None)?;
+    // Товар, стёртый на сервере, в изменениях не приходит: просто у нас товаров больше. Тогда каталог
+    // читается целиком, и чего в нём нет, того нет и здесь. Старый сервер число не присылает.
+    if let Some(total) = total
+        && lock(db).products_count().map_err(local)? != total
+    {
+        let mut seen = HashSet::new();
+        pull_catalog(db, api, Some(&mut seen))?;
+        current(db, api)?.keep_products(&seen).map_err(local)?;
     }
     let stock = api.get("stock")?;
     let mut db = current(db, api)?;
@@ -290,7 +311,7 @@ mod tests {
                 );
                 stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(text.as_bytes())).unwrap();
                 let path = first.split(' ').nth(1).unwrap_or_default().to_string();
-                got.push((path, serde_json::from_slice(&body).unwrap()));
+                got.push((path, serde_json::from_slice(&body).unwrap_or_default()));
             }
             got
         });
@@ -333,6 +354,56 @@ mod tests {
         assert_eq!(requests.len(), 4);
         let (path, body) = &requests[0];
         assert_eq!((path.as_str(), &body["username"], &body["password"]), ("/api/v1/login", &json!("anna"), &json!("Secret-1")));
+    }
+
+    #[test]
+    fn product_erased_on_the_server_leaves_the_computer() {
+        let item = |id: i64, name: &str| {
+            json!({"id": id, "name": name, "sku": "", "unit": "шт", "whole": true, "price": "15000.00",
+                "barcodes": [format!("478000000000{id}")], "active": true})
+        };
+        let page = |items: &[Value], cursor: &str, total: Option<i64>| {
+            let mut page = json!({"products": items, "cursor": cursor, "more": false});
+            if let Some(total) = total {
+                page["total"] = total.into();
+            }
+            page
+        };
+        let stock = json!({"own": {"1": "4.000"}, "warehouses": []});
+        let (tea, sugar) = (item(1, "Чай"), item(2, "Сахар"));
+        let (server, requests) = serve(vec![
+            entered(None),
+            // Первый обмен: каталог целиком, числа сходятся.
+            page(&[tea.clone(), sugar.clone()], "c1", Some(2)),
+            stock.clone(),
+            // Сахар стёрли в админке: изменений нет, товаров на один меньше — каталог читается заново.
+            page(&[], "c1", Some(1)),
+            page(std::slice::from_ref(&tea), "c2", Some(1)),
+            stock.clone(),
+            // Старый сервер число не присылает: ничего не сверяем и не стираем.
+            page(&[], "c2", None),
+            stock.clone(),
+        ]);
+        let db = Mutex::new(Db::memory().unwrap());
+        login(&db, &server, "anna", "Secret-1", "Касса 1").unwrap();
+        let exchange = || run(&db, false).map_err(Fail::text).unwrap();
+        exchange();
+        assert_eq!(lock(&db).products_count().unwrap(), 2);
+        exchange();
+        {
+            let db = lock(&db);
+            let names: Vec<String> = db.search("").unwrap().into_iter().map(|p| p.name).collect();
+            assert_eq!(names, ["Чай"]);
+            assert!(db.scan("4780000000002").unwrap().is_none() && db.scan("4780000000001").unwrap().is_some());
+            assert_eq!(db.text("cursor").unwrap(), "c2");
+        }
+        exchange();
+        assert_eq!(lock(&db).products_count().unwrap(), 1);
+        let paths: Vec<String> = requests.join().unwrap().into_iter().map(|(path, _)| path).collect();
+        assert_eq!(
+            paths[1..],
+            ["/api/v1/catalog", "/api/v1/stock", "/api/v1/catalog?cursor=c1", "/api/v1/catalog", "/api/v1/stock", "/api/v1/catalog?cursor=c2", "/api/v1/stock"]
+        );
     }
 
     /// Ответ на вход после переноса компьютера на склад «Склад Юнусабад».

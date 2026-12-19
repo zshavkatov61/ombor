@@ -723,8 +723,5 @@
   "Тема кабинета": "Dashboard theme",
   "Запоминается в этом браузере. «Как в системе» — светлая или тёмная, как настроен компьютер или телефон.": "Saved in this browser. “System” follows the computer or phone: light or dark, whichever is set there.",
   "Останется столько или меньше — товар попадёт в «Заканчивается». Магазин и склад могут задать свой в программе.": "When this much or less is left, the product goes to “Running low”. A store or warehouse can set its own minimum in the app.",
-  "«{name}» ещё есть на остатке: «{place}», {qty} {unit}. Сначала спишите остаток до нуля.": "“{name}” is still in stock: “{place}”, {qty} {unit}. Write the stock off to zero first.",
-  "Остаток «{name}» в минусе: «{place}», {qty} {unit}. Сначала добавьте товар до нуля.": "Stock of “{name}” is below zero: “{place}”, {qty} {unit}. Add stock up to zero first.",
-  "«{name}» есть в незаконченном перемещении №{number}. Сначала закончите его.": "“{name}” is in unfinished transfer No. {number}. Finish it first.",
-  "Штрихкод у удалённого товара «{name}». Вернуть товар можно в кабинете.": "This barcode belongs to the removed product “{name}”. You can bring the product back in the web cabinet."
+  "Штрихкод у товара «{name}», он снят с продажи. Вернуть его можно в кабинете.": "This barcode belongs to the product “{name}”, which is no longer on sale. You can bring it back in the web cabinet."
 }

@@ -245,18 +245,6 @@ fn set_minimum(app: App, product: i64, qty: String, manager: Option<goods::Manag
     app.set_minimum(product, &qty, manager.as_ref())
 }
 
-/// Можно ли удалить товар и что при этом будет.
-#[tauri::command(async)]
-fn removal_info(app: App, product: i64) -> Res<Value> {
-    app.removal_info(product)
-}
-
-/// Убирает товар из касс и складов, manager: логин и пароль менеджера.
-#[tauri::command(async)]
-fn remove_product(app: App, product: i64, manager: Option<goods::Manager>) -> Res<()> {
-    app.remove_product(product, manager.as_ref())
-}
-
 /// Язык кассы, список языков и каталог переводов для экрана (ui/i18n.js).
 #[tauri::command(async)]
 fn language(app: App) -> Res<Value> {
@@ -379,8 +367,6 @@ pub fn commands<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         adjust_info,
         adjust,
         set_minimum,
-        removal_info,
-        remove_product,
         language,
         set_language,
         printer_settings,

@@ -1238,10 +1238,9 @@ static PRODUCT: Model = Model {
             .default("0")
             .checks(&[Check::MinZero])
             .help("Обновляется при каждом приходе."),
-        decimal("min_stock", "минимальный остаток", 14, 3)
-            .default("0")
-            .checks(&[Check::MinZero])
-            .help("Останется столько или меньше — товар попадёт в «Заканчивается». Магазин и склад могут задать свой в программе."),
+        decimal("min_stock", "минимальный остаток", 14, 3).default("0").checks(&[Check::MinZero]).help(
+            "Останется столько или меньше — товар попадёт в «Заканчивается». Магазин и склад могут задать свой в программе.",
+        ),
         char("mxik", "ИКПУ (MXIK)", 17).blank().checks(&[Check::Mxik]),
         char("package_code", "код упаковки", 20).blank(),
         base("vat_percent", "vat_percent", "НДС", Kind::Int { small: true })

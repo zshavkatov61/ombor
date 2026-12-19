@@ -97,10 +97,7 @@ fn run(conn: &mut PgConnection, context: &Context, call: &Call) -> AppResult<Rep
         Route::Adjustments if method == "GET" => list_adjustments(conn, session),
         // POST dispatch отдаёт асинхронному adjust(): пароль менеджера считается без соединения.
         Route::Adjustments => Err(AppError::Internal(anyhow::anyhow!("изменение остатка мимо dispatch"))),
-        Route::ProductRemove(id) if method == "GET" => removal_view(conn, session, *id),
-        Route::Minimum(_) | Route::ProductRemove(_) => {
-            Err(AppError::Internal(anyhow::anyhow!("минимум или удаление товара мимо dispatch")))
-        }
+        Route::Minimum(_) => Err(AppError::Internal(anyhow::anyhow!("минимум товара мимо dispatch"))),
         Route::Profile => Ok(profile_view(session)),
         // POST dispatch отдаёт асинхронному change_password(): пароли считаются без соединения.
         Route::Password => Err(AppError::Internal(anyhow::anyhow!("смена пароля мимо dispatch"))),
@@ -326,7 +323,13 @@ fn catalog(conn: &mut PgConnection, call: &Call, session: &Session) -> AppResult
         .select((catalog_category::id, catalog_category::name))
         .load(conn)?;
     let categories: Vec<Value> = categories.into_iter().map(|(id, name)| json!({"id": id, "name": name})).collect();
-    Ok(Reply::ok(json!({"products": products, "cursor": next, "more": more, "categories": categories})))
+    // Сколько товаров у компании всего: стёртый в админке товар в изменениях не придёт, и касса узнаёт
+    // о нём по тому, что у неё товаров больше.
+    let total: i64 = catalog_product::table
+        .filter(catalog_product::company_id.nullable().eq(session.user.company_id))
+        .count()
+        .get_result(conn)?;
+    Ok(Reply::ok(json!({"products": products, "cursor": next, "more": more, "categories": categories, "total": total})))
 }
 
 /// «isoformat|id»: время с поясом и id последнего товара (пусто — 0).
@@ -920,7 +923,8 @@ fn add_product(conn: &mut PgConnection, call: &Call, session: &Session) -> AppRe
             .optional()?;
         if let Some(taken) = taken {
             if !taken.is_active {
-                let text = format!("Штрихкод у удалённого товара «{name}». Вернуть товар можно в кабинете.", name = taken.name);
+                let text =
+                    format!("Штрихкод у товара «{name}», он снят с продажи. Вернуть его можно в кабинете.", name = taken.name);
                 return Ok(Reply::error(StatusCode::CONFLICT, text));
             }
             let codes = barcodes(conn, &[taken.id])?.remove(&taken.id).unwrap_or_default();
@@ -1093,15 +1097,13 @@ enum Task {
     Adjust(Order),
     /// Минимум товара здесь: менеджер места или руководитель компании.
     Minimum { product: i64, qty: Decimal },
-    /// Удаление товара: менеджер склада или руководитель компании.
-    Remove { product: i64 },
 }
 
 impl Task {
     fn allowed(&self, user: &User, place: &Location) -> bool {
         match self {
             Task::Adjust(_) => stock::is_manager_of(user, place),
-            Task::Minimum { .. } | Task::Remove { .. } => stock::may_confirm(user, place),
+            Task::Minimum { .. } => stock::may_confirm(user, place),
         }
     }
 
@@ -1113,11 +1115,6 @@ impl Task {
                 let product = stock::active_product(conn, place.company_id, *product)?;
                 stock::set_minimum(conn, place, &product, *qty)?;
                 Ok(Reply::ok(json!({"product": product.id, "minimum": num::plain(*qty)})))
-            }
-            Task::Remove { product } => {
-                let removed = stock::remove_product(conn, place.company_id, *product)?;
-                let codes = barcodes(conn, &[removed.id])?.remove(&removed.id).unwrap_or_default();
-                Ok(Reply::ok(product_json(&removed, codes)))
             }
         }
     }
@@ -1136,7 +1133,7 @@ enum Step {
     Confirm(Box<Pending>),
 }
 
-/// Оприходование, списание, минимум и удаление товара из программы. Менеджер места делает это сам;
+/// Оприходование, списание и минимум товара из программы. Менеджер места делает это сам;
 /// за другого вошедшего логин и пароль вводит тот, кому это можно ([`Task::allowed`]). Пароль считается без соединения с базой
 /// и уже без тела запроса, как при входе.
 pub async fn adjust(state: &AppState, context: &Context, call: Call) -> Reply {
@@ -1184,13 +1181,6 @@ fn prepare(conn: &mut PgConnection, call: &Call) -> AppResult<Step> {
             let qty = stock::parse_qty(py::get(&data, "qty"), &product, true)?;
             confirm(conn, session, Task::Minimum { product: id, qty }, &data)
         }
-        Route::ProductRemove(id) => {
-            only(&session, place_kind::WAREHOUSE)?;
-            let data = body(call)?;
-            let product = stock::active_product(conn, company_id, id)?;
-            stock::can_remove(conn, &product)?;
-            confirm(conn, session, Task::Remove { product: id }, &data)
-        }
         _ => prepare_adjustment(conn, call, session),
     }
 }
@@ -1212,16 +1202,6 @@ fn confirm(conn: &mut PgConnection, session: Session, task: Task, data: &Map<Str
         return Ok(Step::Done(Reply::error(StatusCode::FORBIDDEN, BAD_MANAGER)));
     }
     Ok(Step::Confirm(Box::new(Pending { session, task, manager: Credentials { username, password } })))
-}
-
-/// Что будет при удалении товара: unused — с ним ещё ничего не делали. Нельзя — ошибка с причиной.
-fn removal_view(conn: &mut PgConnection, session: &Session, id: i64) -> AppResult<Reply> {
-    only(session, place_kind::WAREHOUSE)?;
-    let product = stock::active_product(conn, session.location.company_id, id)?;
-    let unused = stock::can_remove(conn, &product)?;
-    Ok(Reply::ok(
-        json!({"product": product.id, "unused": unused, "manager": stock::may_confirm(&session.user, &session.location)}),
-    ))
 }
 
 /// Оприходование и списание: повтор, документ и кто его подтверждает. Менеджер места проводит

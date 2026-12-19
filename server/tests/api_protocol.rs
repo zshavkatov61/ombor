@@ -322,7 +322,7 @@ async fn catalog_shape_and_cursor() {
     let kassa = Kassa::enter(&format!("{}_shop1", w.prefix), w.device.uuid).await;
     let (status, body) = kassa.get_json("catalog").await;
     assert_eq!(status, 200);
-    assert_eq!(keys(&body), ["products", "cursor", "more", "categories"]);
+    assert_eq!(keys(&body), ["products", "cursor", "more", "categories", "total"]);
     let products = body["products"].as_array().unwrap();
     let tea = products.iter().find(|p| p["id"] == json!(w.tea.id)).unwrap();
     assert_eq!(
@@ -367,7 +367,7 @@ async fn catalog_shape_and_cursor() {
     let (_, empty) = kassa
         .get_json(&format!("catalog?cursor={}", form_urlencoded::byte_serialize(future.as_bytes()).collect::<String>()))
         .await;
-    assert_eq!(empty, json!({"products": [], "cursor": future, "more": false, "categories": []}));
+    assert_eq!(empty, json!({"products": [], "cursor": future, "more": false, "categories": [], "total": empty["total"]}));
     // Пустой cursor — весь каталог.
     assert_eq!(kassa.get_json("catalog?cursor=").await.1["products"].as_array().unwrap().len(), 2);
 }

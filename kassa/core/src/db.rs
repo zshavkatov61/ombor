@@ -7,7 +7,7 @@ use chrono::{Local, SecondsFormat};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 pub type Res<T> = Result<T, String>;
@@ -331,6 +331,32 @@ impl Db {
         }
         if !cursor.is_empty() {
             tx.execute("INSERT OR REPLACE INTO settings VALUES ('cursor', ?)", [cursor]).map_err(sql)?;
+        }
+        tx.commit().map_err(sql)
+    }
+
+    /// Сколько товаров знает компьютер, вместе со снятыми с продажи.
+    pub fn products_count(&self) -> Res<i64> {
+        self.conn.query_row("SELECT COUNT(*) FROM products", [], |r| r.get(0)).map_err(sql)
+    }
+
+    /// Оставляет только товары, которые есть на сервере. Чеки хранят название сами, история цела.
+    pub fn keep_products(&mut self, seen: &HashSet<i64>) -> Res<()> {
+        let tx = self.conn.transaction().map_err(sql)?;
+        let gone: Vec<i64> = {
+            let mut all = tx.prepare("SELECT id FROM products").map_err(sql)?;
+            let ids = all.query_map([], |r| r.get(0)).map_err(sql)?.collect::<Result<Vec<i64>, _>>().map_err(sql)?;
+            ids.into_iter().filter(|id| !seen.contains(id)).collect()
+        };
+        for id in gone {
+            for query in [
+                "DELETE FROM barcodes WHERE product = ?",
+                "DELETE FROM stock WHERE product = ?",
+                "DELETE FROM minimums WHERE product = ?",
+                "DELETE FROM products WHERE id = ?",
+            ] {
+                tx.execute(query, [id]).map_err(sql)?;
+            }
         }
         tx.commit().map_err(sql)
     }

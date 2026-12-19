@@ -1,5 +1,5 @@
-//! Минимальный остаток места и удаление товара из программы: кто может, что видит касса, что
-//! попадает в «Заканчивается» в кабинете, что остаётся от удалённого товара.
+//! Минимальный остаток места: кто задаёт, что видит касса, что попадает в «Заканчивается» в кабинете.
+//! И как касса узнаёт о товаре, которого на сервере больше нет.
 
 mod apikit;
 mod common;
@@ -9,14 +9,10 @@ use common::*;
 use diesel::prelude::*;
 use ombor::domain::stock;
 use ombor::models::{Location, Product};
-use ombor::schema::{catalog_barcode, catalog_product, stock_minimum};
+use ombor::schema::{catalog_product, stock_minimum};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use uuid::Uuid;
-
-fn reload(product: &Product) -> Product {
-    catalog_product::table.find(product.id).select(Product::as_select()).first(&mut conn()).unwrap()
-}
 
 fn own_minimum(place: &Location, product: &Product) -> Option<Decimal> {
     stock_minimum::table
@@ -164,83 +160,35 @@ async fn new_product_may_come_with_a_minimum() {
 }
 
 #[tokio::test]
-async fn warehouse_manager_removes_a_product() {
+async fn barcode_of_a_hidden_product_is_explained() {
     let w = make_world();
-    fill(&w);
-    let mgr = make_manager(&w, &w.wh1, "warehouse", "whmgr");
-    let kassa = Kassa::enter(&w.wh1_user.username, Uuid::new_v4()).await;
-    let path = |product: &Product| format!("products/{}/remove", product.id);
-
-    // Товар без истории: пропадает из каталога, штрихкод освобождается.
-    let mistake = create_product(&mut conn(), &w.company, "Тест 2", "pcs", "0");
-    create_barcode(&mut conn(), &mistake, "4780000000222");
-    let view = kassa.get_json(&path(&mistake)).await;
-    assert_eq!(view, (200, json!({"product": mistake.id, "unused": true, "manager": false})));
-    assert_eq!(kassa.post_json(&path(&mistake), &json!({})).await, (403, json!({"error": "Нужны логин и пароль менеджера."})));
-    assert!(reload(&mistake).is_active);
-    let (status, gone) = kassa.post_json(&path(&mistake), &with_manager(&json!({}), &mgr.username, PASSWORD)).await;
-    assert_eq!((status, &gone["id"], &gone["active"], &gone["barcodes"]), (200, &json!(mistake.id), &json!(false), &json!([])));
-    assert!(!reload(&mistake).is_active);
-    assert!(reload(&mistake).updated_at > mistake.updated_at, "касса узнаёт об удалении по updated_at");
-    // Второй раз удалять нечего, а штрихкод можно дать новому товару.
-    assert_eq!(kassa.get_json(&path(&mistake)).await, (400, json!({"error": "Товар не найден."})));
-    let again = json!({"name": "Тест 3", "unit": "pcs", "price": "1", "barcode": "4780000000222"});
-    assert_eq!(kassa.post_json("products", &again).await.0, 201);
-
-    // На остатке — нельзя, даже с паролем менеджера, и пароль при этом не проверяется.
-    let text =
-        format!("«Чай» ещё есть на остатке: «Склад 1», {} шт. Сначала спишите остаток до нуля.", qty(&w.wh1, &w.tea).normalize());
-    assert_eq!(kassa.get_json(&path(&w.tea)).await, (400, json!({"error": text})));
-    assert_eq!(
-        kassa.post_json(&path(&w.tea), &with_manager(&json!({}), &mgr.username, "не тот")).await,
-        (400, json!({"error": text}))
-    );
-
-    // Списали всё: товар уходит, история и штрихкод остаются.
+    let kassa = Kassa::enter(&w.shop1_user.username, w.device.uuid).await;
     create_barcode(&mut conn(), &w.tea, "4780000000333");
-    let all = qty(&w.wh1, &w.tea).to_string();
-    let boss = Kassa::enter(&mgr.username, Uuid::new_v4()).await;
-    assert_eq!(boss.post_json("adjustments", &adjustment("writeoff", &w.tea, &all, "Сняли с продажи")).await.0, 201);
-    assert_eq!(boss.get_json(&path(&w.tea)).await, (200, json!({"product": w.tea.id, "unused": false, "manager": true})));
-    assert_eq!(boss.post_json(&path(&w.tea), &json!({})).await.0, 200);
-    assert!(!reload(&w.tea).is_active);
-    let codes: i64 =
-        catalog_barcode::table.filter(catalog_barcode::product_id.eq(w.tea.id)).count().get_result(&mut conn()).unwrap();
-    assert!(codes > 0);
+    diesel::update(catalog_product::table.find(w.tea.id)).set(catalog_product::is_active.eq(false)).execute(&mut conn()).unwrap();
     let taken = json!({"name": "Чай новый", "unit": "pcs", "price": "1", "barcode": "4780000000333"});
-    let text = "Штрихкод у удалённого товара «Чай». Вернуть товар можно в кабинете.";
+    let text = "Штрихкод у товара «Чай», он снят с продажи. Вернуть его можно в кабинете.";
     assert_eq!(kassa.post_json("products", &taken).await, (409, json!({"error": text})));
-    assert!(journal_matches_stock());
+    // Минимум снятому с продажи не задают, и среди минимумов его нет.
+    set_shared_minimum(&w.tea, "7");
+    let path = format!("products/{}/minimum", w.tea.id);
+    assert_eq!(kassa.post_json(&path, &json!({"qty": "5"})).await, (400, json!({"error": "Товар не найден."})));
+    assert_eq!(minimums(&kassa).await, json!({}));
 }
 
 #[tokio::test]
-async fn product_on_the_way_or_from_a_store_is_not_removed() {
+async fn catalog_tells_how_many_products_there_are() {
     let w = make_world();
-    fill(&w);
-    let mgr = make_manager(&w, &w.wh1, "warehouse", "whmgr");
-    let kassa = Kassa::enter(&mgr.username, Uuid::new_v4()).await;
-    // Всё уехало в магазин: на складе ноль, но товар в пути.
-    let all = qty(&w.wh1, &w.tea).to_string();
-    let lines = json!([line(&w.tea, &all, None)]);
-    let t = stock::create_shipment(&mut conn(), &w.wh1_user, &w.wh1, &w.shop1, &lines, "").unwrap();
-    assert_eq!(qty(&w.wh1, &w.tea), d("0"));
-    let path = format!("products/{}/remove", w.tea.id);
-    let text = format!("«Чай» есть в незаконченном перемещении №{}. Сначала закончите его.", t.number);
-    assert_eq!(kassa.post_json(&path, &json!({})).await, (400, json!({"error": text})));
-    // Остаток в минусе (касса продала без связи больше, чем было) тоже сначала исправляют.
-    let shop_tea = create_product(&mut conn(), &w.company, "Печенье", "pcs", "100");
-    stock::set_minimum(&mut conn(), &w.shop1, &shop_tea, d("1")).unwrap();
-    diesel::sql_query(format!("UPDATE stock_stock SET qty = -2 WHERE product_id = {}", shop_tea.id))
+    let kassa = Kassa::enter(&w.shop1_user.username, w.device.uuid).await;
+    let total = async || kassa.get_json("catalog?cursor=2099-01-01T00:00:00%2B00:00%7C0").await.1["total"].clone();
+    let before = total().await.as_i64().unwrap();
+    let extra = create_product(&mut conn(), &w.company, "Тест 2", "pcs", "0");
+    stock::set_minimum(&mut conn(), &w.shop1, &extra, d("3")).unwrap();
+    assert_eq!(total().await, json!(before + 1));
+    // Товар стёрли: минимум уходит вместе с ним, касса видит, что товаров стало меньше.
+    diesel::delete(ombor::schema::stock_stock::table.filter(ombor::schema::stock_stock::product_id.eq(extra.id)))
         .execute(&mut conn())
         .unwrap();
-    let text = "Остаток «Печенье» в минусе: «Магазин 1», -2 шт. Сначала добавьте товар до нуля.";
-    let refused = kassa.get_json(&format!("products/{}/remove", shop_tea.id)).await;
-    diesel::sql_query(format!("UPDATE stock_stock SET qty = 0 WHERE product_id = {}", shop_tea.id)).execute(&mut conn()).unwrap();
-    assert_eq!(refused, (400, json!({"error": text})));
-    // Программа магазина товары не удаляет.
-    let shop_manager = make_manager(&w, &w.shop1, "store", "mgr");
-    let shop = Kassa::enter(&shop_manager.username, Uuid::new_v4()).await;
-    assert_eq!(shop.post_json(&path, &json!({})).await.0, 403);
-    assert_eq!(shop.get_json(&path).await.0, 403);
-    assert!(reload(&w.tea).is_active);
+    diesel::delete(catalog_product::table.find(extra.id)).execute(&mut conn()).unwrap();
+    assert_eq!(own_minimum(&w.shop1, &extra), None);
+    assert_eq!(total().await, json!(before));
 }

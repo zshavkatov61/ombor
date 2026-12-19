@@ -552,24 +552,6 @@ impl Kassa {
         db.card(product)
     }
 
-    /// Можно ли удалить товар и что при этом будет: {"unused": ещё ничего не делали, "manager"}.
-    /// Нельзя — ошибка с причиной от сервера.
-    pub fn removal_info(&self, product: i64) -> Res<Value> {
-        self.call(|api| api.get(&format!("products/{product}/remove"))).map_err(goods::offline_as(goods::OFFLINE_REMOVE))
-    }
-
-    /// Убирает товар из касс и складов (программа склада, менеджер и выше).
-    pub fn remove_product(&self, product: i64, manager: Option<&goods::Manager>) -> Res<()> {
-        let mut body = json!({});
-        goods::confirmed(&mut body, manager)?;
-        let gone = self
-            .call(|api| api.post(&format!("products/{product}/remove"), &body))
-            .map_err(goods::offline_as(goods::OFFLINE_REMOVE))?;
-        lock(&self.db).save_catalog(std::slice::from_ref(&gone), "")?;
-        self.push();
-        Ok(())
-    }
-
     /// Язык кассы и всё для переключателя: {"locale": "uz", "locales": [{"code", "name"}],
     /// "catalog": {"Русский текст": "перевод"}}. Каталог нужен экрану на Tauri (ui/i18n.js).
     pub fn language(&self) -> Res<Value> {

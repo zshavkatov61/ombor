@@ -723,8 +723,5 @@
   "Тема кабинета": "Kabinet mavzusi",
   "Запоминается в этом браузере. «Как в системе» — светлая или тёмная, как настроен компьютер или телефон.": "Şu brauzerda eslab qolinadi. «Tizimdagidek» — kompyuter yoki telefon qanday sozlangan bölsa, şunday: yoruğ yoki qoronği.",
   "Останется столько или меньше — товар попадёт в «Заканчивается». Магазин и склад могут задать свой в программе.": "Şunça yoki undan kam qolsa, mahsulot «Tugayapti» röyxatiga tuşadi. Dökon va ombor öz minimumini dasturda belgilaşi mumkin.",
-  "«{name}» ещё есть на остатке: «{place}», {qty} {unit}. Сначала спишите остаток до нуля.": "«{name}» hali qoldiqda bor: «{place}», {qty} {unit}. Avval qoldiqni nolgaça hisobdan çiqaring.",
-  "Остаток «{name}» в минусе: «{place}», {qty} {unit}. Сначала добавьте товар до нуля.": "«{name}» qoldiği minusda: «{place}», {qty} {unit}. Avval mahsulotni nolgaça qöşing.",
-  "«{name}» есть в незаконченном перемещении №{number}. Сначала закончите его.": "«{name}» tugallanmagan {number}-raqamli köçirişda bor. Avval uni tugating.",
-  "Штрихкод у удалённого товара «{name}». Вернуть товар можно в кабинете.": "Bu ştrix-kod öçirilgan «{name}» mahsulotiniki. Mahsulotni kabinetda qaytariş mumkin."
+  "Штрихкод у товара «{name}», он снят с продажи. Вернуть его можно в кабинете.": "Bu ştrix-kod «{name}» mahsulotiniki, u sotuvdan olingan. Uni kabinetda qaytariş mumkin."
 }

@@ -1470,8 +1470,7 @@ async function drawGoods() {
   const input = h("input", { id: "scan", type: "search", autocomplete: "off", spellcheck: "false", placeholder: t("Название, артикул или штрихкод"), "aria-label": t("Поиск товара"), onfocus: (e) => e.target.select() });
   const body = h("tbody");
   const more = h("p", { class: "muted", hidden: true }, t("Показаны первые 60, уточните поиск"));
-  const empty = () => h("div", { class: "blank" }, h("p", {}, t("Выберите товар в списке или отсканируйте его.")));
-  const details = h("section", {}, empty());
+  const details = h("section", {}, h("div", { class: "blank" }, h("p", {}, t("Выберите товар в списке или отсканируйте его."))));
   let rows = [];
   let shown = null;
   /** По какому тексту показан список: стрелка вниз не должна открыть строку прежнего поиска. */
@@ -1487,9 +1486,7 @@ async function drawGoods() {
     // Остаток в строке списка тот же, что в карточке, и после изменения тоже.
     const row = rows.find((r) => r.dataset.id === String(id));
     if (row) row.replaceChildren(...cells(card));
-    // Удалённый товар уходит из списка, справа снова подсказка.
-    const removed = () => { shown = null; input.value = ""; details.replaceChildren(empty()); load().then(() => input.focus()).catch(fail); };
-    drawCard(details, card, () => open(id).catch(fail), removed);
+    drawCard(details, card, () => open(id).catch(fail));
   };
   const cells = (p) => [
     h("td", {}, p.name, p.sku ? h("small", {}, p.sku) : null),
@@ -1576,8 +1573,8 @@ function levelBlock(card, changed) {
     h("p", {}, state));
 }
 
-/** Карточка товара: что о нём знает компьютер и кнопки изменения остатка, минимума и удаления. */
-function drawCard(details, card, changed, removed) {
+/** Карточка товара: что о нём знает компьютер, минимум и кнопки изменения остатка. */
+function drawCard(details, card, changed) {
   const act = (kind, label) => h("button", { class: "btn", type: "button", onclick: (e) => busy(e.currentTarget, () => askAdjust(card.id, kind, changed)) }, label);
   put(details,
     h("h2", {}, card.name),
@@ -1591,11 +1588,8 @@ function drawCard(details, card, changed, removed) {
     card.warehouses.length
       ? [h("h3", {}, t("На складах")), h("dl", { class: "facts" }, card.warehouses.flatMap((w) => [h("dt", {}, w.name), h("dd", { class: w.qty <= 0 ? "minus" : "" }, `${qty(w.qty)} ${unit(card.unit)}`)]))]
       : null,
-    h("div", { class: "row card-acts" }, act("add", t("Добавить")), act("writeoff", t("Списать")),
-      isWarehouse() ? h("button", { class: "btn danger", type: "button", onclick: (e) => busy(e.currentTarget, () => askRemove(card, removed)) }, t("Удалить товар")) : null),
-    state.manager ? null : h("p", { class: "muted", style: "margin-top:var(--space-xs)" }, isWarehouse()
-      ? t("Добавить, списать, изменить минимум и удалить товар может менеджер: программа попросит его логин и пароль.")
-      : t("Добавить, списать и изменить минимум может менеджер: программа попросит его логин и пароль.")));
+    h("div", { class: "row" }, act("add", t("Добавить")), act("writeoff", t("Списать"))),
+    state.manager ? null : h("p", { class: "muted", style: "margin-top:var(--space-xs)" }, t("Добавить, списать и изменить минимум может менеджер: программа попросит его логин и пароль.")));
 }
 
 /**
@@ -1660,49 +1654,6 @@ async function askMinimum(card, changed) {
     problem,
     h("div", { class: "row" }, button, h("button", { class: "btn", type: "button", onclick: () => dialog.close() }, t("Отмена")))));
   amount.select();
-}
-
-/**
- * Удаление товара на складе. Сначала сервер говорит, можно ли: товар на остатке или в пути не
- * удалить. Потом подтверждает менеджер или руководитель компании.
- */
-async function askRemove(card, removed) {
-  if (!state.online) return toast(t("Нет связи с сервером: удалить товар можно только на связи."), true);
-  const close = (label) => h("button", { class: "btn", type: "button", onclick: () => dialog.close() }, label);
-  let info;
-  try {
-    info = await invoke("removal_info", { product: card.id });
-  } catch (error) {
-    return openDialog(h("div", { class: "form" }, h("h2", {}, t("Удалить нельзя")), h("p", {}, error), h("div", { class: "row" }, close(t("Понятно")))));
-  }
-  const manager = info.manager ? null : managerFields(t("Товар удаляет менеджер или руководитель компании."));
-  const problem = h("p", { class: "problem", role: "alert" });
-  const button = h("button", { class: "btn danger", type: "submit" }, t("Удалить товар"));
-  openDialog(h("form", { class: "form", onsubmit: (e) => {
-    e.preventDefault();
-    problem.textContent = "";
-    busy(button, async () => {
-      try {
-        await invoke("remove_product", { product: card.id, manager: manager?.value() ?? null });
-        dialog.close();
-        toast(t("Товар «{name}» удалён", { name: card.name }));
-        removed?.();
-      } catch (error) {
-        problem.textContent = error;
-        manager?.refused(error);
-      } finally {
-        manager?.forget();
-      }
-    });
-  } },
-    h("h2", {}, t("Удалить товар?")),
-    h("p", {}, card.name),
-    h("p", {}, info.unused
-      ? t("С этим товаром ещё ничего не делали. Он пропадёт из касс и складов, а его штрихкод освободится.")
-      : t("Товар пропадёт из касс и складов. Старые приходы, продажи и отчёты с ним останутся. Вернуть его можно в кабинете на сайте.")),
-    manager?.el,
-    problem,
-    h("div", { class: "row" }, button, close(t("Отмена")))));
 }
 
 /**

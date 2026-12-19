@@ -41,9 +41,8 @@ pub struct Card {
     pub warehouses: Vec<Stock>,
 }
 
-/// Минимум и удаление товара тоже проводит сервер. Ключи перевода, как OFFLINE.
+/// Минимум тоже меняет сервер. Ключ перевода, как OFFLINE.
 pub const OFFLINE_MINIMUM: &str = msg!("Нет связи с сервером: минимум меняется только на связи.");
-pub const OFFLINE_REMOVE: &str = msg!("Нет связи с сервером: удалить товар можно только на связи.");
 
 /// Ошибка запроса: без связи — text (ключ перевода), иначе ответ сервера.
 pub fn offline_as(text: &'static str) -> impl Fn(Fail) -> String {

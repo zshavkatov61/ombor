@@ -4,7 +4,7 @@
 //! окна после каждой попытки. Проверки количества и причины — в kassa/core (goods::change).
 
 use crate::bridge::{self, Status};
-use crate::goods_forms::{Act, CardForm};
+use crate::minimum::MinimumForm;
 use crate::look;
 use crate::receive::NewProductForm;
 use crate::{num, shell, toast, ui};
@@ -75,14 +75,6 @@ struct AdjustInfo {
     has_manager: bool,
 }
 
-/// Можно ли удалить товар (Kassa::removal_info).
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
-#[serde(default)]
-struct Removal {
-    unused: bool,
-    manager: bool,
-}
-
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
 #[serde(default)]
 struct Adjusted {
@@ -99,7 +91,7 @@ pub struct GoodsView {
     card: Option<Card>,
     turn: u64,
     typed: u64,
-    /// Идёт подготовка окна карточки (add, writeoff, minimum, remove).
+    /// Идёт подготовка окна карточки (add, writeoff, minimum).
     asking: Option<&'static str>,
     /// Первый знак сканера пойман вне поля и уже в поле (catch_key).
     caught: bool,
@@ -397,7 +389,7 @@ impl GoodsView {
         );
     }
 
-    // ------------------------------------------------------------------ минимум и удаление
+    // ------------------------------------------------------------------ минимум
 
     /// «Изменить минимум» (askMinimum): вошёл менеджер — подтверждение не нужно.
     fn ask_minimum(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -422,60 +414,8 @@ impl GoodsView {
                 this.asking = None;
                 cx.notify();
                 match answer {
-                    Ok((info, card)) => CardForm::open(Act::Minimum, card.product, info.manager, goods, window, cx),
+                    Ok((info, card)) => MinimumForm::open(card.product, info.manager, goods, window, cx),
                     Err(problem) => toast::fail(problem, cx),
-                }
-            },
-        );
-    }
-
-    /// «Удалить товар» (askRemove), только на складе. Сначала сервер говорит, можно ли: товар на
-    /// остатке или в пути не удалить.
-    fn ask_remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(product) = self.card.as_ref().map(|card| card.product.clone()) else {
-            return;
-        };
-        if self.asking.is_some() {
-            return;
-        }
-        if !Status::get(cx).online {
-            return toast::fail(kassa::i18n::t(kassa::goods::OFFLINE_REMOVE), cx);
-        }
-        self.asking = Some("remove");
-        cx.notify();
-        let goods = cx.entity().downgrade();
-        let id = product.id;
-        bridge::run(
-            window,
-            cx,
-            move |kassa| kassa.removal_info(id).and_then(bridge::typed::<Removal>),
-            move |this, answer, window, cx| {
-                this.asking = None;
-                cx.notify();
-                match answer {
-                    Ok(info) => CardForm::open(Act::Remove { unused: info.unused }, product, info.manager, goods, window, cx),
-                    Err(problem) => {
-                        let confirm = ui::Confirm {
-                            title: t!("Удалить нельзя"),
-                            text: vec![problem],
-                            ok: t!("Понятно"),
-                            ..Default::default()
-                        };
-                        let close = goods.clone();
-                        ui::confirm(
-                            window,
-                            cx,
-                            480.,
-                            confirm,
-                            move |_, window, cx| {
-                                window.close_dialog(cx);
-                                goods.update(cx, |g, cx| g.focus_scan(window, cx)).ok();
-                            },
-                            move |window, cx| {
-                                close.update(cx, |g, cx| g.focus_scan(window, cx)).ok();
-                            },
-                        );
-                    }
                 }
             },
         );
@@ -614,7 +554,7 @@ impl GoodsView {
             .iter()
             .map(|w| (w.name.clone().into(), red(w.qty, div()).child(num::with_unit(w.qty, &p.unit)).into_any_element()))
             .collect();
-        let (manager, warehouse) = (Status::get(cx).manager, Status::get(cx).warehouse());
+        let manager = Status::get(cx).manager;
         let act = |kind: &'static str, label: String, cx: &mut Context<Self>| {
             Button::new(kind)
                 .label(label)
@@ -630,33 +570,10 @@ impl GoodsView {
             .when(!stocks.is_empty(), |el| {
                 el.child(div().pt_2().font_semibold().child(t!("На складах"))).child(ui::dl(stocks, 200., cx))
             })
-            .child(
-                h_flex()
-                    .pt_2()
-                    .gap_2()
-                    .child(act("add", t!("Добавить"), cx))
-                    .child(act("writeoff", t!("Списать"), cx))
-                    // «Удалить товар» в стороне, чтобы не нажать по ошибке.
-                    .when(warehouse, |el| {
-                        el.child(div().flex_1()).child(
-                            Button::new("remove")
-                                .label(t!("Удалить товар"))
-                                .text_color(danger)
-                                .loading(self.asking == Some("remove"))
-                                .disabled(self.asking.is_some())
-                                .on_click(cx.listener(|this, _, window, cx| this.ask_remove(window, cx))),
-                        )
-                    }),
-            )
+            .child(h_flex().pt_2().gap_2().child(act("add", t!("Добавить"), cx)).child(act("writeoff", t!("Списать"), cx)))
             .when(!manager, |el| {
                 el.child(ui::muted(
-                    if warehouse {
-                        t!(
-                            "Добавить, списать, изменить минимум и удалить товар может менеджер: программа попросит его логин и пароль."
-                        )
-                    } else {
-                        t!("Добавить, списать и изменить минимум может менеджер: программа попросит его логин и пароль.")
-                    },
+                    t!("Добавить, списать и изменить минимум может менеджер: программа попросит его логин и пароль."),
                     cx,
                 ))
             })
